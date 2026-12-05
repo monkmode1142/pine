@@ -103,6 +103,17 @@ test("the iOS page keeps itself inside the safe area, and the Android and deskto
 	assert.doesNotMatch(css(desktopBuild), /safe-area-inset/);
 });
 
+test("built style sheets keep the WebKit content-visibility override without unprefixing -webkit-backdrop-filter", () => {
+	const css = (files: Map<string, string>) => [...files].filter(([f]) => f.endsWith(".css")).map(([, t]) => t).join("\n");
+	const rule = /@supports\s*\(not\s*\(overflow-anchor:\s*auto\)\)\s*or\s*\(-webkit-backdrop-filter:\s*none\)\s*\{\[data-slot=["']?message-scroller-item["']?\]\{([^}]*)\}\}/;
+	for (const [name, files] of [["ios", iosBuild], ["mobile", mobileBuild], ["desktop", desktopBuild]] as const) {
+		const match = css(files).match(rule);
+		assert.ok(match, `${name} build preserves @supports (... or (-webkit-backdrop-filter: none)) for message-scroller-item`);
+		assert.match(match[1], /content-visibility:\s*visible/, `${name} disables content-visibility: auto`);
+		assert.match(match[1], /contain-intrinsic-size:\s*none/, `${name} clears contain-intrinsic-size`);
+	}
+});
+
 test("the mobile page installs its bridge and has nothing of the preview's stand-in", () => {
 	const all = [...mobileBuild.values()].join("\n");
 	assert.match(all, /_pine_media/, "the mobile bridge is in");

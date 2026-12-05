@@ -338,6 +338,22 @@ html[data-translucent="true"] [data-slot="avatar-group"] {
 	100% { opacity: 1; }
 }
 
+/* Stock MessageScrollerItem sets `content-visibility: auto` with a 10rem placeholder height.
+   When a thread opens at the end (`defaultScrollPosition="end"`), scrolling up uncovers items
+   that lay out for the first time and snap from 160px to their real height (40px–2000px+).
+   Browsers without CSS Scroll Anchoring (`overflow-anchor: auto`), as well as WebKit (whose
+   `overflow-anchor` does not compensate for `content-visibility: auto` size transitions),
+   teleport the viewport and can snap back to the bottom until every item has been measured once.
+   `-webkit-backdrop-filter: none` matches WebKit without matching Blink or Gecko (the same
+   engine feature check Base UI uses). Outside any layer so it wins over stock utilities in
+   `components/ui/message-scroller.tsx` without modifying `ui/`. */
+@supports (not (overflow-anchor: auto)) or (-webkit-backdrop-filter: none) {
+	[data-slot="message-scroller-item"] {
+		content-visibility: visible;
+		contain-intrinsic-size: none;
+	}
+}
+
 /* MessageScrollArea pairs MessageScroller with Base UI's ScrollArea so the native Chromium
    scrollbar (which can get stuck expanded with a permanent track on macOS due to Blink testing
    root-frame pointer coordinates against element-local scrollbar rects) stays disabled even before

@@ -3,6 +3,7 @@ import { useState } from "react";
 import { expect, waitFor } from "storybook/test";
 import { Button } from "@/components/ui/button";
 import { MessageScrollerButton, MessageScrollerItem, MessageScrollerProvider } from "@/components/ui/message-scroller";
+import { usesNativeMessageScrollbar } from "@/lib/message-scroll";
 import { MessageScrollArea, MessageScrollContent, MessageScrollViewport } from "./message-scroll-area.tsx";
 
 function Demo() {
@@ -41,15 +42,20 @@ const meta = {
 export default meta;
 type Story = StoryObj<typeof meta>;
 
-/** Disables the native scrollbar on `MessageScrollerViewport` and tracks overflow with Base UI's `ScrollBar`. */
+/** Uses Base UI's overlay `ScrollBar` on non-WebKit engines and the native compositor scrollbar on WebKit. */
 export const OverlayScrollbar: Story = {
 	play: async ({ canvasElement, userEvent }) => {
 		const viewport = await waitFor(() => canvasElement.querySelector<HTMLElement>("[data-slot=message-scroller-viewport]")!);
 		const content = canvasElement.querySelector<HTMLElement>("[data-slot=message-scroller-content]")!;
 		const scrollbar = () => canvasElement.querySelector("[data-slot=scroll-area-scrollbar][data-orientation=vertical]");
 
-		await expect(getComputedStyle(viewport).scrollbarWidth).toBe("none");
 		await expect(content.getAttribute("role")).toBe("log");
+		if (usesNativeMessageScrollbar()) {
+			await expect(scrollbar()).toBeNull();
+			await expect(viewport.classList.contains("base-ui-disable-scrollbar")).toBe(false);
+			return;
+		}
+		await expect(getComputedStyle(viewport).scrollbarWidth).toBe("none");
 		await waitFor(() => expect(scrollbar()).not.toBeNull());
 
 		await userEvent.click(canvasElement.querySelector("[data-action=toggle]")!);
