@@ -877,6 +877,7 @@ export class Store extends Model {
 		bridge.onMenu((command: string) => void this.command(command));
 		// The app's own download of a newer release moves on (only the desktop app's bridge says so).
 		bridge.onUpdate?.((said: Update | undefined) => {
+			if (said === undefined) this.update = undefined;
 			this.noteUpdate(said);
 			this.touch();
 		});

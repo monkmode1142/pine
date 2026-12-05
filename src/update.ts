@@ -214,19 +214,23 @@ export function outcome(name: string, wanted: string | undefined, now: string, n
  */
 const VERSION = /^\d+\.\d+\.\d+(-[0-9A-Za-z.]+)?$/;
 
-/** What npm's registry says the newest version is, asked without npm: the pine of the app has none. */
-async function fromRegistry(name: string): Promise<string | undefined> {
+/** What npm's registry says the newest version of `tag` is, asked without npm: the pine of the app has none. */
+async function fromRegistry(name: string, tag: "latest" | "next" = "latest"): Promise<string | undefined> {
 	try {
-		const res = await fetch(`https://registry.npmjs.org/${name.replace("/", "%2f")}/latest`, { signal: AbortSignal.timeout(15_000) });
+		const res = await fetch(`https://registry.npmjs.org/${name.replace("/", "%2f")}/${tag}`, { signal: AbortSignal.timeout(15_000) });
 		const version = res.ok ? ((await res.json()) as { version?: unknown }).version : undefined;
-		return typeof version === "string" && /^\d+\.\d+\.\d+$/.test(version) ? version : undefined;
+		const pattern = tag === "next" ? /^\d+\.\d+\.\d+(-next\.\d+)?$/ : /^\d+\.\d+\.\d+$/;
+		return typeof version === "string" && pattern.test(version) ? version : undefined;
 	} catch {
 		return undefined;
 	}
 }
 
 /** What a pine of the app says about a newer version: the app is what is replaced, not pine inside it. */
-export const appNews = (latest: string, mine: string) => `pine ${latest} is available (this is ${mine}). This pine came with the Pine app, and a new app brings the new pine. The Pine app downloads the new release itself and installs it when you press "Restart to update" or quit it. Where it cannot, the release's page has the app:\n\n  ${APP_RELEASES}`;
+export const appNews = (latest: string, mine: string) => {
+	const page = latest.includes("-") ? `https://github.com/pmndre/pine/releases/tag/v${latest}` : APP_RELEASES;
+	return `pine ${latest} is available (this is ${mine}). This pine came with the Pine app, and a new app brings the new pine. The Pine app downloads the new release itself and installs it when you press "Restart to update" or quit it. Where it cannot, the release's page has the app:\n\n  ${page}`;
+};
 
 /**
  * Update pine, or with `check` only say whether there is something newer. Returns the exit code.
@@ -237,7 +241,7 @@ export const appNews = (latest: string, mine: string) => `pine ${latest} is avai
 export async function update(opts: { check: boolean; out: (line: string) => void; browser: boolean; home?: string; channel?: Channel; root?: string }): Promise<number> {
 	const { out } = opts;
 	const me = installed(opts.root);
-	if (opts.channel && (me.kind === "checkout" || me.kind === "app")) out(me.kind === "checkout" ? "A checkout follows the branch it is on; --next and --release are for a pine that was installed with npm." : "The Pine app is built for releases only. A preview is installed with npm:\n\n  npm install -g " + me.name + "@next\n");
+	if (opts.channel && (me.kind === "checkout" || me.kind === "app")) out(me.kind === "checkout" ? "A checkout follows the branch it is on; --next and --release are for a pine that was installed with npm." : "Switch the update channel in the Pine app (Settings > General > Update channel).");
 	let wanted: string | undefined;
 	/** Where a checkout stood before it was moved forward. */
 	let was: string | undefined;
@@ -280,13 +284,23 @@ export async function update(opts: { check: boolean; out: (line: string) => void
 			return 1;
 		}
 	} else if (me.kind === "app") {
-		const latest = await fromRegistry(me.name);
+		const channel = opts.channel ?? channelOf(me.version);
+		const [release, preview] = await Promise.all([fromRegistry(me.name, "latest"), channel === "next" ? fromRegistry(me.name, "next") : undefined]);
+		const latest = newestOf(channel, release, preview);
 		if (!latest) {
 			out("Could not ask for the latest version of pine. You may be offline.");
 			return 1;
 		}
 		if (!newer(latest, me.version)) {
-			out(`pine ${me.version} is the latest version.`);
+			out(
+				me.version.includes("-") && channel === "release" && newer(me.version, latest)
+					? `pine ${me.version} is a preview, ahead of the last release (${latest}). It stays until the next release.`
+					: channel === "next"
+						? me.version.includes("-")
+							? `pine ${me.version} is the newest preview.`
+							: `pine ${me.version} is the latest version. It follows previews, and none is ahead of it.`
+						: `pine ${me.version} is the latest version.`,
+			);
 			return 0;
 		}
 		out(appNews(latest, me.version));

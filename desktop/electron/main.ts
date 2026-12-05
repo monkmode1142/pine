@@ -26,7 +26,7 @@ import { fromWsl, install as installIntoWsl, toWsl } from "./wsl.ts";
 import { wslDistros } from "../../src/remote.ts";
 import { shellKeeps, Terminals } from "./terminal.ts";
 import { makeUpdater } from "./updater.ts";
-import { ahead, DOWNLOADS, LATEST, lookForUpdate, type Update } from "./updates.ts";
+import { ahead, channelOf, cleanUpdateChannel, DOWNLOADS, LATEST, lookForUpdate, type Update, type UpdateChannel } from "./updates.ts";
 import { cleanLook, type Look } from "../src/theme.ts";
 import { applyLiveAppearance, cleanAppearance, defaultAppearance, isTranslucentMaterial, windowInitAppearance, type WindowAppearance } from "./window-appearance.ts";
 import { cascadeBounds, chromeOf, cleanBounds, cleanChromeLayout, cleanEnvSidebars, cleanNewWindowOptions, cleanTabDrag, cleanTabDragEnd, cleanWindowLayout, cleanWindows, fitBounds, insideRect, MAX_WINDOWS, sidebarOf, tearOffBounds, withEnvSidebar, type ChromeLayout, type EnvSidebar, type TabDrag, type NewWindowOptions, type WindowBounds, type WindowDraft, type WindowLayout, type WindowSnapshot, type WindowTabRef } from "./window-layout.ts";
@@ -105,6 +105,8 @@ interface Prefs {
 	updates: boolean;
 	/** Whether a newer app is downloaded and installed when the app restarts or quits; off: the owner gets the link to its page. */
 	autoUpdate: boolean;
+	/** Which releases to follow: stable releases ("release") or next previews ("next"). Absent: follows the running build's channel. */
+	updateChannel?: UpdateChannel;
 	/** `pine` for a terminal was looked after once (see firstCommand): a link the owner removed stays removed. */
 	commandTried: boolean;
 	/**
@@ -157,6 +159,7 @@ function loadPrefs(): void {
 			questionCards: raw.questionCards !== false,
 			updates: raw.updates !== false,
 			autoUpdate: raw.autoUpdate !== false,
+			updateChannel: cleanUpdateChannel(raw.updateChannel),
 			commandTried: raw.commandTried === true,
 			look: cleanLook(raw.look),
 			appearance: cleanAppearance(raw.appearance, process.platform),
@@ -1315,6 +1318,8 @@ const RELEASE_DOWNLOADS = process.env.PINE_DESKTOP_DOWNLOADS || DOWNLOADS;
 let known: Update | undefined;
 /** The question of this start, asked once. */
 let atStart: Promise<Update> | undefined;
+/** Monotonic sequence for update checks so switching channels invalidates any in-flight check. */
+let updateCheckSeq = 0;
 
 /** The app's own updater (updater.ts): none in an app from a checkout, unless a test names its stand-in. It tells the page how its download goes. */
 const updater = makeUpdater((now) => {
@@ -1333,7 +1338,12 @@ let installing = false;
  * With "Update automatically" off the page is not told of it, so that it offers the release page,
  * also for an update that was downloaded before.
  */
-const withUpdater = (said: Update | undefined): Update | undefined => (said?.status === "newer" && updater && prefs.autoUpdate ? { ...said, updater: updater.state() } : said);
+const withUpdater = (said: Update | undefined): Update | undefined => {
+	if (said?.status !== "newer" || !updater || !prefs.autoUpdate) return said;
+	const state = updater.state();
+	if (state.state !== "idle" && state.version !== said.version) return said;
+	return { ...said, updater: state };
+};
 
 /** A newer release is downloaded when the owner lets the app update itself. */
 function downloadUpdate(): void {
@@ -1341,7 +1351,10 @@ function downloadUpdate(): void {
 }
 
 async function askForUpdate(): Promise<Update> {
-	const said = await lookForUpdate(app.getVersion(), process.arch, RELEASE_API, RELEASE_DOWNLOADS);
+	const seq = ++updateCheckSeq;
+	const channel = channelOf(app.getVersion(), prefs.updateChannel);
+	const said = await lookForUpdate(app.getVersion(), process.arch, RELEASE_API, RELEASE_DOWNLOADS, process.platform, channel);
+	if (seq !== updateCheckSeq) return withUpdater(known) ?? said;
 	if (said.status !== "unknown") known = said;
 	downloadUpdate();
 	return withUpdater(said) as Update;
@@ -1354,7 +1367,8 @@ async function askForUpdate(): Promise<Update> {
  * updater quits and installs.
  */
 async function installUpdate(): Promise<void> {
-	if (!updater || !prefs.autoUpdate || updater.state().state !== "ready") throw new Error("There is no update ready to install.");
+	const u = updater?.state();
+	if (!updater || !prefs.autoUpdate || u?.state !== "ready" || known?.status !== "newer" || u.version !== known.version) throw new Error("There is no update ready to install.");
 	installing = true;
 	for (const entry of streams.values()) entry.abort.abort();
 	streams.clear();
@@ -1747,6 +1761,23 @@ function wire(): void {
 			// Turned on with a newer release known: it is downloaded now. Either way the page is told how the update stands.
 			downloadUpdate();
 			broadcast("pine:update-state", withUpdater(known));
+		}
+		if ("updateChannel" in change) {
+			const nextChannel = cleanUpdateChannel(change.updateChannel);
+			if (nextChannel && nextChannel !== prefs.updateChannel) {
+				prefs.updateChannel = nextChannel;
+				globalChanged = true;
+				updateCheckSeq++;
+				known = undefined;
+				atStart = undefined;
+				broadcast("pine:update-state", undefined);
+				if (RELEASE_API && prefs.updates) {
+					const started = updateCheckSeq;
+					void askForUpdate().then((said) => {
+						if (updateCheckSeq === started + 1) broadcast("pine:update-state", said);
+					});
+				}
+			}
 		}
 		if (typeof change.keepRunning === "boolean") {
 			prefs.keepRunning = change.keepRunning;

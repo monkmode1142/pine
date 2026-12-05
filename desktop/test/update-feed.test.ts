@@ -19,8 +19,17 @@ test("update feed: is a Squirrel.Mac JSON feed whose url is the zip on that rele
 	assert.equal(updateFeed("1.2.3", "x64", when).json.url, "https://github.com/pmndre/pine/releases/download/v1.2.3/Pine-1.2.3-x64.zip");
 });
 
-test("update feed: refuses what is not a release version or a kind of Mac", () => {
-	assert.throws(() => updateFeed("0.40.1-next.3", "arm64", when), /version/);
+test("update feed: accepts next preview versions and refuses malformed versions or arch", () => {
+	assert.deepEqual(updateFeed("0.40.1-next.3", "arm64", when), {
+		files: { zip: "Pine-0.40.1-next.3-arm64.zip", feed: "Pine-arm64.json" },
+		json: {
+			url: "https://github.com/pmndre/pine/releases/download/v0.40.1-next.3/Pine-0.40.1-next.3-arm64.zip",
+			name: "0.40.1-next.3",
+			pub_date: "2026-11-20T10:00:00.000Z",
+		},
+	});
+	assert.throws(() => updateFeed("0.40.1-rc.1", "arm64", when), /version/);
+	assert.throws(() => updateFeed("0.40.1-next.3/../../evil", "arm64", when), /version/);
 	assert.throws(() => updateFeed("../0.40.1", "arm64", when), /version/);
 	assert.throws(() => updateFeed("0.40.1", "ia32", when), /arm64 or x64/);
 });

@@ -49,10 +49,10 @@ for each kind of Mac, with what the app updates itself from: the app zipped afte
 where a renamed part of the page holds back the disk images of an app that runs. Run it on a
 Mac of your own before a release that changed how the app is packed or its page is built
 (the commands above). Signing and notarising
-take five secrets in an environment `release`, which the top of `release.yml` lists; without
-them the job builds nothing and says so. An app that is not signed and notarised is never
-uploaded. npm does not wait for the app: a release has no disk images for the minutes Apple
-takes. The app of a release can be built again by hand, without publishing anything
+take five secrets in an environment `release` (for `main`) or `preview` (for `next`), which the
+top of `release.yml` lists; without them the job builds nothing and says so. An app that is not
+signed and notarised is never uploaded. npm does not wait for the app: a release has no disk images
+for the minutes Apple takes. The app of a release can be built again by hand, without publishing anything
 (`gh workflow run release.yml -f version=0.38.0`, from `main`): from that release's tag, with
 the workflow as it is on `main` now, which is the way to repair a release whose `app` job
 failed. Such a run adds only what the release is missing and replaces nothing: a file that is

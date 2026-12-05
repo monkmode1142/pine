@@ -59,7 +59,7 @@ function standIn(folder: string, changed: (state: UpdaterState) => void): Update
 	return {
 		state: () => now,
 		download(feed, version) {
-			if (now.state === "downloading" || now.state === "ready") return;
+			if ((now.state === "downloading" || now.state === "ready") && now.version === version) return;
 			note({ call: "download", feed });
 			set({ state: "downloading", version });
 			setTimeout(() => set(plan().outcome === "failed" ? { state: "failed", version, reason: FAILED } : { state: "ready", version }), 200);

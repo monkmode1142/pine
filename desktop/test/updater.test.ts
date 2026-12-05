@@ -134,3 +134,16 @@ test("squirrel: quitting while waiting on ShipIt stops polling and never calls c
 	await wait(50);
 	assert.deepEqual(h.calls, []);
 });
+
+test("squirrel: preview builds compare preview numbers accurately without false disk-ready hits", () => {
+	const nextFeed = "https://github.com/pmndre/pine/releases/download/v0.78.0-next.2/Pine-arm64.json";
+	const h = harness({ current: "0.78.0-next.1", disk: "0.78.0-next.1", shipIt: false });
+	h.updater.download(nextFeed, "0.78.0-next.2");
+	assert.deepEqual(h.calls, [`setFeedURL:${nextFeed}`, "checkForUpdates"]);
+	assert.deepEqual(h.updater.state(), { state: "downloading", version: "0.78.0-next.2" });
+
+	const replaced = harness({ current: "0.78.0-next.1", disk: "0.78.0-next.2", shipIt: false });
+	replaced.updater.download(nextFeed, "0.78.0-next.2");
+	assert.deepEqual(replaced.calls, []);
+	assert.deepEqual(replaced.updater.state(), { state: "ready", version: "0.78.0-next.2" });
+});

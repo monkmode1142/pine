@@ -319,6 +319,7 @@ test("pine update: installKind, version/channel comparison, changelog sanitizati
 	fs.writeFileSync(path.join(resources, "app.asar"), "");
 	assert.equal(installKind(path.join(resources, "pine"), dir), "app");
 	assert.match(appNews("0.14.0", "0.13.0"), /0\.14\.0[\s\S]*github\.com\/pmndre\/pine\/releases\/latest/);
+	assert.match(appNews("0.15.0-next.2", "0.15.0-next.1"), /0\.15\.0-next\.2[\s\S]*github\.com\/pmndre\/pine\/releases\/tag\/v0\.15\.0-next\.2/);
 
 	assert.deepEqual(
 		[newer("0.1.1", "0.1.0"), newer("0.10.0", "0.9.9"), newer("0.2.0", "0.2.0-next.3"), newer("0.2.0-next.10", "0.2.0-next.9"), newer("0.1.0", "0.2.0")],

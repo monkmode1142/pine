@@ -64,6 +64,8 @@ export interface Prefs {
 	questionCards?: boolean;
 	/** Whether the app downloads a newer release and installs it on a restart or a quit (the desktop app's own; the others leave it out). */
 	autoUpdate?: boolean;
+	/** Which releases the app follows: stable releases ("release") or next previews ("next") (desktop-only). */
+	updateChannel?: UpdateChannel;
 	/** The theme the window was last drawn in (theme.ts), so that it opens in it; none: pmndre. */
 	look?: Look;
 	/** Desktop-only: window backdrop material and surface opacity (electron/window-appearance.ts). */
@@ -76,7 +78,8 @@ export interface Prefs {
 }
 
 export type { NotifyAction, NotifyOptions } from "../electron/notifications.ts";
-export type { Update, UpdaterState } from "../electron/updates.ts";
+export type { Update, UpdateChannel, UpdaterState } from "../electron/updates.ts";
+import type { UpdateChannel } from "../electron/updates.ts";
 export type { WindowAppearance, WindowAppearanceSupport, WindowMaterial } from "../electron/window-appearance.ts";
 export type { ChromeLayout, EnvSidebar, NewWindowOptions, WindowAttachment, WindowDraft, WindowLayout, WindowQuote, WindowTabRef, WindowWidths } from "../electron/window-layout.ts";
 import type { WindowAppearance, WindowAppearanceSupport } from "../electron/window-appearance.ts";

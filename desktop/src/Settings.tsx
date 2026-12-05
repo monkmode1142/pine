@@ -25,7 +25,8 @@ import { Spinner } from "@/components/ui/spinner";
 import { cn } from "cn";
 import { Activity, type ComponentProps, Fragment, type ReactNode, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { type AcpAnswer, type AcpAvailable, type AcpProgram, type AgentDetail, api, type Decisions, type Extension, type ExtensionProposal, type ModelServer, type Provider, type Route, type Schedule, type Setting, type Skill, type SourceInfo, type SourceType, type Storage as StorageReport, type WebSearch } from "./api.ts";
-import { bridge, type WindowMaterial } from "./bridge.ts";
+import { bridge, type UpdateChannel, type WindowMaterial } from "./bridge.ts";
+import { channelOf } from "../electron/updates.ts";
 import { MAX_OPACITY, materialsFor, MIN_OPACITY } from "../electron/window-appearance.ts";
 import { AgentFiles, changedFiles, FilesSkeleton, FileTabs, UnsavedBar } from "./AgentFiles.tsx";
 import { Editor } from "./Editor.tsx";
@@ -671,6 +672,40 @@ function General() {
 								<FieldDescription>Downloads new versions quietly in the background and installs them next time you restart or quit Pine.</FieldDescription>
 							</FieldContent>
 							<Switch id={`${field}-auto-update`} checked={s.prefs.autoUpdate !== false} onCheckedChange={(autoUpdate) => void setPref({ autoUpdate })} />
+						</Field>
+					) : null}
+					{s.updates ? (
+						<Field orientation="responsive" data-find="update-channel">
+							<FieldContent>
+								<FieldLabel htmlFor={`${field}-update-channel`}>Update channel</FieldLabel>
+								<FieldDescription>
+									{channelOf(s.versions.app, s.prefs.updateChannel) === "next"
+										? "Follows preview builds from next and stable releases that pass them. Switching back to Releases keeps your current preview until the next stable release."
+										: "Stable releases only. Switch to Previews (next) to get upcoming changes without building from source."}
+								</FieldDescription>
+							</FieldContent>
+							<Control>
+								<Select
+									items={UPDATE_CHANNELS}
+									value={channelOf(s.versions.app, s.prefs.updateChannel)}
+									onValueChange={(v) => {
+										if (v === "release" || v === "next") void setPref({ updateChannel: v });
+									}}
+								>
+									<SelectTrigger id={`${field}-update-channel`} className={CONTROL}>
+										<SelectValue />
+									</SelectTrigger>
+									<SelectContent alignItemWithTrigger={false} align="end">
+										<SelectGroup>
+											{UPDATE_CHANNELS.map((c) => (
+												<SelectItem key={c.value} value={c.value} data-value={c.value}>
+													{c.label}
+												</SelectItem>
+											))}
+										</SelectGroup>
+									</SelectContent>
+								</Select>
+							</Control>
 						</Field>
 					) : null}
 				</SettingsRows>
@@ -4631,6 +4666,12 @@ function Environments() {
 		</Page>
 	);
 }
+
+/** Update channels offered in Settings > General > App & pine. */
+const UPDATE_CHANNELS: Array<{ value: UpdateChannel; label: string }> = [
+	{ value: "release", label: "Releases" },
+	{ value: "next", label: "Previews (next)" },
+];
 
 /** What Settings > General says of a newer app, by where its update stands (`Store.updatePhase`). */
 const UPDATE_TEXT: Record<UpdatePhase["phase"], (u: UpdatePhase) => string> = {

@@ -20,15 +20,18 @@ name: Release
 #   APPLE_API_KEY_ID    that key's ID
 #   APPLE_API_ISSUER    the issuer ID shown above the keys
 # Without them the app is not built, and the job says so: an app that is not signed and notarised
-# is one macOS refuses to open, so none is handed out.
+# is one macOS refuses to open, so none is handed out. Previews from next run the same job in a
+# separate environment named "preview" (restricted to next) so the "release" environment stays
+# main's alone; without those five secrets in "preview", Mac preview builds skip cleanly until set.
 #
-# A release from main also gets the Pine app for Linux (an AppImage and a deb for x64 and arm64,
-# with SHA256SUMS and GitHub's build attestation; no secrets) and for Windows (an installer for
-# x64 and arm64, signed through SignPath Foundation: four secrets, listed above the job app-windows;
-# desktop/signpath/README.md says how it is set up; without them the installers go out unsigned).
+# Releases from main and previews from next also get the Pine app for Linux (an AppImage and a deb
+# for x64 and arm64, with SHA256SUMS and GitHub's build attestation; no secrets) and for Windows
+# (an installer for x64 and arm64; releases from main are signed through SignPath Foundation with
+# the four secrets in "release", listed above app-windows; previews from next run in "preview"
+# without SignPath secrets so preview installers go out unsigned without manual signing approvals).
 #
-# After those, the package managers are told of the release, each with one more secret in the
-# environment "release"; without it the job submits nothing and says so:
+# After a release from main (never a preview), the package managers are told of the release, each
+# with one more secret in the environment "release"; without it the job submits nothing and says so:
 #   WINGET_TOKEN         a classic personal access token of abernier's, scope public_repo, for the
 #                        pull request to microsoft/winget-pkgs (job winget, from abernier's fork)
 #   AUR_SSH_PRIVATE_KEY  the private SSH key of the AUR account that maintains pine-desktop-bin (job aur)
@@ -194,12 +197,11 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TESTFLIGHT_LINK: ${{ vars.TESTFLIGHT_LINK }}
 
-  # The Pine app of a release, once for each kind of Mac, on a runner of that kind: the app is
-  # started there before it is uploaded.
+  # The Pine app of a release or preview, once for each kind of Mac, on a runner of that kind.
   app:
     needs: release
-    # After a release from main, or by hand for a release there already is (the release job is then skipped).
-    if: always() && !inputs.signing_trial && (github.event_name == 'workflow_dispatch' || needs.release.outputs.channel == 'latest') && (!inputs.apps || contains(format(',{0},', inputs.apps), ',mac,'))
+    # After a release from main or a preview from next, or by hand for a release/preview there already is.
+    if: always() && !inputs.signing_trial && (github.event_name == 'workflow_dispatch' || needs.release.outputs.version != '') && (!inputs.apps || contains(format(',{0},', inputs.apps), ',mac,'))
     strategy:
       fail-fast: false
       matrix:
@@ -209,11 +211,12 @@ jobs:
           - arch: x64
             runner: macos-15-intel
     runs-on: ${{ matrix.runner }}
-    environment: release
+    environment: ${{ (needs.release.outputs.channel == 'next' || contains(inputs.version, '-')) && 'preview' || 'release' }}
     permissions:
       contents: write # the disk image, the zip and the feed go to the release
     env:
       VERSION: ${{ inputs.version || needs.release.outputs.version }}
+      SECRETS_IN: ${{ (needs.release.outputs.channel == 'next' || contains(inputs.version, '-')) && 'preview' || 'release' }}
     steps:
       - id: signing
         env:
@@ -223,8 +226,8 @@ jobs:
           APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
           APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
         run: |
-          if ! printf '%s' "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
-            echo "::error::\"$VERSION\" is not the version of a release (like 0.38.0)."
+          if ! printf '%s' "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-next\.[0-9]+)?$'; then
+            echo "::error::\"$VERSION\" is not the version of a release (like 0.38.0) or of a preview (like 0.38.0-next.4)."
             exit 1
           fi
           missing=""
@@ -232,10 +235,10 @@ jobs:
             if [ -z "$(printenv "$name")" ]; then missing="$missing ${name%_TEXT}"; fi
           done
           if [ "$(echo $missing | wc -w)" -eq 5 ]; then
-            echo "::notice::The Pine app was not built: the environment \"release\" has no signing secrets yet (see the top of release.yml)."
+            echo "::notice::The Pine app was not built: the environment \"$SECRETS_IN\" has no signing secrets yet (see the top of release.yml)."
             echo "ready=false" >> "$GITHUB_OUTPUT"
           elif [ -n "$missing" ]; then
-            echo "::error::The Pine app cannot be signed and notarised: these secrets are missing in the environment \"release\":$missing"
+            echo "::error::The Pine app cannot be signed and notarised: these secrets are missing in the environment \"$SECRETS_IN\":$missing"
             exit 1
           else
             printf '%s' "$APPLE_API_KEY_TEXT" > "$RUNNER_TEMP/app-store-connect.p8"
@@ -317,7 +320,7 @@ jobs:
   # release's SHA256SUMS and GitHub's attestation of where it was built say.
   app-linux:
     needs: release
-    if: always() && !inputs.signing_trial && (github.event_name == 'workflow_dispatch' || needs.release.outputs.channel == 'latest') && (!inputs.apps || contains(format(',{0},', inputs.apps), ',linux,'))
+    if: always() && !inputs.signing_trial && (github.event_name == 'workflow_dispatch' || needs.release.outputs.version != '') && (!inputs.apps || contains(format(',{0},', inputs.apps), ',linux,'))
     strategy:
       fail-fast: false
       matrix:
@@ -393,8 +396,8 @@ jobs:
   # stays as it is; the AUR's copy is the one that follows the releases.
   aur:
     needs: [release, app-linux]
-    # Only when this run built the Linux app: a run by hand that names other apps leaves the AUR alone.
-    if: always() && !inputs.signing_trial && needs.app-linux.result == 'success' && (!inputs.apps || contains(format(',{0},', inputs.apps), ',linux,'))
+    # Only for stable releases (never previews) when this run built the Linux app.
+    if: always() && !inputs.signing_trial && needs.app-linux.result == 'success' && (needs.release.outputs.channel == 'latest' || (github.event_name == 'workflow_dispatch' && !contains(inputs.version, '-'))) && (!inputs.apps || contains(format(',{0},', inputs.apps), ',linux,'))
     runs-on: ubuntu-latest
     environment: release
     permissions:
@@ -473,7 +476,7 @@ jobs:
   app-windows:
     needs: release
     # A signing trial is the Windows jobs alone, whatever "apps" says.
-    if: always() && (github.event_name == 'workflow_dispatch' || needs.release.outputs.channel == 'latest') && (inputs.signing_trial || !inputs.apps || contains(format(',{0},', inputs.apps), ',windows,'))
+    if: always() && (github.event_name == 'workflow_dispatch' || needs.release.outputs.version != '') && (inputs.signing_trial || !inputs.apps || contains(format(',{0},', inputs.apps), ',windows,'))
     strategy:
       fail-fast: false
       matrix:
@@ -483,12 +486,12 @@ jobs:
           - arch: arm64
             runner: windows-11-arm
     runs-on: ${{ matrix.runner }}
-    environment: ${{ inputs.signing_trial && 'signing-trial' || 'release' }}
+    environment: ${{ inputs.signing_trial && 'signing-trial' || ((needs.release.outputs.channel == 'next' || contains(inputs.version, '-')) && 'preview' || 'release') }}
     permissions:
       contents: read
     env:
       VERSION: ${{ inputs.version || needs.release.outputs.version }}
-      SECRETS_IN: ${{ inputs.signing_trial && 'signing-trial' || 'release' }}
+      SECRETS_IN: ${{ inputs.signing_trial && 'signing-trial' || ((needs.release.outputs.channel == 'next' || contains(inputs.version, '-')) && 'preview' || 'release') }}
       TRIAL: ${{ inputs.signing_trial && 'true' || 'false' }}
     defaults:
       run:
@@ -562,13 +565,13 @@ jobs:
     runs-on: windows-latest
     # Each request waits for the owner's approval at signpath.io (an e-mail says one is waiting).
     timeout-minutes: 300
-    environment: ${{ inputs.signing_trial && 'signing-trial' || 'release' }}
+    environment: ${{ inputs.signing_trial && 'signing-trial' || ((needs.release.outputs.channel == 'next' || contains(inputs.version, '-')) && 'preview' || 'release') }}
     permissions:
       contents: write # the installers go to the release
       actions: read # SignPath reads the artifacts it signs
     env:
       VERSION: ${{ inputs.version || needs.release.outputs.version }}
-      SECRETS_IN: ${{ inputs.signing_trial && 'signing-trial' || 'release' }}
+      SECRETS_IN: ${{ inputs.signing_trial && 'signing-trial' || ((needs.release.outputs.channel == 'next' || contains(inputs.version, '-')) && 'preview' || 'release') }}
       TRIAL: ${{ inputs.signing_trial && 'true' || 'false' }}
     defaults:
       run:
@@ -758,8 +761,8 @@ jobs:
   # pmndre.Pine is in winget-pkgs. The pull request comes from abernier's fork of winget-pkgs.
   winget:
     needs: [release, app-windows-sign]
-    # Only when this run built the Windows app: a run by hand that names other apps leaves WinGet alone.
-    if: always() && !inputs.signing_trial && needs.app-windows-sign.result == 'success' && (!inputs.apps || contains(format(',{0},', inputs.apps), ',windows,'))
+    # Only for stable releases (never previews) when this run built the Windows app.
+    if: always() && !inputs.signing_trial && needs.app-windows-sign.result == 'success' && (needs.release.outputs.channel == 'latest' || (github.event_name == 'workflow_dispatch' && !contains(inputs.version, '-'))) && (!inputs.apps || contains(format(',{0},', inputs.apps), ',windows,'))
     runs-on: ubuntu-latest
     environment: release
     permissions:

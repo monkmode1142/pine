@@ -11,8 +11,8 @@ import { DOWNLOADS, feedName } from "../electron/updates.ts";
  * `latest/download`), so that an app updates to exactly the release whose feed it read.
  */
 export function updateFeed(version: string, arch: string, published: Date) {
-	// Only a release's version: anything else would make an address on another path.
-	if (!/^\d+\.\d+\.\d+$/.test(version)) throw new Error(`"${version}" is not the version of a release (like 0.38.0)`);
+	// Only a release's or preview's version: anything else would make an address on another path.
+	if (!/^\d+\.\d+\.\d+(-next\.\d+)?$/.test(version)) throw new Error(`"${version}" is not the version of a release or preview (like 0.38.0 or 0.38.0-next.4)`);
 	if (arch !== "arm64" && arch !== "x64") throw new Error(`the kind of Mac is arm64 or x64, not "${arch}"`);
 	const zip = `Pine-${version}-${arch}.zip`;
 	return {

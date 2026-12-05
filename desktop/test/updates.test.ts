@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
 import { after, before, test } from "node:test";
-import { ahead, appFile, lookForUpdate, RELEASES } from "../electron/updates.ts";
+import { ahead, appFile, channelOf, cleanUpdateChannel, lookForUpdate, RELEASES, releasesEndpoint } from "../electron/updates.ts";
 
 /** What the stand-in answers next: a status and a body. */
 let answer: { status: number; body: string } = { status: 200, body: "{}" };
@@ -15,6 +15,13 @@ let at: string;
 const release = (tag: string, assets: string[] = [`Pine-${tag.replace(/^v/, "")}-arm64.dmg`, `Pine-${tag.replace(/^v/, "")}-x64.dmg`, "Pine-arm64.json", "Pine-x64.json"], more: Record<string, unknown> = {}) => {
 	answer = { status: 200, body: JSON.stringify({ tag_name: tag, html_url: "https://example.invalid/elsewhere", assets: assets.map((name) => ({ name, browser_download_url: `https://example.invalid/${name}` })), ...more }) };
 };
+
+const releaseEntry = (tag: string, assets: string[] = [`Pine-${tag.replace(/^v/, "")}-arm64.dmg`, `Pine-${tag.replace(/^v/, "")}-x64.dmg`, "Pine-arm64.json", "Pine-x64.json"], more: Record<string, unknown> = {}) => ({
+	tag_name: tag,
+	html_url: "https://example.invalid/elsewhere",
+	assets: assets.map((name) => ({ name, browser_download_url: `https://example.invalid/${name}` })),
+	...more,
+});
 
 before(async () => {
 	server = http.createServer((req, res) => {
@@ -27,13 +34,31 @@ before(async () => {
 
 after(() => void server.close());
 
-test("updates: a release is ahead of a lower version and of its own previews, and of nothing else", () => {
+test("updates: ahead orders releases and next previews consistently", () => {
 	assert.equal(ahead("1.10.0", "1.9.3"), true);
 	assert.equal(ahead("1.9.3", "1.10.0"), false);
 	assert.equal(ahead("0.39.1", "0.39.1"), false);
 	assert.equal(ahead("0.40.0", "0.40.0-next.3"), true);
+	assert.equal(ahead("0.40.0-next.3", "0.40.0"), false);
+	assert.equal(ahead("0.40.0-next.4", "0.40.0-next.3"), true);
+	assert.equal(ahead("0.40.0-next.10", "0.40.0-next.2"), true);
+	assert.equal(ahead("0.40.0-next.3", "0.40.0-next.3"), false);
+	assert.equal(ahead("0.40.0-next.2", "0.40.0-next.3"), false);
+	assert.equal(ahead("0.41.0-next.1", "0.40.0"), true);
 	assert.equal(ahead("0.39.1", "0.40.0-next.3"), false);
 	assert.equal(ahead("1.0.0", "0.99.99"), true);
+});
+
+test("updates: channelOf defaults from the running version and keeps explicit choices", () => {
+	assert.equal(channelOf("0.40.0"), "release");
+	assert.equal(channelOf("0.40.0-next.3"), "next");
+	assert.equal(channelOf("0.40.0", "next"), "next");
+	assert.equal(channelOf("0.40.0-next.3", "release"), "release");
+	assert.equal(cleanUpdateChannel("next"), "next");
+	assert.equal(cleanUpdateChannel("release"), "release");
+	assert.equal(cleanUpdateChannel("beta"), undefined);
+	assert.equal(releasesEndpoint("http://127.0.0.1:9/repos/pmndre/pine/releases/latest", "next"), "http://127.0.0.1:9/repos/pmndre/pine/releases?per_page=30");
+	assert.equal(releasesEndpoint("http://127.0.0.1:9/repos/pmndre/pine/releases/latest", "release"), "http://127.0.0.1:9/repos/pmndre/pine/releases/latest");
 });
 
 test("updates: a newer release is said with a link to its page on GitHub and its feed there, whatever the answer calls their addresses", async () => {
@@ -120,4 +145,47 @@ test("updates: nobody answering is not an error", async () => {
 	const port = (gone.address() as AddressInfo).port;
 	await new Promise((r) => gone.close(r));
 	assert.deepEqual(await lookForUpdate("0.39.1", "arm64", `http://127.0.0.1:${port}/latest`, undefined, "darwin"), { status: "unknown", mine: "0.39.1" });
+});
+
+test("updates: next channel picks the newest asset-ready preview or release, skips drafts and in-flight builds, and rejects bad payloads", async () => {
+	asked.length = 0;
+	answer = {
+		status: 200,
+		body: JSON.stringify([
+			releaseEntry("v0.41.0-next.5", undefined, { draft: true, prerelease: true }),
+			releaseEntry("v0.41.0-next.4/../../evil", undefined, { prerelease: true }),
+			releaseEntry("v0.41.0-next.3", [], { prerelease: true }), // build still running
+			releaseEntry("v0.41.0-next.2", undefined, { prerelease: true }),
+			releaseEntry("v0.40.0"),
+		]),
+	};
+	assert.deepEqual(await lookForUpdate("0.40.0", "arm64", at, undefined, "darwin", "next"), {
+		status: "newer",
+		mine: "0.40.0",
+		version: "0.41.0-next.2",
+		url: `${RELEASES}/tag/v0.41.0-next.2`,
+		feed: "https://github.com/pmndre/pine/releases/download/v0.41.0-next.2/Pine-arm64.json",
+	});
+	assert.equal(asked[0].url, "/repos/pmndre/pine/releases?per_page=30");
+	assert.equal((await lookForUpdate("0.41.0-next.2", "arm64", at, undefined, "darwin", "next")).status, "latest");
+
+	// When the stable release passes the previews, next-channel users move onto it cleanly.
+	answer = {
+		status: 200,
+		body: JSON.stringify([releaseEntry("v0.41.0"), releaseEntry("v0.41.0-next.2", undefined, { prerelease: true })]),
+	};
+	assert.deepEqual(await lookForUpdate("0.41.0-next.2", "x64", at, undefined, "linux", "next"), { status: "latest", mine: "0.41.0-next.2" });
+	assert.deepEqual(await lookForUpdate("0.41.0-next.2", "arm64", at, undefined, "darwin", "next"), {
+		status: "newer",
+		mine: "0.41.0-next.2",
+		version: "0.41.0",
+		url: `${RELEASES}/tag/v0.41.0`,
+		feed: "https://github.com/pmndre/pine/releases/download/v0.41.0/Pine-arm64.json",
+	});
+
+	// Non-array or payloads with no valid release tags fail closed to unknown.
+	answer = { status: 200, body: JSON.stringify({ tag_name: "v0.41.0-next.2" }) };
+	assert.equal((await lookForUpdate("0.40.0", "arm64", at, undefined, "darwin", "next")).status, "unknown");
+	answer = { status: 200, body: JSON.stringify([releaseEntry("v0.41.0-rc.1")]) };
+	assert.equal((await lookForUpdate("0.40.0", "arm64", at, undefined, "darwin", "next")).status, "unknown");
 });

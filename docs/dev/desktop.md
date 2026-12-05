@@ -119,14 +119,16 @@ The repository's `AGENTS.md`, "Releases", covers the Linux, Windows and Android 
 
 ## Updates
 
-`electron/updates.ts` asks GitHub for the last release (user agent `Pine`, nothing else) and makes
-the release page's link and the update feed's address itself from the version and the kind of Mac,
-whatever was answered. `electron/updater.ts` is Electron's `autoUpdater` (Squirrel.Mac) on that
-feed; the zip is fetched by macOS's updater, whose user agent names the app's and macOS's versions.
-A release counts once its disk image and feed for that Mac are attached. `scripts/update-feed.ts`
-names the zip and the feed. With **Update automatically** turned off after a download, macOS may
-still install that update at the next quit. Stand-ins for tests: `PINE_DESKTOP_RELEASES`,
-`PINE_DESKTOP_DOWNLOADS`, `PINE_DESKTOP_UPDATER`.
+`electron/updates.ts` asks GitHub for the last release (user agent `Pine`, nothing else) — or, when
+**Update channel** (`prefs.updateChannel`) is set to `next` (or the app itself is a `-next.N`
+preview with no channel chosen yet), recent releases and previews from `/releases?per_page=30` —
+and makes the release page's link and the update feed's address itself from the version and the
+kind of Mac, whatever was answered. `electron/updater.ts` is Electron's `autoUpdater` (Squirrel.Mac)
+on that feed; the zip is fetched by macOS's updater, whose user agent names the app's and macOS's
+versions. A release or preview counts once its disk image and feed for that Mac are attached.
+`scripts/update-feed.ts` names the zip and the feed. With **Update automatically** turned off after
+a download, macOS may still install that update at the next quit. Stand-ins for tests:
+`PINE_DESKTOP_RELEASES`, `PINE_DESKTOP_DOWNLOADS`, `PINE_DESKTOP_UPDATER`.
 
 ## How the app reaches a pine
 

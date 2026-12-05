@@ -452,7 +452,7 @@ for (const file of made) console.log(`made ${file}`);
 // notarise() sent to Apple was of the app before that, and is gone. Without a key (a pack of one's
 // own) both are written all the same, to be looked at by hand.
 if (dist && system === "darwin") {
-	if (/^\d+\.\d+\.\d+$/.test(pineVersion)) {
+	if (/^\d+\.\d+\.\d+(-next\.\d+)?$/.test(pineVersion)) {
 		const { files, json } = updateFeed(pineVersion, arch, new Date());
 		const zip = path.join(out, files.zip);
 		fs.rmSync(zip, { force: true });
@@ -460,6 +460,6 @@ if (dist && system === "darwin") {
 		fs.writeFileSync(path.join(out, files.feed), `${JSON.stringify(json, null, "\t")}\n`);
 		console.log(`the update is ${zip}, its feed ${path.join(out, files.feed)}`);
 	} else {
-		console.log(`no update feed: ${pineVersion} is not the version of a release, and only releases are updated to`);
+		console.log(`no update feed: ${pineVersion} is not the version of a release or preview`);
 	}
 }
