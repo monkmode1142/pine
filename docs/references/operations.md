@@ -172,8 +172,7 @@ Previews are on npm under the tag `next` (`0.40.0-next.3`).
 | `pine update --next` | Follow previews (or a newer release) |
 | `pine update --release` | Follow releases again; a preview stays until the next release |
 
-A pine installed from `@next` follows previews by itself (`pine version` says "follows previews"). A checkout follows its branch; the Pine
-app has releases only.
+A pine installed from `@next` follows previews by itself (`pine version` says "follows previews"). A checkout follows its branch; in the Pine app, switch **Update channel** to **Previews (next)** in **Settings > General**.
 
 ## Day to day
 

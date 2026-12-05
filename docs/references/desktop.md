@@ -56,13 +56,14 @@ update an AppImage in place. Your pine home (`~/.pine`) lives outside the app an
 | `Restart to update` | In the side bar's foot, Settings > General and **Check for Updates…**. The new app restarts every pine the old one started. A pine it only attached to (started in a terminal or at login) you restart yourself. While agents work, it warns how many conversations would be cut off: **Restart now**, **Restart when they are done** or **Cancel** |
 | `Restart when they are done` | **Restarts when the work is done** waits in the side bar's foot. Click it, or **Cancel the wait** in Settings > General, to cancel |
 | `Check for Updates…` | Asks again now. In the **Pine** menu (Help elsewhere), or `updates` in the palette |
-| Settings > General | The version, **Check now**, **Check for updates at start**, and **Update automatically** (on by default) |
+| Settings > General | The version, **Check now**, **Check for updates at start**, **Update automatically** (on by default), and **Update channel** (**Releases** by default, or **Previews (next)**) |
 | `Pine <version> is available` | Shown when the app does not update itself (**Update automatically** off, or the download or install failed). A click opens the release's page |
 
 A release counts once its file for your system is attached, a few minutes after pine is published.
-Previews of pine are never offered. If you run Pine from the disk image or from a folder it can't
-write to, it can't replace itself and asks you to move it to Applications. `pine update` in the
-app's pine says that the app updates itself.
+Previews of pine are offered only when **Update channel** is set to **Previews (next)** (switching
+back to **Releases** keeps your current preview until the next stable release). If you run Pine
+from the disk image or from a folder it can't write to, it can't replace itself and asks you to
+move it to Applications. `pine update` in the app's pine says that the app updates itself.
 
 ### The first start
 
