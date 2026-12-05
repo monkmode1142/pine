@@ -332,6 +332,38 @@ test("the owner sets an event source up and takes it out again; a secret it need
 	await h.close();
 });
 
+test("an event source added while a matching route already exists starts right away", async (t) => {
+	const h = await harness({ pine: { http: { port: 0 } }, agents: { main: {}, books: {} } });
+	t.after(() => h.close());
+	const a = api(h);
+	const running = async (name: string, scope: string) => ((await a.get("/sources")).body as any[]).find((s) => s.name === name && s.scope === scope)?.running;
+
+	// Route exists before the global source is added.
+	assert.equal((await a.post("/routes", { name: "door-route", on: "source/door/#", set: '{"seen/door": "{{payload.body.state}}"}' })).status, 200);
+	assert.equal((await a.post("/sources", { name: "door", type: "webhook", description: "Door hook", options: { open: true } })).status, 200);
+	assert.equal(await running("door", "global"), true, "global source starts when a route already names it");
+	assert.equal((await a.post("/hook/door", { state: "open" })).status, 202);
+	await until(() => h.pine.state.get("seen/door") === "open", 2000, "route receives event from newly added global source");
+
+	// Removing and re-adding the source while the route stays in place starts it again.
+	assert.equal((await a.post("/sources/remove", { name: "door" })).status, 200);
+	assert.equal((await a.post("/sources", { name: "door", type: "webhook", description: "Door hook", options: { open: true } })).status, 200);
+	assert.equal(await running("door", "global"), true, "re-added source starts for existing route");
+	assert.equal((await a.post("/hook/door", { state: "closed" })).status, 202);
+	await until(() => h.pine.state.get("seen/door") === "closed", 2000, "route receives event after source re-add");
+
+	// Route exists before an agent's own source is added (topic uses name@agent).
+	assert.equal((await a.post("/routes", { name: "note-route", on: "source/note@books/#", set: '{"seen/note": "{{payload.body.text}}"}' })).status, 200);
+	assert.equal((await a.post("/sources", { name: "note", type: "webhook", description: "Book note", options: { open: true }, agent: "books" })).status, 200);
+	assert.equal(await running("note", "books"), true, "agent source starts when a route already names it");
+	assert.equal((await a.post("/hook/note@books", { text: "hi" })).status, 202);
+	await until(() => h.pine.state.get("seen/note") === "hi", 2000, "route receives event from newly added agent source");
+
+	// A source with no route or subscriber stays stopped.
+	assert.equal((await a.post("/sources", { name: "idle", type: "webhook", description: "Unrouted", options: { open: true } })).status, 200);
+	assert.equal(await running("idle", "global"), false, "unrouted source stays stopped");
+});
+
 test("the owner adds a model server by its address, with its key when it wants one, and removes it", async (t) => {
 	// A server that speaks OpenAI's list of models, and wants a key when started with one.
 	const serve = async (key?: string) => {

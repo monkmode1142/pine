@@ -687,7 +687,7 @@ export class OwnerApi {
 			if (plan.needs.length) throw new Refusal(400, `this source needs you to enter ${plan.needs.map((n) => n.name).join(", ")}: send ${plan.needs.length === 1 ? "it" : "them"} in "values"`, { needs: plan.needs });
 			const entry: Record<string, unknown> = { type, description: String(body.description ?? ""), ...plan.options };
 			if (body.own === true || plan.owner) entry.trust = "owner";
-			const made = host.add(agent?.id, name, entry, plan.read, plan.secrets);
+			const made = await host.add(agent?.id, name, entry, plan.read, plan.secrets);
 			if (plan.read) await manager.refreshSessions([by]);
 			return { name, type: made.type, ...(plan.tell ? { tell: plan.tell } : {}) };
 		}

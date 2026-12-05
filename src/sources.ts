@@ -291,6 +291,11 @@ export class SourceHost {
 		return this.cfg.routes.some((r) => r.on.some((p) => p.split("/")[0] === "source" && p.split("/")[1] === key));
 	}
 
+	/** Whether this source has a reason to run: configured as always, subscribed, or named by a route. */
+	private shouldRun(key: string, source: SourceConfig): boolean {
+		return source.enabled && (source.start === "always" || this.subscribersOf(key).length > 0 || this.routed(key));
+	}
+
 	/** Routes came or went: a source a route now listens to is started, one nothing wants any more is stopped. */
 	async routesChanged(): Promise<void> {
 		for (const { key, source } of this.all()) {
@@ -521,7 +526,7 @@ export class SourceHost {
 		}
 		this.wireGlobal();
 		for (const { key, source } of this.all()) {
-			if (source.enabled && (source.start === "always" || this.subscribersOf(key).length || this.routed(key))) await this.ensure(key);
+			if (this.shouldRun(key, source)) await this.ensure(key);
 		}
 	}
 
@@ -980,7 +985,7 @@ export class SourceHost {
 	 * there at start; if it does not pass, the file is put back as it was.
 	 * `read` also lets that agent read the folder (for a folder source outside its workspace).
 	 */
-	add(agentId: string | undefined, name: string, entry: Record<string, unknown>, read?: string, secrets: string[] = []): SourceConfig {
+	async add(agentId: string | undefined, name: string, entry: Record<string, unknown>, read?: string, secrets: string[] = []): Promise<SourceConfig> {
 		const agent = agentId ? this.cfg.agents[agentId] : undefined;
 		if (agentId && !agent) throw new Error(`unknown agent "${agentId}"`);
 		if (!/^[a-z][a-z0-9_-]{0,39}$/.test(name)) throw new Error(`"${name}" is not a usable source name: lowercase letters, digits, - and _, starting with a letter`);
@@ -1029,6 +1034,8 @@ export class SourceHost {
 		else this.cfg.sources[name] = parsed;
 		if (reader) reader.sandbox.read = fresh.agents[reader.id].sandbox.read;
 		this.log.info(`source ${name} added ${agent ? `for ${agent.id}` : "for all agents"} (${parsed.type ?? "custom"})`);
+		const key = agent ? `${name}@${agent.id}` : name;
+		if (this.shouldRun(key, parsed)) await this.ensure(key);
 		automationsChanged(this.bus);
 		return parsed;
 	}
@@ -1182,7 +1189,7 @@ export class SourceHost {
 			if (found) this.router.add(this.route(agentId, found.key, found.source, sub));
 		}
 		this.wireGlobal();
-		for (const { key, source } of this.all()) if (key.endsWith(`@${agentId}`) && source.enabled && (source.start === "always" || this.subscribersOf(key).length || this.routed(key))) await this.ensure(key);
+		for (const { key, source } of this.all()) if (key.endsWith(`@${agentId}`) && this.shouldRun(key, source)) await this.ensure(key);
 	}
 
 	/** Agents were added or removed: who a subscription for everyone reaches has changed. */
@@ -1337,7 +1344,7 @@ export class SourceHost {
 	/** Stop a source that nobody listens to any more. */
 	private async settle(key: string): Promise<void> {
 		const source = this.all().find((x) => x.key === key)?.source;
-		if (source && source.start !== "always" && !this.subscribersOf(key).length && !this.routed(key)) await this.halt(key);
+		if (source && !this.shouldRun(key, source)) await this.halt(key);
 	}
 }
 

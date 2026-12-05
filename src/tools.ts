@@ -1383,7 +1383,7 @@ export function pineTools(manager: AgentManager, agent: AgentConfig, live: Live,
 					}
 					const entry: Record<string, unknown> = { type, description: p.description, ...(scope === "local" ? { session: here() } : {}), ...plan.options };
 					if (p.own || plan.owner) entry.trust = "owner";
-					const made = host.add(owner, p.name, entry, plan.read, plan.secrets);
+					const made = await host.add(owner, p.name, entry, plan.read, plan.secrets);
 					if (plan.read) await manager.refreshSessions([agent.id]);
 					const extra = plan.tell ? ` ${plan.tell}` : "";
 					const kept = scope === "local" ? " It is this conversation's own: it is removed when this conversation is removed." : "";
