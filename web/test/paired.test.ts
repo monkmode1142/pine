@@ -12,6 +12,7 @@ import { firstScreen, machineName, pairingEnded } from "../../desktop/src/machin
 import { pairedFingerprint, type PairLink } from "../src/pairing.ts";
 import { REMOTE_COMMAND } from "../src/remote-command.ts";
 import { serve } from "../src/serve.ts";
+import { PeerClosed } from "../src/ssh.ts";
 import { DIGITS, fakeMachine, fakeStream, fp, startDaemon, type Daemon, type Machine } from "./support/fake-ssh.ts";
 import { windows } from "./support/windows.ts";
 
@@ -42,11 +43,11 @@ function computer(): Machine {
 	return m;
 }
 
-function client(machine: Machine, options: { store?: ReturnType<typeof memoryStore>; pairLink?: PairLink; config?: WebBridgeDeps["config"]; serviceHost?: string; waitMs?: number; openApp?: () => void } = {}) {
+function client(machine: Machine, options: { store?: ReturnType<typeof memoryStore>; pairLink?: PairLink; config?: WebBridgeDeps["config"]; serviceHost?: string; waitMs?: number; wait?: (ms: number) => Promise<void>; openApp?: () => void; hidden?: () => boolean } = {}) {
 	const w = windows();
 	const store = options.store ?? memoryStore();
 	const waits: number[] = [];
-	const wait = (ms: number) => (waits.push(ms), new Promise<void>((r) => setTimeout(r, options.waitMs ?? 2)));
+	const wait = (ms: number) => (waits.push(ms), options.wait ? options.wait(ms) : new Promise<void>((r) => setTimeout(r, options.waitMs ?? 2)));
 	const bridge = webBridge({
 		connect: machine.connect,
 		store,
@@ -61,20 +62,41 @@ function client(machine: Machine, options: { store?: ReturnType<typeof memorySto
 		wait,
 		serviceMs: 500,
 		openApp: options.openApp,
+		hidden: options.hidden,
 	});
 	serve(bridge, w.top, () => w.frame);
 	const page = frameBridge(w.parentOfFrame, w.frame);
 	const states: ServiceState[] = [];
+	const connections: boolean[] = [];
 	page.onService((s: ServiceState) => void states.push(s));
-	return { page, states, store, waits, wake: () => bridge.wake(), stop: () => bridge.stop() };
+	page.onConnection((up: boolean) => void connections.push(up));
+	return {
+		page,
+		states,
+		connections,
+		connected: () => connections.at(-1) === true,
+		store,
+		waits,
+		wake: () => bridge.wake(),
+		stop: () => bridge.stop(),
+	};
+}
+
+/** Waits until `ok()` holds. */
+async function until(ok: () => boolean, what: string, ms = 3000): Promise<void> {
+	const end = Date.now() + ms;
+	while (!ok()) {
+		if (Date.now() > end) throw new Error(`never: ${what}`);
+		await new Promise((r) => setTimeout(r, 5));
+	}
 }
 
 async function becomes(c: { states: ServiceState[] }, match: (s: ServiceState) => boolean, ms = 3000): Promise<ServiceState> {
-	const until = Date.now() + ms;
+	const end = Date.now() + ms;
 	for (;;) {
 		const last = c.states.at(-1);
 		if (last && match(last)) return last;
-		if (Date.now() > until) throw new Error(`the page was never told that; last: ${JSON.stringify(last)}`);
+		if (Date.now() > end) throw new Error(`the page was never told that; last: ${JSON.stringify(last)}`);
 		await new Promise((r) => setTimeout(r, 5));
 	}
 }
@@ -82,8 +104,8 @@ async function becomes(c: { states: ServiceState[] }, match: (s: ServiceState) =
 const message = (s: ServiceState) => (s as { message?: string }).message ?? "";
 
 /** A page that paired with the computer and is in its conversations. */
-async function paired(machine = computer(), store = memoryStore()) {
-	const c = client(machine, { store, pairLink: { id: ID, code: CODE } });
+async function paired(machine = computer(), store = memoryStore(), options: { hidden?: () => boolean; wait?: (ms: number) => Promise<void> } = {}) {
+	const c = client(machine, { store, pairLink: { id: ID, code: CODE }, ...options });
 	await c.page.state();
 	c.page.ready();
 	await becomes(c, (s) => s.status === "starting" && s.pairing?.code === DIGITS);
@@ -451,4 +473,241 @@ test("'Open Pine on this computer' is offered where the bridge can open pine://p
 	const noMeeting = client(computer(), { openApp: () => void opened.push("x") });
 	assert.equal((await noMeeting.page.state()).canOpenApp, undefined, "nothing to pair with: not offered");
 	noMeeting.stop();
+});
+
+/** Counts peer dials on `machine`, optionally running `intercept` before each attempt. */
+function trackPeer(machine: Machine, intercept?: (call: number) => Promise<void> | void) {
+	const orig = machine.peer;
+	const peer = { calls: 0 };
+	machine.peer = (id) => async () => {
+		const call = ++peer.calls;
+		await intercept?.(call);
+		return orig(id)();
+	};
+	return peer;
+}
+
+test("a hidden paired browser pauses reconnect without burning tries or flashing an error, and reconnects quietly on wake", async () => {
+	let hidden = false;
+	const machine = computer();
+	const peer = trackPeer(machine);
+	const c = await paired(machine, memoryStore(), { hidden: () => hidden });
+	await until(() => c.connected(), "event stream up");
+
+	const statesBefore = c.states.length;
+	const peerBefore = peer.calls;
+	const waitsBefore = c.waits.length;
+
+	hidden = true;
+	machine.meeting = "absent";
+	machine.drop();
+	await until(() => !c.connected(), "event stream down");
+	const whileHidden = await c.page.state();
+
+	assert.equal(whileHidden.state.status, "ready");
+	assert.equal(whileHidden.connected, false);
+	assert.equal(peer.calls, peerBefore, "no reconnect attempts while hidden");
+	assert.equal(c.waits.length, waitsBefore, "no backoff waits while hidden");
+	assert.deepEqual(c.states.slice(statesBefore), [], "no error or starting state emitted while hidden");
+
+	// A wake while still hidden does not connect or burn tries.
+	c.wake();
+	const stillHidden = await c.page.state();
+	assert.equal(peer.calls, peerBefore);
+	assert.equal(stillHidden.state.status, "ready");
+	assert.equal(stillHidden.connected, false);
+
+	// Becoming visible and waking reconnects quietly in place.
+	machine.meeting = "ok";
+	hidden = false;
+	c.wake();
+	await until(() => c.connected(), "reconnected quietly on wake");
+	assert.equal(peer.calls, peerBefore + 1);
+	assert.ok(c.states.slice(statesBefore).every((s) => s.status === "ready"), "states never left ready");
+	c.stop();
+});
+
+test("hiding during frozen backoff resets the quiet budget on wake, and hiding mid-dial suppresses transient errors", async () => {
+	let hidden = false;
+	const machine = computer();
+	let failNextPeer = 0;
+	let holdNext = false;
+	let rejectHeld: ((e: Error) => void) | undefined;
+	const peer = trackPeer(machine, () => {
+		if (failNextPeer > 0) {
+			failNextPeer--;
+			throw new PeerClosed("absent");
+		}
+		if (holdNext) {
+			holdNext = false;
+			return new Promise<void>((_, reject) => (rejectHeld = reject));
+		}
+	});
+	// Hold each backoff wait to simulate timers frozen by the OS during sleep.
+	const gates: Array<() => void> = [];
+	let autoPass = false;
+	const wait = () => (autoPass ? Promise.resolve() : new Promise<void>((r) => void gates.push(r)));
+	const c = await paired(machine, memoryStore(), { hidden: () => hidden, wait });
+	await until(() => c.connected(), "event stream up");
+
+	const statesBefore = c.states.length;
+	const peerBefore = peer.calls;
+
+	machine.meeting = "absent";
+	machine.drop();
+	await until(() => peer.calls === peerBefore + 1 && gates.length === 1, "first quiet try failed while visible");
+	gates.shift()!();
+	await until(() => peer.calls === peerBefore + 2 && gates.length === 1, "second quiet try failed while visible");
+	assert.deepEqual(c.states.slice(statesBefore), [], "still quiet after 2 visible failures");
+
+	// Hide while the backoff timer is frozen: visibilitychange nudges wake() on hide without the timer firing.
+	hidden = true;
+	c.wake();
+	assert.equal((await c.page.state()).state.status, "ready");
+	assert.equal(peer.calls, peerBefore + 2, "paused while hidden instead of attempting try 3");
+	assert.deepEqual(c.states.slice(statesBefore), [], "no error emitted while hidden");
+
+	// Wake with 2 transient failures before a held 3rd attempt (say: true): only stays quiet if the budget reset to 3.
+	machine.meeting = "ok";
+	failNextPeer = 2;
+	holdNext = true;
+	autoPass = true;
+	hidden = false;
+	c.wake();
+	await until(() => typeof rejectHeld === "function", "third post-wake attempt (say: true) in flight");
+	assert.equal(failNextPeer, 0, "both post-wake quiet failures occurred");
+	assert.equal(peer.calls, peerBefore + 5, "2 visible + 3 post-wake attempts");
+	assert.deepEqual(c.states.slice(statesBefore), [], "still quiet after 2 post-wake failures");
+
+	// Hide mid-dial on say: true: transient failure is suppressed and reconnect parks until the next wake.
+	hidden = true;
+	rejectHeld!(new PeerClosed("absent"));
+	assert.equal((await c.page.state()).state.status, "ready", "transient error suppressed when hidden mid-connectTo");
+	assert.deepEqual(c.states.slice(statesBefore), [], "no error emitted");
+	assert.equal(peer.calls, peerBefore + 5, "paused after hidden failure");
+
+	hidden = false;
+	c.wake();
+	await until(() => c.connected(), "reconnected quietly on wake");
+	assert.equal(peer.calls, peerBefore + 6);
+	assert.ok(c.states.slice(statesBefore).every((s) => s.status === "ready"), "never flashed error or starting");
+	c.stop();
+});
+
+test("initial ready() connect while hidden stays in starting and pauses until visible wake", async () => {
+	const first = await paired();
+	first.stop();
+
+	let onPeer: (() => Promise<void>) | undefined;
+	const peer = trackPeer(first.machine, () => onPeer?.());
+
+	// Case 1: already hidden when ready() runs (also proves reloaded state starts with the saved host).
+	let hidden = true;
+	const reloaded = client(first.machine, { store: first.store, hidden: () => hidden });
+	assert.deepEqual((await reloaded.page.state()).state, { status: "starting", host: PAIRED });
+	reloaded.page.ready();
+	assert.deepEqual((await reloaded.page.state()).state, { status: "starting", host: PAIRED });
+	assert.equal(peer.calls, 0, "no dial while hidden at ready()");
+
+	reloaded.wake();
+	assert.equal((await reloaded.page.state()).state.status, "starting");
+	assert.equal(peer.calls, 0, "wake while still hidden does not dial");
+
+	hidden = false;
+	reloaded.wake();
+	await becomes(reloaded, (s) => s.status === "ready");
+	assert.equal(peer.calls, 1);
+	reloaded.stop();
+
+	// Case 2: visible when ready() starts dialing, then becomes hidden before a transient dial failure.
+	let failDial!: (e: Error) => void;
+	onPeer = () => {
+		onPeer = undefined;
+		return new Promise<void>((_, reject) => (failDial = reject));
+	};
+	const midHide = client(first.machine, { store: first.store, hidden: () => hidden });
+	await midHide.page.state();
+	const beforeCalls = peer.calls;
+	midHide.page.ready();
+	await until(() => peer.calls === beforeCalls + 1, "initial dial started");
+	hidden = true;
+	failDial(new PeerClosed("absent"));
+	const midState = await midHide.page.state();
+	assert.deepEqual(midState.state, { status: "starting", host: PAIRED }, "suppressed transient error on initial connect while hidden");
+	assert.equal(peer.calls, beforeCalls + 1, "paused in reconnect(host, 0) while hidden");
+
+	hidden = false;
+	midHide.wake();
+	await becomes(midHide, (s) => s.status === "ready");
+	assert.equal(peer.calls, beforeCalls + 2);
+	assert.ok(midHide.states.every((s) => s.status !== "error"), "never flashed error");
+	midHide.stop();
+});
+
+test("disconnect() and stop() while paused in hidden wake-wait cancel cleanly without dangling retries", async () => {
+	for (const end of ["disconnect", "stop"] as const) {
+		let hidden = false;
+		const machine = computer();
+		const peer = trackPeer(machine);
+		const c = await paired(machine, memoryStore(), { hidden: () => hidden });
+		await until(() => c.connected(), `${end}: event stream up`);
+
+		hidden = true;
+		machine.meeting = "absent";
+		machine.drop();
+		await until(() => !c.connected(), `${end}: paused while hidden`);
+		const callsBefore = peer.calls;
+
+		if (end === "disconnect") await c.page.disconnect!();
+		else c.stop();
+		hidden = false;
+		machine.meeting = "ok";
+		c.wake();
+		const after = await c.page.state();
+		if (end === "disconnect") assert.equal((after.state as { host?: string }).host, undefined);
+		assert.equal(peer.calls, callsBefore, `no reconnect after ${end}`);
+		if (end === "disconnect") c.stop();
+	}
+});
+
+test("persistent outage after wake emits error, and an error already shown updates immediately on the first try after wake", async () => {
+	let hidden = false;
+	const machine = computer();
+	const peer = trackPeer(machine);
+	let waiting = false;
+	let holdWaits = false;
+	const wait = () => (holdWaits ? new Promise<void>(() => (waiting = true)) : new Promise<void>((r) => setTimeout(r, 2)));
+	const c = await paired(machine, memoryStore(), { hidden: () => hidden, wait });
+	await until(() => c.connected(), "event stream up");
+
+	// Part 1: was ready before sleep, wakes into a persistent outage -> emits error after quiet tries.
+	const peerBefore = peer.calls;
+	hidden = true;
+	machine.meeting = "absent";
+	machine.drop();
+	await until(() => !c.connected(), "stream down while hidden");
+	assert.equal(peer.calls, peerBefore);
+
+	hidden = false;
+	c.wake();
+	const absentErr = await becomes(c, (s) => s.status === "error");
+	assert.match(message(absentErr), /does not answer/);
+	assert.ok(peer.calls >= peerBefore + 3, "quiet tries ran before emitting error");
+
+	// Part 2: already in error state before sleep -> wakes and emits updated error on the very first try (no 2-try suppression).
+	holdWaits = true;
+	await until(() => waiting, "waiting in backoff after error");
+	hidden = true;
+	c.wake();
+	// Flush so reconnect enters hidden pause.
+	await c.page.state();
+	const peerBeforeWake = peer.calls;
+	const statesBeforeWake = c.states.length;
+
+	machine.meeting = "no-path";
+	hidden = false;
+	c.wake();
+	await until(() => c.states.slice(statesBeforeWake).some((s) => s.status === "error" && /no direct connection/.test(message(s))), "updated error emitted immediately after wake");
+	assert.equal(peer.calls, peerBeforeWake + 1, "updated error emitted on the very first post-wake try");
+	c.stop();
 });

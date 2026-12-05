@@ -4473,11 +4473,16 @@ export function MachineList() {
 				</FieldSet>
 			) : null}
 			{/* The pairing view has no user@host to add, nor a key for one. */}
-			{shown.view === "pair" ? <PairHowTo /> : s.local ? null : <DeviceKey />}
-			{/* The way to the other view closes the column: under the Gate's centred header it is centred too. */}
+			{shown.pairHowTo ? <PairHowTo /> : shown.view === "ssh" && !s.local ? <DeviceKey /> : null}
+			{/* The way to the other view closes the column: under the Gate's centred header it is centred too.
+			    Under a remote bridge without Disconnect (the mobile app), keep a discreet way to pair another computer while connecting so the owner is never trapped offline. */}
 			{shown.toSsh ? (
 				<Button variant="link" size="sm" className="self-start in-data-[slot=gate-machines]:self-center" data-slot="ssh-instead" onClick={() => s.showMachines("ssh")}>
 					Or connect to a server over SSH
+				</Button>
+			) : shown.view === "pair" && !shown.pairHowTo && !s.local && !s.canDisconnect && s.canPair ? (
+				<Button variant="link" size="sm" className="self-start in-data-[slot=gate-machines]:self-center" data-slot="pair-another" onClick={() => s.showMachines("pair")}>
+					Pair another computer
 				</Button>
 			) : null}
 			{shown.view === "ssh" ? <FieldSeparator /> : null}

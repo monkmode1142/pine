@@ -70,6 +70,8 @@ export type WebBridgeDeps = {
 	saveBytes?(name: string, bytes: Uint8Array, type: string): void;
 	/** Opens `pine://pair`, the Pine app on this computer (ADR 0005); none where the browser is not on a computer. */
 	openApp?(): void;
+	/** Whether the document is currently hidden (a sleeping device or backgrounded tab); none: always visible. */
+	hidden?: () => boolean;
 };
 
 /** How long to wait before the attempt after the `n`th failed one to connect again: doubling from a second, at most half a minute. */
@@ -230,6 +232,7 @@ export function webBridge(deps: WebBridgeDeps) {
 			hostKeys = keys ?? {};
 			if (deps.pairLink) state = { status: "starting", pairing: {} };
 			else if (!kept.use) state = noMachine();
+			else state = { status: "starting", host: kept.use };
 			// Not read: the first answer does not wait for more tries, which go on meanwhile.
 			if (!configKnown) relearning = learnConfig(CONFIG_TRIES - 1, true).finally(() => (relearning = undefined));
 		})());
@@ -310,6 +313,19 @@ export function webBridge(deps: WebBridgeDeps) {
 	// The connection in use: its SSH, the channel that holds pine service, the daemon, the event stream.
 	let current: { connection: Connection; service?: Channel; daemon?: Daemon; events?: AbortController } | undefined;
 	let round = 0;
+	let nudge: (() => void) | undefined;
+	let loops = 0;
+	const wakeNudge = () => {
+		const fn = nudge;
+		nudge = undefined;
+		fn?.();
+	};
+	/** Moves the round on and wakes any suspended reconnect pause so nothing stays pending. */
+	const nextRound = () => {
+		const mine = ++round;
+		wakeNudge();
+		return mine;
+	};
 	const letGo = async () => {
 		const c = current;
 		current = undefined;
@@ -325,14 +341,17 @@ export function webBridge(deps: WebBridgeDeps) {
 	 * trouble that may pass only when `say`. A trouble only the owner can fix is always told.
 	 */
 	const connectTo = async (host: string, again?: { say: boolean }): Promise<Outcome> => {
-		const mine = ++round;
+		const mine = nextRound();
 		await letGo();
+		if (mine !== round) return "superseded";
 		const say = !again || again.say;
 		const passing = (message: string): Outcome => {
-			if (say) setState({ status: "error", kind: "ssh", host, message });
+			const hidden = deps.hidden?.() === true;
+			if (say && !hidden) setState({ status: "error", kind: "ssh", host, message });
 			// A first attempt that fails for a reason that may pass (the relay, the network) is tried
 			// again like a lost connection, so that the network coming back (`wake`) connects.
-			if (!again) void reconnect(host, 1);
+			// While hidden, stay in "starting" without flashing an error and pause in reconnect(host, 0) until wake.
+			if (!again) void reconnect(host, hidden ? 0 : 1);
 			return "passing";
 		};
 		const final = (next: ServiceState): Outcome => {
@@ -413,16 +432,31 @@ export function webBridge(deps: WebBridgeDeps) {
 	// anything else connects or lets go (`round` moved on). A newer loop ends the one before.
 	// `failed`: attempts that failed already and were told (a first one); then every trouble is told,
 	// since the page is not in its conversations.
-	let nudge: (() => void) | undefined;
-	let loops = 0;
 	const reconnect = async (host: string, failed = 0) => {
 		const me = ++loops;
-		nudge?.();
+		wakeNudge();
+		const pause = async (waitFor?: Promise<void>): Promise<boolean> => {
+			const before = round;
+			let resolve!: () => void;
+			const nudged = new Promise<void>((r) => (resolve = r));
+			nudge = resolve;
+			await (waitFor ? Promise.race([waitFor, nudged]) : nudged);
+			if (nudge === resolve) nudge = undefined;
+			return me === loops && round === before;
+		};
 		for (let n = failed; ; n++) {
-			if (n > 0) {
+			if (n > 0 && !deps.hidden?.()) {
+				if (!(await pause(wait(backoff(n - 1))))) return;
+			}
+			if (deps.hidden?.()) {
 				const before = round;
-				await Promise.race([wait(backoff(n - 1)), new Promise<void>((r) => (nudge = r))]);
+				await letGo();
 				if (me !== loops || round !== before) return;
+				while (deps.hidden?.()) {
+					if (!(await pause())) return;
+				}
+				// Fresh quiet tries after waking from sleep, unless an error is already shown.
+				if (state.status !== "error") n = failed;
 			}
 			const outcome = await connectTo(host, { say: failed > 0 || n >= QUIET_TRIES - 1 });
 			if (outcome !== "passing" || me !== loops) return;
@@ -433,7 +467,7 @@ export function webBridge(deps: WebBridgeDeps) {
 	const leave = async () => {
 		const { use: _gone, ...rest } = kept;
 		kept = rest;
-		round++;
+		nextRound();
 		await letGo();
 		setState(noMachine());
 	};
@@ -446,7 +480,7 @@ export function webBridge(deps: WebBridgeDeps) {
 	 * machine alone, unless one is kept for it already. Then it is connected to as a paired browser.
 	 */
 	const pairWith = async (link: PairLink) => {
-		const mine = ++round;
+		const mine = nextRound();
 		await letGo();
 		const host = `${PAIRED}${link.id}`;
 		const name = deviceName(deps.userAgent ?? "");
@@ -520,7 +554,7 @@ export function webBridge(deps: WebBridgeDeps) {
 			started = true;
 			const link = deps.pairLink;
 			if (link) void (deps.choose ? deps.choose(link) : Promise.resolve()).then(() => pairWith(link));
-			else if (kept.use) void connectTo(kept.use);
+			else if (kept.use) void (deps.hidden?.() ? reconnect(kept.use, 0) : connectTo(kept.use));
 		},
 		async retry() {
 			await load();
@@ -687,11 +721,11 @@ export function webBridge(deps: WebBridgeDeps) {
 		},
 		/** The network is back or the tab is shown again: a connection being made again is tried now, not after its wait. */
 		wake() {
-			nudge?.();
+			wakeNudge();
 		},
 		/** Lets go of the connection (the tests; a closed tab ends it anyway). */
 		stop() {
-			round++;
+			nextRound();
 			void letGo();
 		},
 	};

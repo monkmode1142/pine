@@ -4,7 +4,7 @@
 // the screen that asks which pine to use is shown, with which controls.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { firstScreen, homeScreenKeeps, isDesktopBrowser, isPaired, machineName, machinesView, meetingLine, noMachineSaid, pairingEnded, reachedThrough, relayLine } from "../../desktop/src/machines.ts";
+import { firstScreen, homeScreenKeeps, isConnecting, isDesktopBrowser, isPaired, machineName, machinesView, meetingLine, noMachineSaid, pairingEnded, reachedThrough, relayLine } from "../../desktop/src/machines.ts";
 
 const PAIRED = "paired:q1w2e3r4t5y6u7i8o9p0a1s2d3f4g5h6j7k8l9z0x-_";
 const ANDROID = "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36";
@@ -67,22 +67,22 @@ test("the home-screen suggestion is offered only where an installed web app keep
 
 test("the screen that asks which pine to use: how to pair first, with a link to SSH where the service offers both, and a back control in the SSH view", () => {
 	const both = { canPair: true, canAddHost: true, hosts: [] };
-	assert.deepEqual(machinesView(both), { view: "pair", toSsh: true, back: false });
-	assert.deepEqual(machinesView({ ...both, chosen: "ssh" }), { view: "ssh", toSsh: false, back: true });
-	assert.deepEqual(machinesView({ ...both, chosen: "pair" }), { view: "pair", toSsh: true, back: false });
+	assert.deepEqual(machinesView(both), { view: "pair", toSsh: true, back: false, pairHowTo: true });
+	assert.deepEqual(machinesView({ ...both, chosen: "ssh" }), { view: "ssh", toSsh: false, back: true, pairHowTo: false });
+	assert.deepEqual(machinesView({ ...both, chosen: "pair" }), { view: "pair", toSsh: true, back: false, pairHowTo: true });
 });
 
 test("where the service has no meeting service there is nothing to pair with: the SSH view, with no back control; the desktop and mobile apps' bridges say neither and get it too", () => {
 	for (const chosen of [undefined, "pair", "ssh"] as const) {
-		assert.deepEqual(machinesView({ canPair: false, canAddHost: true, hosts: [], chosen }), { view: "ssh", toSsh: false, back: false }, String(chosen));
+		assert.deepEqual(machinesView({ canPair: false, canAddHost: true, hosts: [], chosen }), { view: "ssh", toSsh: false, back: false, pairHowTo: false }, String(chosen));
 	}
 });
 
 test("where the relay is off the pairing view has no link to SSH", () => {
 	for (const chosen of [undefined, "pair", "ssh"] as const) {
-		assert.deepEqual(machinesView({ canPair: true, canAddHost: false, hosts: [], chosen }), { view: "pair", toSsh: false, back: false }, String(chosen));
+		assert.deepEqual(machinesView({ canPair: true, canAddHost: false, hosts: [], chosen }), { view: "pair", toSsh: false, back: false, pairHowTo: true }, String(chosen));
 	}
-	assert.deepEqual(machinesView({ canPair: false, canAddHost: false, hosts: [] }), { view: "pair", toSsh: false, back: false });
+	assert.deepEqual(machinesView({ canPair: false, canAddHost: false, hosts: [] }), { view: "pair", toSsh: false, back: false, pairHowTo: true });
 });
 
 test("a browser that already has machines lands where it did: the SSH view when it has a user@host machine, the pairing view when it has only paired computers", () => {
@@ -92,6 +92,36 @@ test("a browser that already has machines lands where it did: the SSH view when 
 	assert.equal(machinesView({ ...both, hosts: [PAIRED] }).view, "pair");
 	// The owner's choice wins over that.
 	assert.equal(machinesView({ ...both, hosts: ["me@box.example"], chosen: "pair" }).view, "pair");
+});
+
+test("isConnecting identifies active connect and agent-loading states for a configured host, and turns off once open or on error", () => {
+	const ready = { status: "ready", mode: "on Studio Mac", started: false, home: "Studio Mac:~/.pine", from: "paired Studio Mac", host: PAIRED } as const;
+	assert.equal(isConnecting({ status: "starting", host: PAIRED }, false), true);
+	assert.equal(isConnecting({ status: "starting", host: PAIRED }, true), true);
+	assert.equal(isConnecting(ready, false), true);
+	assert.equal(isConnecting(ready, true), false, "already open in Settings > Environments");
+	assert.equal(isConnecting(ready, false, "Could not load"), false, "stopped at loadError");
+	assert.equal(isConnecting({ status: "starting", host: PAIRED }, false, "Could not load"), false);
+	assert.equal(isConnecting({ status: "error", kind: "ssh", host: PAIRED, message: "Studio Mac does not answer." }, false), false);
+	assert.equal(isConnecting({ status: "error", kind: "ssh", message: "No machine." }, false), false);
+	assert.equal(isConnecting({ status: "starting" }, false), false);
+	assert.equal(isConnecting({ status: "starting", pairing: { code: "4821", name: "Chrome on Android" } }, false), false);
+});
+
+test("machinesView suppresses pairHowTo and toSsh while connecting unless the owner explicitly chose the pairing view", () => {
+	const both = { canPair: true, canAddHost: true };
+	assert.deepEqual(machinesView({ ...both, hosts: [PAIRED], connecting: true }), { view: "pair", toSsh: false, back: false, pairHowTo: false });
+	assert.deepEqual(machinesView({ ...both, hosts: [PAIRED], connecting: false }), { view: "pair", toSsh: true, back: false, pairHowTo: true });
+	assert.deepEqual(machinesView({ ...both, hosts: [PAIRED], connecting: true, chosen: "pair" }), { view: "pair", toSsh: true, back: false, pairHowTo: true });
+	assert.deepEqual(machinesView({ ...both, hosts: [PAIRED], connecting: true, chosen: "ssh" }), { view: "ssh", toSsh: false, back: true, pairHowTo: false });
+	// Relay off: pairHowTo suppressed while connecting unless chosen === "pair"; toSsh stays false.
+	assert.deepEqual(machinesView({ canPair: true, canAddHost: false, hosts: [PAIRED], connecting: true }), { view: "pair", toSsh: false, back: false, pairHowTo: false });
+	assert.deepEqual(machinesView({ canPair: true, canAddHost: false, hosts: [PAIRED], connecting: true, chosen: "pair" }), { view: "pair", toSsh: false, back: false, pairHowTo: true });
+	// Mixed hosts land on SSH with back-to-pairing preserved; clicking back-to-pairing reveals pairHowTo.
+	assert.deepEqual(machinesView({ ...both, hosts: [PAIRED, "me@box.example"], connecting: true }), { view: "ssh", toSsh: false, back: true, pairHowTo: false });
+	assert.deepEqual(machinesView({ ...both, hosts: [PAIRED, "me@box.example"], connecting: true, chosen: "pair" }), { view: "pair", toSsh: true, back: false, pairHowTo: true });
+	// No pairing capability: SSH alone regardless of connecting.
+	assert.deepEqual(machinesView({ canPair: false, canAddHost: true, hosts: ["me@box.example"], connecting: true }), { view: "ssh", toSsh: false, back: false, pairHowTo: false });
 });
 
 test("with no machine in use the first screen's sentence follows the view shown: the bridge's (add user@host) in the SSH view, none in the pairing view, whose how-to says what to do", () => {

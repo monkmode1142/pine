@@ -404,6 +404,25 @@ export const PairedNoneInUse: Story = {
 	},
 };
 
+/**
+ * A paired computer being reached (reload or wake): the saved row stays visible with its progress
+ * and Disconnect, without flashing the pairing how-to or the link to SSH.
+ */
+export const PairedComputerConnecting: Story = {
+	args: { hosts: [PAIRED], canPair: true, serviceHost: SERVICE, names: { [PAIRED]: "Studio Mac" }, state: { status: "starting", host: PAIRED } },
+	beforeEach: offerDisconnect,
+	play: async (context) => {
+		await meta.play(context);
+		const { canvasElement } = context;
+		await expect(within(canvasElement).getByText(/^Connecting to/)).toHaveTextContent("Connecting to Studio Mac");
+		await expect(canvasElement.querySelector(`[data-environment="${PAIRED}"] [data-slot="badge"]`)).toHaveTextContent("connecting");
+		await expect(canvasElement.querySelector(`[data-environment="${PAIRED}"] [data-slot="disconnect"]`)).toBeVisible();
+		await expect(canvasElement.querySelector('[data-slot="pair-how-to"]')).toBeNull();
+		await expect(canvasElement.querySelector('[data-slot="ssh-instead"]')).toBeNull();
+		await expect(canvasElement.querySelector('[data-slot="pair-another"]')).toBeNull();
+	},
+};
+
 // ---- The mobile app, pairing from a link in the owner's hand ----
 
 const NO_MACHINE = "Add the machine whose pine this phone is to use, as you would write it after ssh: user@host, or user@host:port. Put this phone's key into ~/.ssh/authorized_keys there first.";
@@ -476,6 +495,32 @@ export const PhoneNearbyConfirm: Story = {
 	play: async ({ canvasElement }) => {
 		await expect(within(canvasElement).getByText("Confirm on Studio Mac")).toBeInTheDocument();
 		await expect(canvasElement.querySelector('[data-slot="pairing-code"]')).toHaveTextContent("4821");
+	},
+};
+
+/** A phone connecting to a paired computer: `<PairNearby />` stays unmounted (no local-network scan at launch), and a discreet link still lets the owner pair another computer or switch to SSH if offline. */
+export const PhonePairedConnecting: Story = {
+	args: { hosts: [PAIRED], canPair: true, phone: true, names: { [PAIRED]: "Studio Mac" }, state: { status: "starting", host: PAIRED }, nearby: { computers: [{ id: ID, service: "https://pine-main.drcmda.workers.dev", nonce: NONCE }] } },
+	beforeEach: () => {
+		// The mobile bridge has no `disconnect`: set false so Storybook's stand-in Proxy does not invent one.
+		(window.pine as unknown as Record<string, unknown>).disconnect = false;
+		return () => void delete (window.pine as Partial<typeof window.pine>).disconnect;
+	},
+	play: async (context) => {
+		await meta.play(context);
+		const { canvasElement, userEvent } = context;
+		await expect(within(canvasElement).getByText(/^Connecting to/)).toHaveTextContent("Connecting to Studio Mac");
+		await expect(canvasElement.querySelector(`[data-environment="${PAIRED}"] [data-slot="badge"]`)).toHaveTextContent("connecting");
+		await expect(canvasElement.querySelector('[data-slot="pair-how-to"]')).toBeNull();
+		await expect(canvasElement.querySelector('[data-slot="pair-nearby"]')).toBeNull();
+		await expect(canvasElement.querySelector('[data-slot="pair-nearby-computer"]')).toBeNull();
+		await expect(canvasElement.querySelector('[data-slot="ssh-instead"]')).toBeNull();
+		const pairAnother = canvasElement.querySelector<HTMLElement>('[data-slot="pair-another"]')!;
+		await expect(pairAnother).toBeVisible();
+		await userEvent.click(pairAnother);
+		await waitFor(() => expect(canvasElement.querySelectorAll('[data-slot="pair-nearby-computer"]')).toHaveLength(1));
+		await expect(canvasElement.querySelector('[data-slot="pair-how-to"]')).not.toBeNull();
+		await expect(canvasElement.querySelector('[data-slot="ssh-instead"]')).not.toBeNull();
 	},
 };
 

@@ -3,6 +3,7 @@
 // what reaches it; test/bridge.test.ts has the real one.
 import assert from "node:assert/strict";
 import test from "node:test";
+import type { AppState } from "../../desktop/src/bridge.ts";
 import { frameBridge } from "../src/frame-bridge.ts";
 import { serve, type Served } from "../src/serve.ts";
 import { windows, type FakeWindow } from "./support/windows.ts";
@@ -138,4 +139,27 @@ test("the page has no machine of its own and refuses what only the desktop app d
 	await assert.rejects(page.voiceStart());
 	await assert.rejects(page.restart());
 	assert.deepEqual(calls, []);
+});
+
+test("seedState exposes initialState synchronously and answers the next state() once without a second bridge round-trip", async () => {
+	const { page, calls } = setUp();
+	const first: AppState = {
+		state: { status: "starting", host: "paired:q1w2e3r4t5y6u7i8o9p0a1s2d3f4g5h6j7k8l9z0x-_" },
+		connected: false,
+		prefs: { keepRunning: false, hosts: ["paired:q1w2e3r4t5y6u7i8o9p0a1s2d3f4g5h6j7k8l9z0x-_"], use: "paired:q1w2e3r4t5y6u7i8o9p0a1s2d3f4g5h6j7k8l9z0x-_", notify: false, updates: false },
+		platform: "web",
+		focused: true,
+		updates: false,
+		versions: { app: "9.9.9", electron: "none" },
+		local: false,
+		canPair: true,
+	};
+	assert.equal(page.initialState, undefined);
+	page.seedState(first);
+	assert.deepEqual(page.initialState, first);
+	assert.deepEqual(await page.state(), first);
+	assert.equal(page.initialState, undefined, "consumed once");
+	assert.deepEqual(calls, [], "no second postMessage round-trip");
+	assert.equal(await page.state(), "answer of state");
+	assert.deepEqual(calls, [["state", []]]);
 });

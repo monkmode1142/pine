@@ -166,8 +166,8 @@ const meta = {
 	parameters: { layout: "padded" },
 	// What a story sets on the store is put back after it: the next story starts from the store as it was.
 	beforeEach: () => {
-		const { local, service, prefs, connected, section, settingsAgent, agents, openHosts } = store;
-		return () => void Object.assign(store, { local, service, prefs, connected, section, settingsAgent, agents, openHosts });
+		const { local, opened, service, prefs, connected, section, settingsAgent, agents, openHosts, canPair, canAddHost, serviceHost, machinesChosen } = store;
+		return () => void Object.assign(store, { local, opened, service, prefs, connected, section, settingsAgent, agents, openHosts, canPair, canAddHost, serviceHost, machinesChosen });
 	},
 } satisfies Meta<typeof Tab>;
 
@@ -401,6 +401,29 @@ export const EnvironmentsWithoutLocal: Story = {
 	play: async ({ canvasElement, canvas }) => {
 		await canvas.findByText("This device's key");
 		await expect(canvasElement.querySelector('[data-environment="me@build-box"]')).not.toBeNull();
+		await noLocalMachine(canvasElement);
+	},
+};
+
+const PAIRED_HOST = "paired:q1w2e3r4t5y6u7i8o9p0a1s2d3f4g5h6j7k8l9z0x-_";
+
+/** A browser connected to a paired computer: once open (`opened: true`), Settings > Environments keeps `<PairHowTo />` and the SSH link visible alongside the connected row. */
+export const EnvironmentsPaired: Story = {
+	args: { section: "environments", local: false },
+	render: (args) => {
+		store.prefs = { ...store.prefs, hosts: [PAIRED_HOST], use: PAIRED_HOST, names: { [PAIRED_HOST]: "Studio Mac" } };
+		store.service = { status: "ready", mode: "on Studio Mac", started: false, home: "Studio Mac:~/.pine", version: "0.38.0", from: "paired Studio Mac", host: PAIRED_HOST, label: "Studio Mac" };
+		store.opened = true;
+		store.connected = true;
+		store.canPair = true;
+		store.canAddHost = true;
+		store.serviceHost = "pine-main.drcmda.workers.dev";
+		return <Tab {...args} />;
+	},
+	play: async ({ canvasElement }) => {
+		await expect(canvasElement.querySelector(`[data-environment="${PAIRED_HOST}"] [data-slot="badge"]`)).toHaveTextContent("in use");
+		await expect(canvasElement.querySelector('[data-slot="pair-how-to"]')).not.toBeNull();
+		await expect(canvasElement.querySelector('[data-slot="ssh-instead"]')).not.toBeNull();
 		await noLocalMachine(canvasElement);
 	},
 };

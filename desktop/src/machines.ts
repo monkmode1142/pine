@@ -211,19 +211,30 @@ export const APP_DOWNLOAD = "https://github.com/pmndre/pine/releases/latest";
 export type MachinesViewName = "pair" | "ssh";
 
 /**
+ * Whether the client is actively connecting to or loading agents from a configured machine (and not
+ * yet open in its workspace or stopped at a load error).
+ */
+export function isConnecting(state: ServiceState, opened: boolean, loadError?: string): boolean {
+	return Boolean(state.host) && !loadError && (state.status === "starting" || (state.status === "ready" && !opened));
+}
+
+/**
  * Which view of the machines (the first screen, Settings > Environments) is shown, and with which
  * controls: `toSsh`, the link from the pairing view to the SSH view; `back`, the control from the
- * SSH view back to pairing. Both views are offered only where the bridge can pair (`canPair`) and
- * add user@host machines (`canAddHost`); then the owner's choice for the visit (`chosen`) wins, and
+ * SSH view back to pairing; `pairHowTo`, whether the pairing how-to is shown in the pairing view
+ * (omitted along with `toSsh` while `connecting` to a configured machine, unless the owner chose
+ * `"pair"` explicitly). Both views are offered only where the bridge can pair (`canPair`) and add
+ * user@host machines (`canAddHost`); then the owner's choice for the visit (`chosen`) wins, and
  * without one a browser with a user@host machine lands on the SSH view, any other on pairing.
  * Nothing to pair with (the desktop and mobile apps, a deployment without the meeting service):
  * the SSH view alone. No user@host machines (the relay is off): the pairing view alone.
  */
-export function machinesView(o: { canPair: boolean; canAddHost: boolean; hosts: string[]; chosen?: MachinesViewName }): { view: MachinesViewName; toSsh: boolean; back: boolean } {
-	if (!o.canAddHost) return { view: "pair", toSsh: false, back: false };
-	if (!o.canPair) return { view: "ssh", toSsh: false, back: false };
+export function machinesView(o: { canPair: boolean; canAddHost: boolean; hosts: string[]; chosen?: MachinesViewName; connecting?: boolean }): { view: MachinesViewName; toSsh: boolean; back: boolean; pairHowTo: boolean } {
+	if (!o.canAddHost) return { view: "pair", toSsh: false, back: false, pairHowTo: !o.connecting || o.chosen === "pair" };
+	if (!o.canPair) return { view: "ssh", toSsh: false, back: false, pairHowTo: false };
 	const view = o.chosen ?? (o.hosts.some((h) => !isPaired(h)) ? "ssh" : "pair");
-	return { view, toSsh: view === "pair", back: view === "ssh" };
+	const pairHowTo = view === "pair" && (!o.connecting || o.chosen === "pair");
+	return { view, toSsh: pairHowTo, back: view === "ssh", pairHowTo };
 }
 
 /**

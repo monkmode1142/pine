@@ -9,7 +9,7 @@ import type { ToolCallsMode } from "./work-runs.ts";
 import { useEffect, useRef, useSyncExternalStore } from "react";
 import { toast } from "@/components/ui/toast";
 import { type AgentInfo, api, type Notice, type Approval, type AskedQuestion, type Conversation, type CostUse, type GitBrief, type GoalInfo, type SwarmInfo, type GroupList, media, type WorktreeInfo, type WorktreeMade, type BoardBrief, type PineEvent, type Program, type Quota, type Skill, type Stats, type Task, type Todo, type TranscriptEntry } from "./api.ts";
-import { bridge, type ChromeLayout, type NotifyOptions, type Prefs, type ServiceState, type Update, type WindowAppearance, type WindowAppearanceSupport, type WindowDraft, type WindowLayout, type WindowTabRef, type WindowWidths } from "./bridge.ts";
+import { bridge, type AppState, type ChromeLayout, type NotifyOptions, type Prefs, type ServiceState, type Update, type WindowAppearance, type WindowAppearanceSupport, type WindowDraft, type WindowLayout, type WindowTabRef, type WindowWidths } from "./bridge.ts";
 import { formatApprovalNotification, formatDoneNotification, formatQuestionNotification } from "../electron/notifications.ts";
 import { cleanAppearance, isTranslucentMaterial } from "../electron/window-appearance.ts";
 import { cleanEnvSidebar, isCodeView, isNonChatTab, sidebarOf, type ActiveTabRef, type CodeViewName, type DockItem, type EnvSidebar, type NonChatTab } from "../electron/window-layout.ts";
@@ -18,7 +18,7 @@ import { runnable } from "./runnable.ts";
 import { type QuoteSource, type SentQuote, withQuotes } from "../../src/quotes.ts";
 import { silent } from "../../src/silent.ts";
 import type { Bookmark, NewBookmark } from "../../src/bookmarks.ts";
-import { computerWord, deviceWord, homeScreenKeeps, httpService, isLocalHome, isPaired, localHomeOf, machineName, machinesView, pairingEnded, readPairLink, type LocalDaemon, type MachinesViewName, type NearbyComputer, type PairLink } from "./machines.ts";
+import { computerWord, deviceWord, homeScreenKeeps, httpService, isConnecting, isLocalHome, isPaired, localHomeOf, machineName, machinesView, pairingEnded, readPairLink, type LocalDaemon, type MachinesViewName, type NearbyComputer, type PairLink } from "./machines.ts";
 import { applyAppearance, applyLook, cleanLook, type ThemeEntry } from "./theme.ts";
 import * as dock from "./dock.ts";
 import { STANDING_WEIGHT, type Standing } from "./standing.ts";
@@ -766,6 +766,44 @@ export class Store extends Model {
 	private started = false;
 	private timers: number[] = [];
 
+	constructor() {
+		super();
+		// When the bridge already read AppState before the page mounted (the web client's install
+		// script), hydrate it synchronously so frame 1 draws the real screen instead of a skeleton.
+		// (Check typeof === "object": Storybook's stand-in answers unknown properties with a function.)
+		const initial = typeof bridge?.initialState === "object" && bridge.initialState !== null ? bridge.initialState : undefined;
+		if (initial) {
+			this.applyAppState(initial);
+			this.service = initial.state;
+			this.stateRead = true;
+		}
+	}
+
+	private applyAppState(first: AppState): void {
+		// Whether the event stream is up: a page loaded anew is not told it by an event.
+		this.connected = first.connected === true;
+		this.prefs = first.prefs;
+		// The theme the window had last, until pine says which one is in force.
+		if (typeof document !== "undefined") applyLook(cleanLook(first.prefs.look));
+		this.platform = first.platform;
+		this.local = first.local !== false;
+		this.canAddHost = first.canAddHost !== false;
+		this.canPair = first.canPair === true;
+		this.canOpenApp = first.canOpenApp === true;
+		this.pairsFromHand = typeof bridge.pair === "function" && typeof bridge.stopPairing === "function";
+		this.serviceHost = typeof first.serviceHost === "string" && first.serviceHost ? first.serviceHost : undefined;
+		this.viewsHere = first.views === true;
+		this.windowAppearance = first.windowAppearance;
+		if (typeof document !== "undefined") applyAppearance(this.appearance, this.windowAppearance);
+		this.focused = first.focused;
+		this.versions = first.versions;
+		this.updates = first.updates;
+		this.selfUpdate = first.selfUpdate === true;
+		this.home = first.home;
+		this.envHome = first.prefs.home ? undefined : first.home;
+		if (typeof document !== "undefined") document.documentElement.dataset.platform = this.platform;
+	}
+
 	/** Saved width in pixels for a panel in this window, if set. */
 	widthOf(panel: keyof WindowWidths): number | undefined {
 		return this.widths[panel];
@@ -955,36 +993,15 @@ export class Store extends Model {
 			});
 			window.addEventListener("focus", () => this.diskChanged());
 		}
-		// Whether the event stream is up: a page loaded anew is not told it by an event.
-		this.connected = first.connected === true;
-		this.prefs = first.prefs;
-		// The theme the window had last, until pine says which one is in force.
-		applyLook(cleanLook(first.prefs.look));
-		this.platform = first.platform;
-		this.local = first.local !== false;
-		this.canAddHost = first.canAddHost !== false;
-		this.canPair = first.canPair === true;
-		this.canOpenApp = first.canOpenApp === true;
-		this.pairsFromHand = typeof bridge.pair === "function" && typeof bridge.stopPairing === "function";
+		this.applyAppState(first);
 		// A pairing link the app was opened with (the mobile app's): asked about here, never paired with by itself.
 		if (this.canPair)
 			bridge.onPairLink?.((link: string) => {
 				const why = this.askToPair(link);
 				if (why) this.flash(why, "bad", 8000);
 			});
-		this.serviceHost = typeof first.serviceHost === "string" && first.serviceHost ? first.serviceHost : undefined;
-		this.viewsHere = first.views === true;
-		this.windowAppearance = first.windowAppearance;
-		applyAppearance(this.appearance, this.windowAppearance);
-		this.focused = first.focused;
-		this.versions = first.versions;
-		this.updates = first.updates;
-		this.selfUpdate = first.selfUpdate === true;
 		void this.lookForUpdate();
 		if (this.local) void this.refreshLocalDaemons();
-		this.home = first.home;
-		this.envHome = first.prefs.home ? undefined : first.home;
-		document.documentElement.dataset.platform = this.platform;
 		bridge.ready();
 		// Set with the service the bridge said, drawn in the same frame: onService draws before it awaits anything.
 		this.stateRead = true;
@@ -1262,6 +1279,8 @@ export class Store extends Model {
 		const moved = switched || s.host !== this.service.host || s.status !== was;
 		if (switched) this.forgetPine(nextEnv);
 		else if (this.activeEnv === undefined) this.activeEnv = nextEnv;
+		// A new connection attempt (retry, switch, wake) starts fresh rather than keeping an earlier "Back to pairing" choice sticky.
+		if (switched || (s.status === "starting" && s.host && was !== "starting")) this.machinesChosen = undefined;
 		let ended = pairingEnded(this.service, s);
 		// Ended by the owner's Cancel: neither a failure to say nor a pairing to welcome.
 		if (ended && this.pairCancelled) {
@@ -1460,6 +1479,7 @@ export class Store extends Model {
 		this.loadEpoch++;
 		this.loadingHost = undefined;
 		this.opened = false;
+		this.machinesChosen = undefined;
 		this.agents = [];
 		this.tabs = [];
 		this.recentTabs = [];
@@ -1556,7 +1576,7 @@ export class Store extends Model {
 
 	/** Which view of the machines is shown, and with which controls (`machinesView`): for the first screen and Settings > Environments alike. */
 	get machinesShown(): ReturnType<typeof machinesView> {
-		return machinesView({ canPair: this.canPair, canAddHost: this.canAddHost, hosts: this.prefs.hosts, chosen: this.machinesChosen });
+		return machinesView({ canPair: this.canPair, canAddHost: this.canAddHost, hosts: this.prefs.hosts, chosen: this.machinesChosen, connecting: isConnecting(this.service, this.opened, this.loadError) });
 	}
 
 	/** The owner's choice of a view of the machines, by the link to SSH or the back control. */
@@ -1580,6 +1600,7 @@ export class Store extends Model {
 		if (!this.canDisconnect) return;
 		const prefs = await this.attempt(() => bridge.disconnect!());
 		if (!prefs) return;
+		this.machinesChosen = undefined;
 		this.prefs = prefs;
 		this.touch();
 	}
@@ -1589,6 +1610,7 @@ export class Store extends Model {
 		if (host === this.service.host && this.service.status === "ready") return;
 		// No "this computer" to use: the bridge is never asked for it.
 		if (!host && !this.local) return;
+		this.machinesChosen = undefined;
 		await this.attempt(() => bridge.use(host));
 	}
 
@@ -1764,6 +1786,7 @@ export class Store extends Model {
 			if (epoch === this.loadEpoch) {
 				this.restoring = false;
 				this.opened = true;
+				this.machinesChosen = undefined;
 			}
 		}
 		if (epoch !== this.loadEpoch) return;

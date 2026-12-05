@@ -2,18 +2,23 @@
 // the web bridge at the top by message (protocol.ts), which holds the SSH connection and the
 // daemon's token; the page holds neither. What only the desktop app can do refuses or does
 // nothing here, as the preview's stand-in does (desktop/src/preview-bridge.ts), without asking.
-import type { PageBridge } from "../../desktop/src/bridge.ts";
+import type { AppState, PageBridge } from "../../desktop/src/bridge.ts";
 import type { Ask, BridgeEvent, MessageSource, Method, Target } from "./protocol.ts";
 
 /** Where the page's media addresses start: they are never loaded as they are, but handed to `media` (page-media.ts). */
 export const MEDIA_BASE = "pine-media://daemon";
 
-/** The page's bridge, and what the web client's page has besides: the daemon's media as bytes. */
-export type FrameBridge = PageBridge & { media(target: string): Promise<{ type: string; bytes: Uint8Array }> };
+/** The page's bridge, and what the web client's page has besides: the daemon's media as bytes, and the one-shot handoff of the state read during install. */
+export type FrameBridge = PageBridge & {
+	media(target: string): Promise<{ type: string; bytes: Uint8Array }>;
+	/** Seed the `AppState` read during install (`page-install.ts`) for synchronous frame-1 hydration and one-shot reuse by `state()`. */
+	seedState(first: AppState): void;
+};
 
 /** The page's bridge, talking to `parent` (the top's window) and hearing it on `self`. */
 export function frameBridge(parent: Target, self: MessageSource): FrameBridge {
 	let next = 1;
+	let seeded: AppState | undefined;
 	const waiting = new Map<number, { resolve: (v: any) => void; reject: (e: Error) => void }>();
 	const heard = new Map<BridgeEvent, Set<(value: any) => void>>();
 
@@ -55,7 +60,20 @@ export function frameBridge(parent: Target, self: MessageSource): FrameBridge {
 		onTermData: never,
 		onTermExit: never,
 		onTermRun: never,
-		state: () => ask("state"),
+		get initialState() {
+			return seeded;
+		},
+		seedState(first: AppState) {
+			seeded = first;
+		},
+		state: () => {
+			if (seeded) {
+				const first = seeded;
+				seeded = undefined;
+				return Promise.resolve(first);
+			}
+			return ask("state");
+		},
 		ready: () => void ask("ready").catch(() => undefined),
 		call: (method: "GET" | "POST", url: string, body?: unknown) => ask("call", method, url, body),
 		retry: () => ask("retry"),
