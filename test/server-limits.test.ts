@@ -154,3 +154,32 @@ test("limits: the models of one endpoint each have their own number or pine's, a
 	assert.deepEqual([file()?.models, agents.limiterOf("mock/small") === agents.limiter], [undefined, true]);
 	await h.close();
 });
+
+test("limits: raising limits.maxConcurrentRuns through POST /settings wakes waiting runs live without a restart", async () => {
+	const h = await harness({ pine: { http: { port: 0 }, limits: { maxConcurrentRuns: 1 } }, agents: { main: {} } });
+	const base = `http://127.0.0.1:${h.pine.http!.port}`;
+	const post = async (at: string, body: unknown) => {
+		const res = await fetch(`${base}${at}`, { method: "POST", headers: { authorization: `Bearer ${h.pine.token}`, "content-type": "application/json" }, body: JSON.stringify(body) });
+		return { status: res.status, body: (await res.json()) as any };
+	};
+
+	const side = watch(h);
+	let release = false;
+	h.mock.state.scripts.hold = [{ until: () => release, text: "done" }];
+	const all = Promise.all(["a", "b", "c"].map((session) => h.pine.agents.run({ agent: "main", session, prompt: "go @@REF:hold@@", ...owner })));
+	await until(() => h.pine.agents.limiter.stats.active === 1 && h.pine.agents.limiter.stats.waiting === 2, 5000, "two runs waiting behind limit 1");
+
+	// Raising maxConcurrentRuns to 3 wakes both waiting runs immediately.
+	const raised = await post("/settings", { key: "limits.maxConcurrentRuns", value: 3 });
+	assert.deepEqual(raised.body, { key: "limits.maxConcurrentRuns", now: "3", live: true });
+	await until(() => h.pine.agents.limiter.stats.active === 3 && h.pine.agents.limiter.stats.waiting === 0, 5000, "waiting runs woken live");
+	release = true;
+	assert.deepEqual((await all).map((r) => r.status), ["done", "done", "done"]);
+	assert.equal(side(), 3);
+
+	// Resetting to default restores 8 live.
+	const reset = await post("/settings", { key: "limits.maxConcurrentRuns", value: "default" });
+	assert.deepEqual(reset.body, { key: "limits.maxConcurrentRuns", now: "8", live: true });
+	assert.equal(h.pine.agents.limiter.max, 8);
+	await h.close();
+});

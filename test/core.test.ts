@@ -56,6 +56,43 @@ test("the limiter orders by priority and lends a slot while a run waits for othe
 	assert.equal(lim.stats.active, 0);
 });
 
+test("the limiter applies a new limit live: raising wakes waiting runs in priority order and lowering holds them until below the new limit", async () => {
+	const lim = new Limiter(1);
+	const order: string[] = [];
+	const first = await lim.acquire(0);
+	const low = lim.acquire(0).then((s) => (order.push("low"), s));
+	const high = lim.acquire(10).then((s) => (order.push("high"), s));
+	const mid = lim.acquire(5).then((s) => (order.push("mid"), s));
+	assert.deepEqual(lim.stats, { active: 1, waiting: 3, max: 1 });
+
+	// Raising from 1 to 3 wakes the two highest-priority waiters immediately.
+	lim.setMax(3);
+	const [sHigh, sMid] = await Promise.all([high, mid]);
+	assert.deepEqual(order, ["high", "mid"]);
+	assert.deepEqual(lim.stats, { active: 3, waiting: 1, max: 3 });
+
+	// Lowering below active holds the remaining waiter until active drops below the new limit.
+	lim.setMax(1);
+	assert.deepEqual(lim.stats, { active: 3, waiting: 1, max: 1 });
+	first.release();
+	assert.deepEqual(lim.stats, { active: 2, waiting: 1, max: 1 });
+	sHigh.release();
+	assert.deepEqual(lim.stats, { active: 1, waiting: 1, max: 1 });
+	sMid.release();
+	const sLow = await low;
+	assert.deepEqual(order, ["high", "mid", "low"]);
+	assert.deepEqual(lim.stats, { active: 1, waiting: 0, max: 1 });
+	sLow.release();
+
+	// Non-positive values clamp to 1; non-finite values are ignored.
+	lim.setMax(0);
+	assert.equal(lim.stats.max, 1);
+	lim.setMax(4);
+	lim.setMax(Number.NaN);
+	lim.setMax(Number.POSITIVE_INFINITY);
+	assert.equal(lim.stats.max, 4);
+});
+
 test("configuration problems are reported together and name the file", async () => {
 	const h = await harness({ agents: { main: {} }, start: false });
 	fs.writeFileSync(path.join(h.home, "pine.json"), JSON.stringify({ main: "nobody", routes: [{ on: "x", agent: "ghost" }, { on: "y" }], mcp: { bad: {} }, http: { hooks: { open: {} } }, plugins: ["pine:telegram"], ui: { toolCalls: "all" } }));

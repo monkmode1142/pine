@@ -180,7 +180,7 @@ Here are the keys `set_setting` accepts (`settings` lists them with current valu
 | `defaults.subagentWait` | Whether agents wait for their sub-agents: `agent` (the agent decides), `always`, `never` (their answers come later as one message); an agent's `subagents.wait` overrides it |
 | `defaults.bashTimeoutSec` | Longest shell command, in seconds (from the next start) |
 | `defaults.taskTimeoutSec` | Longest task, in seconds (from the next start) |
-| `limits.maxConcurrentRuns` | Agents and sub-agents at work at once, all conversations together; 8 (from the next start) |
+| `limits.maxConcurrentRuns` | Agents and sub-agents at work at once, all conversations together; 8 |
 | `limits.maxSubagents` | Sub-agents one conversation runs at once; 4 |
 | `limits.maxPoolTasks` | Largest batch of sub-agent tasks in one pool; 100 |
 | `limits.maxDownloadMb` | Largest download, in megabytes |

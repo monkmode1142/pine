@@ -1271,7 +1271,7 @@ export class AgentManager {
 		if (ref === undefined || max === undefined) return this.limiter;
 		let queue = this.modelQueues.get(ref);
 		if (!queue) this.modelQueues.set(ref, (queue = new Limiter(max)));
-		queue.max = Math.max(1, max);
+		queue.setMax(max);
 		return queue;
 	}
 
@@ -3018,6 +3018,7 @@ export class AgentManager {
 	 * the window. It names the setting and nothing else; a UI asks for the rest.
 	 */
 	settingChanged(key: string): void {
+		this.limiter.setMax(this.cfg.limits.maxConcurrentRuns);
 		this.bus.publish("pine/settings", { key }, { persist: false, source: "pine" });
 	}
 

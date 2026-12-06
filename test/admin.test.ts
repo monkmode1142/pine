@@ -488,18 +488,26 @@ test("admin: settings are listed, validated, applied live or on restart, and res
 	await main(call("set_setting", { key: "defaults.thinking", value: "low" }));
 	assert.deepEqual([h.pine.cfg.agents.helper.thinking, h.pine.cfg.agents.loud.thinking, h.pine.cfg.defaults.thinking], ["low", "high", "low"]);
 
-	// Restart-only setting saved to disk without changing live value.
+	// limits.maxConcurrentRuns applies live without a restart.
 	out = await main(call("set_setting", { key: "limits.maxConcurrentRuns", value: "3" }));
-	assert.match(out[0], /restart/i);
+	assert.ok(!/restart/i.test(out[0]), out[0]);
 	assert.equal(json(file).limits.maxConcurrentRuns, 3);
-	assert.equal(h.pine.cfg.limits.maxConcurrentRuns, 8);
+	assert.equal(h.pine.cfg.limits.maxConcurrentRuns, 3);
+	assert.equal(h.pine.agents.limiter.max, 3);
+
+	// Restart-only setting saved to disk without changing live value.
+	out = await main(call("set_setting", { key: "defaults.bashTimeoutSec", value: "77" }));
+	assert.match(out[0], /restart/i);
+	assert.equal(json(file).defaults.bashTimeoutSec, 77);
+	assert.notEqual(h.pine.cfg.defaults.bashTimeoutSec, 77);
 
 	// "default" removes override.
 	await main(call("set_setting", { key: "defaults.mode", value: "default" }));
 	assert.equal(json(file).defaults.mode, undefined);
 	assert.equal(h.pine.cfg.defaults.mode, undefined);
-	assert.equal(asked.length, 4);
+	assert.equal(asked.length, 5);
 	assert.equal(loadConfig(h.home).limits.maxConcurrentRuns, 3);
+	assert.equal(loadConfig(h.home).defaults.bashTimeoutSec, 77);
 
 	// Every setting has a non-empty title/description and accepts its current value.
 	for (const [key, s] of Object.entries(SETTINGS)) {

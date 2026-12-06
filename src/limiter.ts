@@ -32,10 +32,23 @@ export class Limiter {
 		});
 	}
 
+	setMax(n: number): void {
+		if (!Number.isFinite(n)) return;
+		this.max = Math.max(1, Math.floor(n));
+		this.drain();
+	}
+
 	free(): void {
-		const next = this.queue.shift();
-		if (next) next.resolve();
-		else this.active--;
+		this.active--;
+		this.drain();
+	}
+
+	private drain(): void {
+		while (this.active < this.max && this.queue.length > 0) {
+			const next = this.queue.shift()!;
+			this.active++;
+			next.resolve();
+		}
 	}
 }
 
