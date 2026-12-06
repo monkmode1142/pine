@@ -385,7 +385,10 @@ html[data-translucent="true"] [data-slot="avatar-group"] {
 	pointer-events: auto;
 	transition: opacity 100ms ease 0ms;
 }
-[data-slot="message-scroller"][data-autoscrolling] > [data-slot="scroll-area-scrollbar"]:not(:hover):not(:active) {
+/* Target `[data-message-scrollbar]` instead of `[data-slot="scroll-area-scrollbar"]` so toggling
+   `data-autoscrolling` on the scroller only invalidates its scrollbar child rather than triggering
+   Blink's `data-slot` descendant invalidation set across every `[data-slot]` element in the transcript. */
+[data-slot="message-scroller"][data-autoscrolling] > [data-message-scrollbar]:not(:hover):not(:active) {
 	opacity: 0;
 	pointer-events: none;
 }

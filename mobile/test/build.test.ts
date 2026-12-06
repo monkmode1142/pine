@@ -114,6 +114,15 @@ test("built style sheets keep the WebKit content-visibility override without unp
 	}
 });
 
+test("built style sheets hide the message scrollbar while autoscrolling without matching [data-slot] scrollbars", () => {
+	const css = (files: Map<string, string>) => [...files].filter(([f]) => f.endsWith(".css")).map(([, t]) => t).join("\n");
+	for (const [name, files] of [["ios", iosBuild], ["mobile", mobileBuild], ["desktop", desktopBuild]] as const) {
+		const sheet = css(files);
+		assert.match(sheet, /\[data-slot=["']?message-scroller["']?\]\[data-autoscrolling\]\s*>\s*\[data-message-scrollbar\]:not\(:hover\):not\(:active\)\{/, `${name} scopes the autoscrolling scrollbar hide to [data-message-scrollbar]`);
+		assert.doesNotMatch(sheet, /\[data-autoscrolling\]\s*>\s*\[data-slot=["']?scroll-area-scrollbar["']?\]/, `${name} does not match [data-slot] scrollbars under [data-autoscrolling]`);
+	}
+});
+
 test("the mobile page installs its bridge and has nothing of the preview's stand-in", () => {
 	const all = [...mobileBuild.values()].join("\n");
 	assert.match(all, /_pine_media/, "the mobile bridge is in");

@@ -13,6 +13,11 @@ const NATIVE_SCROLLBAR = usesNativeMessageScrollbar();
  * the app. On WebKit (iOS WKWebView / Safari), renders stock `MessageScroller` directly with its
  * native overlay scrollbar to avoid Base UI's per-scroll inherited CSS variable invalidation.
  *
+ * The non-WebKit `ScrollBar` carries `data-message-scrollbar` so `index.css` can hide it while
+ * auto-scrolling without matching `[data-slot="scroll-area-scrollbar"]` under `[data-autoscrolling]`
+ * (which causes Blink's `data-slot` invalidation set to walk every `[data-slot]` node in the
+ * transcript on every auto-scroll tick).
+ *
  * Chromium on macOS has a Blink coordinate-space bug where `PaintLayerScrollableArea::LastKnownMousePosition`
  * returns root-frame coordinates while `Scrollbar::LastKnownMousePositionInFrameRect` tests them against
  * the scrollbar's element-local rect. In any pane offset from the window's left edge (like a conversation
@@ -26,7 +31,7 @@ export function MessageScrollArea({ children, ...props }: React.ComponentProps<t
 	return (
 		<ScrollAreaPrimitive.Root render={<MessageScroller {...props} />}>
 			{children}
-			<ScrollBar />
+			<ScrollBar data-message-scrollbar="" />
 		</ScrollAreaPrimitive.Root>
 	);
 }

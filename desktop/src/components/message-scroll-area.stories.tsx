@@ -47,7 +47,7 @@ export const OverlayScrollbar: Story = {
 	play: async ({ canvasElement, userEvent }) => {
 		const viewport = await waitFor(() => canvasElement.querySelector<HTMLElement>("[data-slot=message-scroller-viewport]")!);
 		const content = canvasElement.querySelector<HTMLElement>("[data-slot=message-scroller-content]")!;
-		const scrollbar = () => canvasElement.querySelector("[data-slot=scroll-area-scrollbar][data-orientation=vertical]");
+		const scrollbar = () => canvasElement.querySelector("[data-slot=scroll-area-scrollbar][data-message-scrollbar][data-orientation=vertical]");
 
 		await expect(content.getAttribute("role")).toBe("log");
 		if (usesNativeMessageScrollbar()) {

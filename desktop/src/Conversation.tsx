@@ -704,7 +704,7 @@ export function Steps({ items, live }: { items: Array<{ text: string; status: st
 						<TraceIcon>
 							<ListChecksIcon />
 						</TraceIcon>
-						<TraceTitle>Steps</TraceTitle>
+						<TraceTitle className={STEPPED}>Steps</TraceTitle>
 						<TraceDescription>{done} of {items.length} done</TraceDescription>
 					</TraceLine>
 				</TraceCollapsibleTrigger>
@@ -713,7 +713,7 @@ export function Steps({ items, live }: { items: Array<{ text: string; status: st
 						{items.map((t, i) => (
 							<TraceLine key={i} status={doing(t) ? "running" : t.status === "done" ? undefined : "pending"}>
 								<TraceIcon>{t.status === "done" ? <CircleCheckIcon /> : t.status === "in_progress" ? <CircleDotIcon /> : <CircleIcon />}</TraceIcon>
-								<TraceTitle className="select-text" title={t.text}>{t.text}</TraceTitle>
+								<TraceTitle className={cn("select-text", STEPPED)} title={t.text}>{t.text}</TraceTitle>
 							</TraceLine>
 						))}
 					</Trace>
