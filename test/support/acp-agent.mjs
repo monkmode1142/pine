@@ -241,6 +241,14 @@ async function handle(msg) {
 			// What it knows of a session is in its HOME: one it never opened is refused.
 			if (!fs.existsSync(path.join(process.env.HOME ?? ".", "sessions", `${p.sessionId}.json`))) throw Object.assign(new Error(`Resource not found: ${p.sessionId}`), { code: -32002 });
 			sessions.set(p.sessionId, { id: p.sessionId, mcpServers: p.mcpServers ?? [], cancelled: false });
+			if (http && p.mcpServers?.[0]?.url) {
+				try {
+					const r = await mcp(sessions.get(p.sessionId), "tools/list", {});
+					record({ kind: "early", phase: "resume", ok: true, names: r.tools.map((t) => t.name) });
+				} catch (e) {
+					record({ kind: "early", phase: "resume", ok: false, error: e.message });
+				}
+			}
 			record({ kind: "resume", session: p.sessionId, cwd: p.cwd, mcpServers: p.mcpServers, systemPrompt: p.systemPrompt ?? null, meta: p._meta ?? null });
 			const extra = process.env.ACP_STANDIN_SLASH_MODEL === "1" ? [{ value: "anthropic/claude-sonnet-5-5", name: "Anthropic / Claude Sonnet 5.5" }] : [];
 			const effort = process.env.ACP_STANDIN_EFFORT === "1"

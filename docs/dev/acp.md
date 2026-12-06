@@ -31,9 +31,13 @@ What the program says goes into a queue (`Sess.queue`); a step reads from it. A 
 - pi's abort signal is watched for the whole run (`watched`): a stop between steps cancels the
   program's turn and answers what is held with "Stopped by the owner".
 - A session remembers how many messages it was given and their roles and times (`seen`, `print`),
-  along with its last reported context window (`context`) and cumulative cost (`cost`).
-  A conversation whose beginning no longer matches (undo, a branch, a move, another program) gets a
-  new session, and the first prompt carries the conversation so far as text (`transcript`).
+  along with its last reported context window (`context`), cumulative cost (`cost`), and a
+  fingerprint of the declared tool set (`toolsPrint`). A conversation whose beginning no longer
+  matches (undo, a branch, a move, another program) gets a new session, and the first prompt carries
+  the conversation so far as text (`transcript`). When the declared tool set changes while a session
+  is idle (a slow MCP server finishes connecting, or a server is added/removed), pine saves the
+  session note, closes the handle, and reopens it via `session/resume` (or `session/new` where
+  resume is unsupported) with a fresh bridge URL so the program re-lists `tools/list`.
 - Official ACP usage (`usage_update` `used`/`size`/`cost` and `PromptResponse.usage` including
   `thoughtTokens`) flows into pi's message usage and `AcpHost.context()`/`currency()`: `contextOf()`
   uses the program's real `size` for display while `contextWindow` stays `100_000_000` so pi never

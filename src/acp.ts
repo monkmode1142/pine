@@ -369,6 +369,8 @@ interface Sess {
 	word: string;
 	/** The tools of the last request: what the bridge lists. */
 	tools: Tool[];
+	/** Fingerprint of the tools advertised when this session opened: a change while idle reopens the session so the program re-lists them. */
+	toolsPrint: string;
 	/** How many messages of the conversation the program has been given, and their roles and times. */
 	seen: number;
 	print: string;
@@ -711,11 +713,34 @@ export class AcpHost {
 	/** The conversation's session: the one it has, or a new one that is handed the conversation so far. */
 	private async sessionFor(id: string, conv: Conversation, pi: string, model: Model<any>, context: TranscriptContext, options?: SimpleStreamOptions): Promise<Sess> {
 		const msgs = nonSystem(context.messages);
+		const tools = getCurrentTools(context.messages);
+		const toolsKey = toolsPrint(tools);
 		let sess = this.bySess.get(pi);
-		// Another program, or a conversation that was taken back or branched since (undo, a branch, a move): a session that knew something else is closed.
-		if (sess && (sess.harness !== id || sess.proc.gone || printOf(msgs.slice(0, sess.seen)) !== sess.print)) {
-			if (!sess.prompting || sess.cancelled === sess.seq || sess.harness !== id || sess.proc.gone) {
-				this.close(sess);
+		let resumeNote: SessionNote | undefined;
+		let carryReleased: Map<string, string> | undefined;
+		if (sess) {
+			const rewound = sess.harness !== id || sess.proc.gone || printOf(msgs.slice(0, sess.seen)) !== sess.print;
+			const idle = (!sess.prompting || sess.cancelled === sess.seq) && !sess.held.size;
+			const toolsChanged = !rewound && idle && sess.toolsPrint !== toolsKey;
+			if (toolsChanged) {
+				// The declared tool set changed (e.g. a slow MCP server finished connecting or a server was added/removed).
+				// The bridge is POST-only with listChanged: false, so the program only re-reads tools/list when a session opens or resumes.
+				this.log.info(`ACP ${id}: tool list changed for ${conv.key}; reopening session so the program re-lists tools`);
+				this.note(sess);
+				resumeNote = {
+					session: sess.id,
+					seen: sess.seen,
+					print: sess.print,
+					at: Date.now(),
+					...(sess.context ? { context: sess.context } : {}),
+					...(sess.cost ? { cost: sess.cost } : {}),
+				};
+				if (sess.released.size) carryReleased = new Map(sess.released);
+				await this.close(sess);
+				sess = undefined;
+			} else if (rewound && (idle || sess.harness !== id || sess.proc.gone)) {
+				// Another program, or a conversation that was taken back or branched since (undo, a branch, a move): a session that knew something else is closed.
+				await this.close(sess);
 				sess = undefined;
 			}
 		}
@@ -724,16 +749,16 @@ export class AcpHost {
 			const word = crypto.randomBytes(18).toString("base64url");
 			// A program may connect to the bridge while it opens the session (Claude Code does, and lists the tools then):
 			// the door knows the word and the tools before session/new returns.
-			this.early.set(word, getCurrentTools(context.messages));
+			this.early.set(word, tools);
 			// Its own home, not the conversation's folder: its sandbox closes that, and a program that checks its folder (Claude Code)
 			// refuses one it cannot read. pine's tools work in the conversation's folder, and the note before each message names it.
 			let created: any;
 			let resumed: SessionNote | undefined;
 			try {
 				const open = { cwd: this.sessionCwd(id, pi), mcpServers: [await this.bridgeFor(proc, word)], ...this.systemPrompt(proc, context), ...PLAIN };
-				// The session it had before a restart (or before the program was stopped when idle), where the conversation is still
-				// what that session heard: the program keeps what its tools returned, which a retelling leaves out.
-				const note = readNotes(this.cfg.home, id)[pi];
+				// The session it had before a restart (or before the program was stopped when idle, or reopened for a tool-list change),
+				// where the conversation is still what that session heard: the program keeps what its tools returned, which a retelling leaves out.
+				const note = resumeNote ?? readNotes(this.cfg.home, id)[pi];
 				if (note && proc.caps?.agentCapabilities?.sessionCapabilities?.resume && note.seen <= msgs.length && printOf(msgs.slice(0, note.seen)) === note.print) {
 					try {
 						created = { ...(await proc.rpc.request("session/resume", { sessionId: note.session, ...open })), sessionId: note.session };
@@ -752,13 +777,15 @@ export class AcpHost {
 				sess.print = resumed.print;
 				if (resumed.context) sess.context = resumed.context;
 				if (resumed.cost) sess.cost = resumed.cost;
+				if (carryReleased) for (const [k, v] of carryReleased) sess.released.set(k, v);
 			}
 			sess.word = word;
+			sess.toolsPrint = toolsKey;
 			this.byWord.set(word, sess);
 			this.bySess.set(pi, sess);
 		}
 		sess.conv = conv;
-		sess.tools = getCurrentTools(context.messages);
+		sess.tools = tools;
 		// pi's stop holds for the whole run, also while it runs a tool between two steps: the program's turn is cancelled then too.
 		const signal = options?.signal;
 		if (signal && !this.watched.has(signal)) {
@@ -772,7 +799,7 @@ export class AcpHost {
 
 	private newSess(harness: string, proc: Proc, created: any, pi: string, conv: Conversation): Sess {
 		if (typeof created?.sessionId !== "string") throw new Error("the program opened no session");
-		const sess: Sess = { harness, proc, id: created.sessionId, pi, word: "", tools: [], seen: 0, print: printOf([]), queue: [], held: new Map(), released: new Map(), late: [], pending: [], seq: 0, prompting: false, cancelled: 0, own: new Map(), bridged: 0, options: {}, conv };
+		const sess: Sess = { harness, proc, id: created.sessionId, pi, word: "", tools: [], toolsPrint: "", seen: 0, print: printOf([]), queue: [], held: new Map(), released: new Map(), late: [], pending: [], seq: 0, prompting: false, cancelled: 0, own: new Map(), bridged: 0, options: {}, conv };
 		this.takeOptions(sess, created?.configOptions);
 		proc.sessions.set(sess.id, sess);
 		clearTimeout(proc.idle);
@@ -1210,15 +1237,24 @@ export class AcpHost {
 		}
 	}
 
-	private close(sess: Sess): void {
+	private close(sess: Sess): Promise<void> {
 		this.cancel(sess);
 		clearTimeout(sess.cancelTimer);
 		sess.cancelTimer = undefined;
 		sess.proc.sessions.delete(sess.id);
 		if (this.bySess.get(sess.pi) === sess) this.bySess.delete(sess.pi);
 		if (sess.word) this.byWord.delete(sess.word);
-		if (sess.proc.caps?.agentCapabilities?.sessionCapabilities?.close) sess.proc.rpc.request("session/close", { sessionId: sess.id }).catch(() => {});
+		const closing = sess.proc.caps?.agentCapabilities?.sessionCapabilities?.close
+			? Promise.race([
+					sess.proc.rpc.request("session/close", { sessionId: sess.id }).then(
+						() => {},
+						() => {},
+					),
+					new Promise<void>((r) => setTimeout(r, 5_000).unref()),
+				])
+			: Promise.resolve();
 		this.idleLater(sess.proc);
+		return closing;
 	}
 
 	// --- Processes ---
@@ -1650,6 +1686,20 @@ function printOf(msgs: Message[]): string {
 		.digest("base64url");
 }
 
+/** Fingerprint of what the bridge declares in `tools/list`: order-independent, sensitive to added, removed, or changed tool declarations. */
+function toolsPrint(tools: Tool[]): string {
+	return crypto
+		.createHash("sha256")
+		.update(
+			JSON.stringify(
+				[...tools]
+					.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
+					.map((t) => [t.name, t.description ?? "", t.parameters ?? null]),
+			),
+		)
+		.digest("base64url");
+}
+
 function systemText(messages: Message[]): string {
 	return messages
 		.filter((m) => m.role === "system")
@@ -1683,4 +1733,4 @@ export function transcript(msgs: Message[]): string {
 	return out.join("\n\n");
 }
 
-export const _test = { printOf, transcript, systemText };
+export const _test = { printOf, toolsPrint, transcript, systemText };
