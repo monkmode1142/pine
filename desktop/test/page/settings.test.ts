@@ -50,6 +50,34 @@ test("the topics an agent's own routes can react to are read with the agent and 
 	assert.equal("listen" in read(p, "agents", "scout", "agent.json"), false);
 });
 
+test("a route saved again from its form keeps whenBusy and reply, also one that answers through a source of its agent's that is gone", async (t) => {
+	const p = await openPage({
+		agents: { main: {}, scout: {} },
+		pine: {
+			routes: [
+				{ name: "dispatch", on: "ws/dispatch", agent: "scout", whenBusy: "queue", reply: { topic: "out/chat", payload: { chat: 7 } } },
+				{ name: "mine", of: "scout", on: "state/agent/scout/k", agent: "scout", reply: { topic: "out/source/gone@scout" } },
+			],
+		},
+	});
+	t.after(() => p.close());
+	const { routeKept } = await p.load<typeof import("../../src/things.ts")>("things.ts");
+	// What the form sends: its own fields, what it keeps of the route, and the route it replaces.
+	const save = async (name: string, fields: Record<string, string>) => {
+		const was = (await p.api.routes()).find((r) => r.name === name)!;
+		return p.store.attempt(() => p.api.addRoute({ name, on: was.on.join(", "), ...fields, ...routeKept(was, Boolean(fields.agent)), replace: name }));
+	};
+	const route = (name: string) => read(p, "pine.json").routes.find((r: { name: string }) => r.name === name);
+	assert.ok(await save("dispatch", { agent: "scout", prompt: "new words" }));
+	assert.ok(await save("mine", { agent: "scout", prompt: "new words" }));
+	assert.equal(errors(p).length, 0);
+	assert.deepEqual([route("dispatch").prompt, route("dispatch").whenBusy, route("dispatch").reply], ["new words", "queue", { topic: "out/chat", payload: { chat: 7 } }]);
+	assert.deepEqual([route("mine").prompt, route("mine").of, route("mine").reply], ["new words", "scout", { topic: "out/source/gone@scout" }]);
+	// A route that no longer wakes an agent leaves them behind instead of being refused.
+	assert.ok(await save("dispatch", { set: '{"agent/main/seen": "yes"}' }));
+	assert.deepEqual([route("dispatch").agent, route("dispatch").whenBusy, route("dispatch").reply], [undefined, undefined, undefined]);
+});
+
 test("an agent that was made is in the page's list once it is asked again, and its conversation opens in a tab", async (t) => {
 	const p = await openPage({ agents: { main: {}, scout: {} } });
 	t.after(() => p.close());

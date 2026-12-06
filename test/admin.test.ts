@@ -235,7 +235,7 @@ test("admin: renaming an agent moves config, files, secrets, history, routes, an
 			helper: { agent: { description: "Reads papers" }, files: { "inbox/.keep": "" } },
 			aide: { agent: { description: "Second pair of hands", delegates: ["helper"] } },
 		},
-		{ http: { port: 0 }, mcp: { notes: { url: "http://127.0.0.1:9/mcp", agents: ["helper", "main"] } }, routes: [{ name: "on-paper", on: "test/paper", agent: "helper", prompt: "A paper came." }, { name: "note-hooks", on: "source/hook@helper/#", set: { "seen/hook": "yes" } }] },
+		{ http: { port: 0 }, mcp: { notes: { url: "http://127.0.0.1:9/mcp", agents: ["helper", "main"] } }, routes: [{ name: "on-paper", on: "test/paper", agent: "helper", prompt: "A paper came.", reply: { topic: "out/source/hook@helper" } }, { name: "note-hooks", on: "source/hook@helper/#", set: { "seen/hook": "yes" } }] },
 	);
 	const helper = as("helper");
 	await helper(call("add_source", { name: "papers", type: "folder", options: { dir: "inbox", settle: "50ms" }, description: "scanned papers", note: "Say which paper arrived.", throttle: "0s" }));
@@ -270,7 +270,8 @@ test("admin: renaming an agent moves config, files, secrets, history, routes, an
 	assert.deepEqual(h.pine.cfg.agents.aide.delegates, ["scholar"]);
 	const pineJson = json(path.join(h.home, "pine.json"));
 	assert.deepEqual(pineJson.mcp.notes.agents, ["scholar", "main"]);
-	assert.deepEqual(pineJson.routes.map((r: any) => [r.agent, r.on]), [["scholar", "test/paper"], [undefined, "source/hook@scholar/#"]]);
+	assert.deepEqual(pineJson.routes.map((r: any) => [r.agent, r.on, r.reply?.topic]), [["scholar", "test/paper", "out/source/hook@scholar"], [undefined, "source/hook@scholar/#", undefined]]);
+	assert.deepEqual(h.pine.cfg.routes.find((r: any) => r.name === "on-paper")?.reply, { topic: "out/source/hook@scholar" });
 	const env2 = fs.readFileSync(path.join(h.home, ".env"), "utf8");
 	assert.equal(/^PINE_SOURCE_HOOK_SCHOLAR_SECRET=(.*)$/m.exec(env2)?.[1], secret);
 	assert.match(fs.readFileSync(file("scholar"), "utf8"), /\$\{PINE_SOURCE_HOOK_SCHOLAR_SECRET\}/);

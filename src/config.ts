@@ -3,7 +3,7 @@ import path from "node:path";
 import { parseEnv } from "node:util";
 import { type AskConfig, askProblem } from "./ask.ts";
 import type { ReplyTarget } from "./types.ts";
-import { expandHome, parseDuration, patternWithin, resolvePath, type LogLevel } from "./util.ts";
+import { expandHome, matchesAny, parseDuration, patternWithin, resolvePath, type LogLevel } from "./util.ts";
 
 /** One MCP server, in the shape of an `mcpServers` entry of pi's mcp.json, plus `agents` for global servers. */
 export interface McpServerConfig {
@@ -89,6 +89,37 @@ export function listenProblem(topic: string): string | undefined {
 	const first = t.split("/")[0];
 	if (first === "#" || first === "+") return `"${t}" would be every topic. Name what is meant, for example house/#`;
 	if (["approval", "agent", "pine", "state", "timer", "board", "question", "source", "out"].includes(first)) return `"${t}" is a topic of pine's own, which a list does not open. What an agent's own routes hear of those is fixed: its own events, schedules and sources, the state it may read, its boards, and pine's start`;
+	return undefined;
+}
+
+/**
+ * What is wrong with an entry of an agent's `publish` list, if anything: a topic pattern as `publish_event`
+ * matches it, with + for one whole level and # only at the end. What the tool never publishes on (pine's own
+ * topics, a topic with a wildcard) it refuses when it is called, whatever the list says.
+ */
+export function publishProblem(topic: string): string | undefined {
+	const t = String(topic ?? "");
+	const parts = t.split("/");
+	if (!t || /\s/.test(t) || parts.some((p) => !p)) return `"${topic}" is not a topic: parts separated by /, without spaces or empty parts, for example alerts/home`;
+	if (parts.some((p, i) => (p.includes("#") && (p !== "#" || i !== parts.length - 1)) || (p.includes("+") && p !== "+"))) return `"${t}" has a misplaced wildcard: + stands for one level and # only at the end, for example alerts/#`;
+	return undefined;
+}
+
+/**
+ * What is wrong with a route's `reply`, if anything: false (the answer goes nowhere) or `{ topic, payload? }`.
+ * `own`: the agent whose own route it is, which answers only through a source of its own. Whether that source
+ * is still there is not asked: an answer through one that was removed goes nowhere, and the route stays
+ * as it can be loaded and saved.
+ */
+export function replyProblem(reply: unknown, own?: string): string | undefined {
+	if (reply === false) return undefined;
+	if (!reply || typeof reply !== "object" || Array.isArray(reply)) return '"reply" is false (the answer goes nowhere) or {"topic": "...", "payload": {...}}';
+	const { topic, payload } = reply as Record<string, unknown>;
+	if (typeof topic !== "string" || !topic || /\s/.test(topic.replace(/\{\{.*?\}\}/g, "")) || /[+#]/.test(topic) || topic.split("/").some((p) => !p)) return '"reply.topic" is one topic, without spaces, wildcards or empty parts, for example out/source/telegram';
+	if (matchesAny(RESERVED_TOPICS, topic)) return `"${topic}" is a topic only pine itself publishes on. Pick one of your own, for example out/source/telegram`;
+	const [out, source, name] = topic.split("/");
+	if (own && !(out === "out" && source === "source" && name?.endsWith(`@${own}`) && name.length > own.length + 1 && !name.includes("{{"))) return `a route of yours replies only through your own sources (out/source/<name>@${own}, a source that can send), or with "reply": false`;
+	if (payload !== undefined && (!payload || typeof payload !== "object" || Array.isArray(payload))) return '"reply.payload" is a JSON object';
 	return undefined;
 }
 
@@ -678,7 +709,11 @@ function loadAgent(id: string, dir: string, raw: any, cfg: PineConfig, problems:
 		context: paths(raw.context, dir),
 		delegates: strings(raw.delegates, ["*"]),
 		subagents: { enabled: sub.enabled ?? true, maxParallel: sub.maxParallel ?? cfg.limits.maxSubagents, tools: sub.tools, mcp: sub.mcp ?? true, wait: SUBAGENT_WAITS.includes(sub.wait) ? sub.wait : cfg.defaults.subagentWait, ...(SUBAGENT_WAITS.includes(sub.wait) ? { ownWait: sub.wait } : {}) },
-		publish: strings(raw.publish, []),
+		publish: strings(raw.publish, []).filter((t) => {
+			const wrong = publishProblem(t);
+			if (wrong) problems.push(`${where}: publish: ${wrong}`);
+			return !wrong;
+		}),
 		listen: strings(raw.listen, []).filter((t) => {
 			const wrong = listenProblem(t);
 			if (wrong) problems.push(`${where}: listen: ${wrong}`);
@@ -747,6 +782,10 @@ function loadRoutes(raw: unknown, problems: string[]): RouteConfig[] {
 		}
 		if (r.call && typeof r.call.prompt !== "string") problems.push(`${where}: call needs "prompt"`);
 		if (r.publish && typeof r.publish.topic !== "string") problems.push(`${where}: publish needs "topic"`);
+		if (r.reply !== undefined) {
+			const wrong = replyProblem(r.reply, r.of);
+			if (wrong) problems.push(`${where}: ${wrong}`);
+		}
 		return [
 			{
 				...r,

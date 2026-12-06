@@ -496,6 +496,8 @@ export interface AgentDetail {
 	delegates: string[];
 	/** The topics of the owner's own events that routes of the agent's own may listen to. */
 	listen: string[];
+	/** Topic patterns the agent's `publish_event` tool may publish on. */
+	publish: string[];
 	subagents?: boolean;
 	subagentWait?: SubagentWait;
 	defaultSubagentWait?: SubagentWait;
@@ -641,6 +643,8 @@ export interface Route {
 	agent?: string;
 	prompt?: string;
 	session?: string;
+	whenBusy?: "queue" | "steer";
+	reply?: { topic: string; payload?: Record<string, unknown> } | false;
 	set?: Record<string, unknown>;
 	publish?: { topic: string; payload?: unknown };
 	call?: { prompt: string; system?: string; model?: string };

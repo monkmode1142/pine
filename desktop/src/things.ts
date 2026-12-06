@@ -69,6 +69,16 @@ export function routeSaid(r: Route): { when: string; then: string } {
 // Whom a schedule wakes, in the words of the form that makes one.
 export const wakes = (scope: string, session?: string) => (scope === "global" ? "all agents, each in its main conversation" : `${scope} ${conversationOf(session)}`);
 
+/**
+ * What a route saved again from the form keeps of what the form does not show, as text like every field the
+ * form sends: whether its events count as yours, and for a route that still wakes an agent, whenBusy and reply.
+ */
+export const routeKept = (was: Route | undefined, wakesAgent: boolean): Record<string, string> => ({
+	...(was?.trust ? { trust: was.trust } : {}),
+	...(wakesAgent && was?.whenBusy ? { whenBusy: was.whenBusy } : {}),
+	...(wakesAgent && was?.reply !== undefined ? { reply: JSON.stringify(was.reply) } : {}),
+});
+
 /** Whether a route concerns an agent: the agent made it, it wakes the agent, or it runs in the agent's sandbox. */
 export const routeOf = (r: Route, agent: string) => r.of === agent || r.agent === agent || r.run?.agent === agent;
 

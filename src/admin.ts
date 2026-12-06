@@ -10,7 +10,7 @@ import { AGENT_TOOLS } from "./agent-admin.ts";
 import { askProblem, type AskQuestions } from "./ask.ts";
 import { whereIs } from "./decisions.ts";
 import { removeTrashAgent, renameTrashAgent } from "./cleanup.ts";
-import { listenProblem, ownListens, type AgentConfig, CLEANUP_KEYS, cleanupOf, isProtected, sweepFolder, TIDY, type Tidy, delegatesText, isColor, isInitials, isScroll, loadConfig, mainAgentId, MAX_MODEL_RUNS, MODEL_KEY, modelLimit, type Mode, MODES, PINE_ROOT, SERVER_KEY, type PineConfig, RESERVED_TOPICS, type RouteConfig, SUBAGENT_WAITS, type SubagentWait, TOOL_CALLS, trashDir, trashMetaFile, unsandboxed } from "./config.ts";
+import { listenProblem, ownListens, publishProblem, replyProblem, type AgentConfig, CLEANUP_KEYS, cleanupOf, isProtected, sweepFolder, TIDY, type Tidy, delegatesText, isColor, isInitials, isScroll, loadConfig, mainAgentId, MAX_MODEL_RUNS, MODEL_KEY, modelLimit, type Mode, MODES, PINE_ROOT, SERVER_KEY, type PineConfig, RESERVED_TOPICS, type RouteConfig, SUBAGENT_WAITS, type SubagentWait, TOOL_CALLS, trashDir, trashMetaFile, unsandboxed } from "./config.ts";
 import { renameEnv, secretName, unsetEnv } from "./env-file.ts";
 import { DEFAULT_THEME, listThemes } from "./themes.ts";
 import { listViews, viewInForce } from "./views.ts";
@@ -19,6 +19,7 @@ import { isInside, realish, skillFolders } from "./security.ts";
 import { placeOf } from "./snapshots.ts";
 import type { Kv, TaskStore } from "./store.ts";
 import type { Boards } from "./boards.ts";
+import type { ReplyTarget } from "./types.ts";
 import { errText, type Logger, matchesAny, onPath, parseDuration } from "./util.ts";
 import { addedModels, addProviderModel, addServerModel, changeServerModel, checkContext, checkModelChange, checkServerModelRemoval, isModelId, isModelServer, listModelServers, lookAt, type ModelChange, piDefaults, type ProviderModel, removeServerModel, serverKey, serverModel, suggestModel } from "./models.ts";
 import type { AgentManager } from "./agents.ts";
@@ -58,6 +59,8 @@ export interface AgentChange {
 	forget?: string[];
 	/** The topics of events that are nobody's (the owner's own, a webhook's) its own routes may listen to: the whole new list. */
 	listen?: string[];
+	/** Topic patterns the agent's `publish_event` tool may publish on: the whole new list; an empty list takes them away. */
+	publish?: string[];
 	subagentWait?: string;
 	/**
 	 * What pine removes by itself for this agent, where that is to differ from pine's settings: any of
@@ -175,6 +178,26 @@ export function checkAgentChange(cfg: PineConfig, agent: AgentConfig, change: Ag
 		steps.push((raw) => {
 			if (topics.length) raw.listen = topics;
 			else delete raw.listen;
+		});
+	}
+	if (change.publish !== undefined) {
+		if (!Array.isArray(change.publish)) throw new Error('"publish" is a list of topics, for example ["alerts/home", "out/#"]; an empty list takes them away');
+		const topics: string[] = [];
+		for (const item of change.publish) {
+			if (typeof item !== "string") throw new Error('"publish" is a list of topic strings, for example ["alerts/home", "out/#"]');
+			const t = item.trim();
+			const wrong = publishProblem(t);
+			if (wrong) throw new Error(wrong);
+			// What the tool would never publish on, a new list does not name either.
+			if (t.startsWith("#") || t.startsWith("+")) throw new Error(`"${t}" would match every topic. Name what is meant, for example alerts/#`);
+			if (matchesAny(RESERVED_TOPICS, t)) throw new Error(`"${t}" is a topic only pine itself publishes on. Pick one of your own, for example alerts/home`);
+			if (!topics.includes(t)) topics.push(t);
+		}
+		lines.push(`topics it may publish on: ${agent.publish.join(", ") || "none"} -> ${topics.join(", ") || "none"}`);
+		if (topics.length) warnings.push("the agent gets the publish_event tool for these topics, which can trigger routes or send through matching sources");
+		steps.push((raw) => {
+			if (topics.length) raw.publish = topics;
+			else delete raw.publish;
 		});
 	}
 	if (change.subagentWait !== undefined) {
@@ -563,6 +586,7 @@ export function renameAgent(cfg: PineConfig, store: { kv: Kv; tasks: TaskStore; 
 			if (r.of === from) r.of = to;
 			if (r.run && typeof r.run === "object" && r.run.agent === from) r.run.agent = to;
 			if (r.publish && typeof r.publish.topic === "string") r.publish.topic = stateKey(topic(r.publish.topic));
+			if (r.reply && typeof r.reply === "object" && typeof r.reply.topic === "string") r.reply.topic = stateKey(topic(r.reply.topic));
 			if (r.set && typeof r.set === "object") r.set = Object.fromEntries(Object.entries(r.set).map(([k, v]) => [stateKey(k), v]));
 			if (typeof r.on === "string") r.on = onTopic(r.on);
 			else if (Array.isArray(r.on)) r.on = r.on.map((x: unknown) => (typeof x === "string" ? onTopic(x) : x));
@@ -576,6 +600,7 @@ export function renameAgent(cfg: PineConfig, store: { kv: Kv; tasks: TaskStore; 
 		if (r.of === from) r.of = to;
 		if (r.run?.agent === from) r.run.agent = to;
 		if (r.publish) r.publish.topic = stateKey(topic(r.publish.topic));
+		if (r.reply && typeof r.reply === "object" && typeof r.reply.topic === "string") r.reply.topic = stateKey(topic(r.reply.topic));
 		if (r.set) r.set = Object.fromEntries(Object.entries(r.set).map(([k, v]) => [stateKey(k), v]));
 		r.on = r.on.map(onTopic);
 	}
@@ -703,6 +728,10 @@ export interface RouteInput {
 	agent?: string;
 	prompt?: string;
 	session?: string;
+	/** What happens when the conversation is already working: "steer" (default) or "queue". */
+	whenBusy?: string;
+	/** Where the agent's final answer goes: false (nowhere), or a reply target {"topic": "...", "payload"?: {...}}. */
+	reply?: false | ReplyTarget | string;
 	/** Write shared state, as JSON: {"house/mode": "{{payload.value}}"}. */
 	set?: string;
 	publish_topic?: string;
@@ -857,14 +886,33 @@ export function checkRoute(cfg: PineConfig, input: RouteInput, models: string[],
 		entry.publish = { topic, ...(payload !== undefined ? { payload } : {}) };
 		lines.push(`publish the event ${topic}${payload !== undefined ? ` with ${JSON.stringify(payload)}` : ""}${topic.startsWith("out/") ? " (this sends through a source)" : ""}`);
 	} else if (input.publish_payload) throw new Error('publishing needs "publish_topic"');
+	const hasWhenBusy = input.whenBusy !== undefined && input.whenBusy !== "";
+	const hasReply = input.reply !== undefined && input.reply !== "";
 	if (input.agent) {
 		if (!cfg.agents[input.agent]) throw new Error(`there is no agent "${input.agent}". Agents: ${Object.keys(cfg.agents).join(", ")}`);
 		if (entry.call) throw new Error("a route makes a model call or wakes an agent, not both. Let the call publish the result, and a second route wake the agent on that topic");
 		entry.agent = input.agent;
 		if (input.prompt) entry.prompt = input.prompt;
 		if (input.session) entry.session = input.session;
-		lines.push(`wake the agent ${input.agent}${input.session ? ` (conversation: ${input.session})` : ""}${input.prompt ? ` with: ${input.prompt}` : " with the event"}`);
-	} else if (input.prompt || input.session) throw new Error('"prompt" and "session" belong to "agent": name the agent the route wakes');
+		if (hasWhenBusy) {
+			if (input.whenBusy !== "steer" && input.whenBusy !== "queue") throw new Error('"whenBusy" is "steer" or "queue"');
+			entry.whenBusy = input.whenBusy;
+		}
+		if (hasReply) {
+			// JSON as text, as every other field of a route; false and an object also as they are.
+			const reply = typeof input.reply === "string" ? (input.reply.trim() === "false" ? false : object(input.reply, "reply")) : input.reply;
+			const wrong = replyProblem(reply, own);
+			if (wrong) throw new Error(wrong);
+			const { topic, payload } = (reply || {}) as ReplyTarget;
+			entry.reply = reply === false ? false : { topic, ...(payload !== undefined ? { payload } : {}) };
+		}
+		const notes = [
+			input.session ? `conversation: ${input.session}` : "",
+			entry.whenBusy ? `when busy: ${entry.whenBusy}` : "",
+			entry.reply === false ? "no reply" : entry.reply ? `reply to ${(entry.reply as ReplyTarget).topic}` : "",
+		].filter(Boolean);
+		lines.push(`wake the agent ${input.agent}${notes.length ? ` (${notes.join(", ")})` : ""}${input.prompt ? ` with: ${input.prompt}` : " with the event"}`);
+	} else if (input.prompt || input.session || hasWhenBusy || hasReply) throw new Error('"prompt", "session", "whenBusy" and "reply" belong to "agent": name the agent the route wakes');
 	if (entry.ask && entry.agent) throw new Error("a route asks typed questions or wakes an agent, not both. Let it publish the answers, and a second route wake the agent when payload.answers.<name> is what you want");
 	if (!entry.set && !entry.call && !entry.publish && !entry.agent && !entry.run) throw new Error("a route has to do something: give at least one of agent (wake an agent), run_command (run a script, no model), set (write shared state), publish_topic (publish another event), call_prompt (one model call)");
 	let wider: string | undefined;
@@ -938,8 +986,16 @@ export function dropRoute(cfg: PineConfig, name: string): boolean {
 
 /** The routes as a list for the agent. */
 export function routesText(cfg: PineConfig): string {
+	const wake = (r: RouteConfig) => {
+		const opts = [
+			r.session ? `conversation: ${r.session}` : "",
+			r.whenBusy ? `when busy: ${r.whenBusy}` : "",
+			r.reply === false ? "no reply" : r.reply ? `reply to ${r.reply.topic}` : "",
+		].filter(Boolean);
+		return `wakes ${r.agent}${opts.length ? ` (${opts.join(", ")})` : ""}${r.prompt ? ` with: ${r.prompt}` : ""}`;
+	};
 	const does = (r: RouteConfig) =>
-		[r.set ? `sets ${JSON.stringify(r.set)}` : "", r.call ? `asks a model: ${r.call.prompt}` : "", r.ask ? `asks the decision model ${r.ask.model}: ${Object.entries(r.ask.questions).map(([n, q]) => `${n} (${q.type})`).join(", ")}` : "", r.run ? `runs "${r.run.command}" in ${r.run.agent ?? mainAgentId(cfg)}'s sandbox` : "", r.publish ? `publishes ${r.publish.topic}` : "", r.agent ? `wakes ${r.agent}${r.session ? ` (conversation: ${r.session})` : ""}${r.prompt ? ` with: ${r.prompt}` : ""}` : ""].filter(Boolean).join("; ");
+		[r.set ? `sets ${JSON.stringify(r.set)}` : "", r.call ? `asks a model: ${r.call.prompt}` : "", r.ask ? `asks the decision model ${r.ask.model}: ${Object.entries(r.ask.questions).map(([n, q]) => `${n} (${q.type})`).join(", ")}` : "", r.run ? `runs "${r.run.command}" in ${r.run.agent ?? mainAgentId(cfg)}'s sandbox` : "", r.publish ? `publishes ${r.publish.topic}` : "", r.agent ? wake(r) : ""].filter(Boolean).join("; ");
 	return cfg.routes.map((r) => `- ${r.name}: on ${r.on.join(", ")}${r.when ? ` when ${JSON.stringify(r.when)}` : ""}${r.throttleMs ? ` · at most one per ${ms(r.throttleMs)}` : ""}${r.debounceMs ? ` · after ${ms(r.debounceMs)} of quiet` : ""}${r.trust === "owner" ? " · its events count as the owner's words" : ""}\n    ${does(r)}`).join("\n");
 }
 

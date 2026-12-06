@@ -57,7 +57,7 @@ import { AgentAvatarPicker, AgentNameInput } from "@/components/agent-identity";
 import { BrowserAccess } from "./BrowserAccess.tsx";
 import { Control, CONTROL, Disclosure, FLUSH_LIST, LIST, Page, PageTabPanel, PageTabs, Section, SettingsRows, Wrapped } from "./settings-parts.tsx";
 import { subscriber } from "./lenses.ts";
-import { changed, DECIDE_ANSWERS, goTo, LISTS, OPENED, openThing, routeOf, routeSaid, span, wakes } from "./things.ts";
+import { changed, DECIDE_ANSWERS, goTo, LISTS, OPENED, openThing, routeKept, routeOf, routeSaid, span, wakes } from "./things.ts";
 import { type Entry, entries, GENERAL_DEFAULT_KEYS, LABELS, type Lists, NAV_GROUPS, search, TIMEOUT_KEYS } from "./settings-index.ts";
 import { providerAbout, providerName, providerWords, SUBSCRIPTIONS } from "./providers.ts";
 import { CLEANUP_FIELDS, type CleanupKey, foldersChange, foldersText, numberChange, protectChange, sizeText, TIDY, tidySummary } from "./cleanup-fields.ts";
@@ -3663,8 +3663,8 @@ export function RouteForm({ route: was, agent, made, does: first = "wake" }: { r
 			if (f.decide_by) body.ask_model = f.decide_by;
 		}
 		setBusy(true);
-		// A route that changes keeps what the form does not show: whether its events count as yours.
-		if (was?.trust) body.trust = was.trust;
+		// A route that changes keeps what the form does not show.
+		Object.assign(body, routeKept(was, Boolean(body.agent?.trim())));
 		if (was) body.replace = was.name;
 		const done = await store.attempt(() => api.addRoute(Object.fromEntries(Object.entries(body).map(([k, v]) => [k, v.trim() || undefined]))));
 		setBusy(false);

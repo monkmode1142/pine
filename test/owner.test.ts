@@ -986,3 +986,124 @@ test("agent detail?brief=1 skips counting workspace files and /open batches conv
 		await h.close();
 	}
 });
+
+test("agent publish patterns update live through the control API, appear in detail, enable publish_event, and reject invalid or reserved topics", async () => {
+	const h = await harness({ pine: { http: { port: 0 } }, agents: { main: {}, helper: {} } });
+	const a = api(h);
+	const agentJson = path.join(h.home, "agents", "helper", "agent.json");
+	const offered = async () => {
+		await h.pine.agents.run({ agent: "helper", prompt: "ping", trust: "owner" });
+		return h.toolsOffered(h.mock.state.requests.at(-1));
+	};
+	try {
+		// Initially empty in detail, and publish_event is not offered.
+		assert.deepEqual((await a.get("/agents/helper/detail")).body.publish, []);
+		assert.equal((await offered()).includes("publish_event"), false);
+
+		// Invalid or reserved publish patterns are rejected before writing anything.
+		const before = fs.readFileSync(agentJson, "utf8");
+		for (const bad of [
+			"ws/dispatch",
+			[""],
+			["   "],
+			["ws dispatch"],
+			["/ws/dispatch"],
+			["ws//dispatch"],
+			["ws/dispatch/"],
+			["#"],
+			["+/dispatch"],
+			["ws/#/dispatch"],
+			["ws/a+"],
+			[123],
+			["agent/main/done"],
+			["state/#"],
+		]) {
+			const res = await a.post("/agents/helper/update", { publish: bad });
+			assert.equal(res.status, 400, `expected 400 for publish=${JSON.stringify(bad)}`);
+		}
+		assert.equal(fs.readFileSync(agentJson, "utf8"), before);
+
+		// Valid publish patterns persist, deduplicate, show in detail, and enable publish_event live.
+		const updated = await a.post("/agents/helper/update", { publish: ["ws/dispatch", "alerts/+", "ws/dispatch", "out/#"] });
+		assert.equal(updated.status, 200);
+		assert.ok(updated.body.lines.some((l: string) => l.includes("ws/dispatch, alerts/+, out/#")));
+		assert.ok(updated.body.warnings.some((w: string) => w.includes("publish_event")));
+		assert.deepEqual(json(agentJson).publish, ["ws/dispatch", "alerts/+", "out/#"]);
+		assert.deepEqual((await a.get("/agents/helper/detail")).body.publish, ["ws/dispatch", "alerts/+", "out/#"]);
+		assert.equal((await offered()).includes("publish_event"), true, "publish_event enabled on next turn without restart");
+
+		// Clearing publish with [] removes it from agent.json and removes publish_event live.
+		const cleared = await a.post("/agents/helper/update", { publish: [] });
+		assert.equal(cleared.status, 200);
+		assert.equal(json(agentJson).publish, undefined);
+		assert.deepEqual((await a.get("/agents/helper/detail")).body.publish, []);
+		assert.equal((await offered()).includes("publish_event"), false, "publish_event removed after clearing publish");
+	} finally {
+		await h.close();
+	}
+});
+
+test("routes expose whenBusy and reply through the control API and validate inputs", async () => {
+	const h = await harness({ pine: { http: { port: 0 } }, agents: { main: {}, worker: {} } });
+	const a = api(h);
+	const pineJson = path.join(h.home, "pine.json");
+	try {
+		// Validation: whenBusy and reply require agent, reject bad values, and restrict agent-owned reply topics.
+		assert.equal((await a.post("/routes", { name: "no-agent-busy", on: "x/y", set: '{"a": 1}', whenBusy: "queue" })).status, 400);
+		assert.equal((await a.post("/routes", { name: "no-agent-reply", on: "x/y", set: '{"a": 1}', reply: false })).status, 400);
+		assert.equal((await a.post("/routes", { name: "bad-busy", on: "x/y", agent: "worker", whenBusy: "drop" })).status, 400);
+		for (const badReply of [true, null, 42, [], {}, { topic: "" }, { topic: "a b" }, { topic: "out/#" }, { topic: "out//x" }, { topic: "agent/worker/done" }, { topic: "out/x", payload: "str" }, "not-json"]) {
+			const res = await a.post("/routes", { name: "bad-reply", on: "x/y", agent: "worker", reply: badReply });
+			assert.equal(res.status, 400, `expected 400 for reply=${JSON.stringify(badReply)}`);
+		}
+		assert.match(
+			(await a.post("/routes", { name: "own-bad-reply", of: "worker", on: "state/agent/worker/k", agent: "worker", reply: { topic: "out/source/global" } })).body.error,
+			/replies only through your own sources/,
+		);
+		// Agent-owned routes may set reply: false and whenBusy: "queue".
+		const ownRoute = await a.post("/routes", { name: "own-quiet", of: "worker", on: "state/agent/worker/k", agent: "worker", whenBusy: "queue", reply: false });
+		assert.equal(ownRoute.status, 200);
+		const ownListed = ((await a.get("/routes")).body as any[]).find((r) => r.name === "own-quiet");
+		assert.equal(ownListed.reply, false);
+		assert.equal(ownListed.whenBusy, "queue");
+		await a.post("/routes/remove", { name: "own-quiet" });
+
+		// Add route with whenBusy: "queue" and reply: false, verify GET /routes + pine.json persistence.
+		const created = await a.post("/routes", { name: "dispatch", on: "ws/dispatch", agent: "worker", prompt: "{{payload.text}}", session: "work", whenBusy: "queue", reply: false });
+		assert.equal(created.status, 200);
+		assert.ok(created.body.lines.some((l: string) => l.includes("when busy: queue") && l.includes("no reply")));
+		const listed = ((await a.get("/routes")).body as any[]).find((r) => r.name === "dispatch");
+		assert.equal(listed.whenBusy, "queue");
+		assert.equal(listed.reply, false);
+		assert.equal(json(pineJson).routes[0].whenBusy, "queue");
+		assert.equal(json(pineJson).routes[0].reply, false);
+
+		// Replace route with explicit ReplyTarget and whenBusy: "steer", verify round-trip and pine.json.
+		const replaced = await a.post("/routes", {
+			replace: "dispatch",
+			name: "dispatch",
+			on: "ws/dispatch",
+			agent: "worker",
+			prompt: "{{payload.text}}",
+			session: "work",
+			whenBusy: "steer",
+			reply: { topic: "reply/check", payload: { channel: "alerts" } },
+		});
+		assert.equal(replaced.status, 200);
+		assert.ok(replaced.body.lines.some((l: string) => l.includes("when busy: steer") && l.includes("reply to reply/check")));
+		const after = ((await a.get("/routes")).body as any[]).find((r) => r.name === "dispatch");
+		assert.equal(after.whenBusy, "steer");
+		assert.deepEqual(after.reply, { topic: "reply/check", payload: { channel: "alerts" } });
+		assert.deepEqual(json(pineJson).routes[0].reply, { topic: "reply/check", payload: { channel: "alerts" } });
+
+		// String-encoded JSON reply ("false" and object) also round-trips cleanly.
+		const strReply = await a.post("/routes", { replace: "dispatch", name: "dispatch", on: "ws/dispatch", agent: "worker", reply: "false" });
+		assert.equal(strReply.status, 200);
+		assert.equal(((await a.get("/routes")).body as any[]).find((r) => r.name === "dispatch").reply, false);
+		const strObjReply = await a.post("/routes", { replace: "dispatch", name: "dispatch", on: "ws/dispatch", agent: "worker", reply: '{"topic":"reply/check","payload":{"via":"json"}}' });
+		assert.equal(strObjReply.status, 200);
+		assert.deepEqual(((await a.get("/routes")).body as any[]).find((r) => r.name === "dispatch").reply, { topic: "reply/check", payload: { via: "json" } });
+	} finally {
+		await h.close();
+	}
+});

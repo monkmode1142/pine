@@ -70,6 +70,7 @@ const scout: AgentDetail = {
 	allTools: ["read", "bash", "edit", "write", "grep", "find", "ls"],
 	delegates: [],
 	listen: [],
+	publish: [],
 	subagents: true,
 	subagentWait: "never",
 	defaultSubagentWait: "agent",
