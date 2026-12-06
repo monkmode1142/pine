@@ -12,7 +12,8 @@ import { firstScreen, machineName, pairingEnded } from "../../desktop/src/machin
 import { pairedFingerprint, type PairLink } from "../src/pairing.ts";
 import { REMOTE_COMMAND } from "../src/remote-command.ts";
 import { serve } from "../src/serve.ts";
-import { PeerClosed } from "../src/ssh.ts";
+import { connect as sshConnect, generateKey, PeerClosed, type Channel, type Connection, type Transport } from "../src/ssh.ts";
+import { callDaemon } from "../src/tunnel.ts";
 import { DIGITS, fakeMachine, fakeStream, fp, startDaemon, type Daemon, type Machine } from "./support/fake-ssh.ts";
 import { windows } from "./support/windows.ts";
 
@@ -43,7 +44,7 @@ function computer(): Machine {
 	return m;
 }
 
-function client(machine: Machine, options: { store?: ReturnType<typeof memoryStore>; pairLink?: PairLink; config?: WebBridgeDeps["config"]; serviceHost?: string; waitMs?: number; wait?: (ms: number) => Promise<void>; openApp?: () => void; hidden?: () => boolean } = {}) {
+function client(machine: Machine, options: { store?: ReturnType<typeof memoryStore>; pairLink?: PairLink; config?: WebBridgeDeps["config"]; serviceHost?: string; waitMs?: number; wait?: (ms: number) => Promise<void>; openApp?: () => void; hidden?: () => boolean; probeMs?: number; probeCooldownMs?: number; staleDialMs?: number; now?: () => number } = {}) {
 	const w = windows();
 	const store = options.store ?? memoryStore();
 	const waits: number[] = [];
@@ -63,6 +64,10 @@ function client(machine: Machine, options: { store?: ReturnType<typeof memorySto
 		serviceMs: 500,
 		openApp: options.openApp,
 		hidden: options.hidden,
+		probeMs: options.probeMs,
+		probeCooldownMs: options.probeCooldownMs,
+		staleDialMs: options.staleDialMs,
+		now: options.now,
 	});
 	serve(bridge, w.top, () => w.frame);
 	const page = frameBridge(w.parentOfFrame, w.frame);
@@ -104,7 +109,7 @@ async function becomes(c: { states: ServiceState[] }, match: (s: ServiceState) =
 const message = (s: ServiceState) => (s as { message?: string }).message ?? "";
 
 /** A page that paired with the computer and is in its conversations. */
-async function paired(machine = computer(), store = memoryStore(), options: { hidden?: () => boolean; wait?: (ms: number) => Promise<void> } = {}) {
+async function paired(machine = computer(), store = memoryStore(), options: { hidden?: () => boolean; wait?: (ms: number) => Promise<void>; probeMs?: number; probeCooldownMs?: number; staleDialMs?: number; now?: () => number } = {}) {
 	const c = client(machine, { store, pairLink: { id: ID, code: CODE }, ...options });
 	await c.page.state();
 	c.page.ready();
@@ -709,5 +714,170 @@ test("persistent outage after wake emits error, and an error already shown updat
 	c.wake();
 	await until(() => c.states.slice(statesBeforeWake).some((s) => s.status === "error" && /no direct connection/.test(message(s))), "updated error emitted immediately after wake");
 	assert.equal(peer.calls, peerBeforeWake + 1, "updated error emitted on the very first post-wake try");
+	c.stop();
+});
+
+test("callDaemon times out cleanly when forward() hangs on a half-open SSH session and closes any late channel", async () => {
+	let resolveForward!: (ch: Channel) => void;
+	let lateClosed = false;
+	const conn: Connection = {
+		exec: async () => {
+			throw new Error("unused");
+		},
+		forward: () => new Promise<Channel>((r) => (resolveForward = r)),
+		close: async () => {},
+		closed: new Promise<void>(() => {}),
+	};
+	const res = await callDaemon({ connection: conn, host: "127.0.0.1", port: 7463, token: "t" }, "GET", "/health", undefined, 40);
+	assert.equal(res.ok, false);
+	assert.equal(res.status, 0);
+	assert.match(String(res.data?.error ?? ""), /nothing came back/);
+	resolveForward({ onData() {}, onStderr() {}, send: async () => {}, close: async () => void (lateClosed = true), closed: Promise.resolve({}) });
+	await until(() => lateClosed, "late-opening channel closed after timeout");
+});
+
+test("ssh connect preserves transport open errors like PeerClosed and times out when handshake stalls", async () => {
+	const key = await generateKey();
+
+	// Part 1: transport open() errors (e.g. PeerClosed) propagate unchanged rather than being masked by handshakeMs.
+	await assert.rejects(
+		() =>
+			sshConnect({
+				open: async () => {
+					throw new PeerClosed("no-path");
+				},
+				user: "pine",
+				key,
+				hostFingerprint: pairedFingerprint(ID),
+				handshakeMs: 40,
+			}),
+		(err: unknown) => err instanceof PeerClosed && err.reason === "no-path",
+	);
+
+	// Part 2: transport opens, then goes silent during SSH handshake.
+	let silentClosed = false;
+	const silentTransport: Transport = {
+		write: async () => {},
+		onData() {},
+		close() {
+			silentClosed = true;
+		},
+		ended: new Promise(() => {}),
+	};
+	await assert.rejects(
+		() =>
+			sshConnect({
+				open: async () => silentTransport,
+				user: "pine",
+				key,
+				hostFingerprint: pairedFingerprint(ID),
+				handshakeMs: 40,
+			}),
+		/SSH handshake did not finish within.*Check that the machine is online/,
+	);
+	assert.equal(silentClosed, true, "silent transport closed on handshake timeout");
+});
+
+test("wake probes a half-open connection via /health and reconnects on both hidden->visible and visible wake", async () => {
+	let hidden = false;
+	let clock = 10_000;
+	let zombieConn = 0;
+	const machine = computer();
+	const baseConnect = machine.connect;
+	let connections = 0;
+	machine.connect = async (opts) => {
+		const conn = await baseConnect(opts);
+		const n = ++connections;
+		const origForward = conn.forward.bind(conn);
+		return {
+			...conn,
+			forward: (host, port) => {
+				if (n === zombieConn) return new Promise(() => {});
+				return origForward(host, port);
+			},
+		};
+	};
+	const c = await paired(machine, memoryStore(), { hidden: () => hidden, probeMs: 50, probeCooldownMs: 5000, now: () => clock });
+	await until(() => c.connected(), "initial stream up");
+	assert.equal(connections, 2, "pairing + first paired connection");
+
+	// Part 1: hidden -> visible wake detects zombie socket (forward hangs) and reconnects cleanly.
+	hidden = true;
+	c.wake();
+	clock += 1000;
+	zombieConn = 2;
+	hidden = false;
+	c.wake();
+	await until(() => connections === 3 && c.connected(), "reconnected after half-open health probe timed out");
+	assert.equal((await c.page.call("GET", "/agents")).status, 200);
+
+	// Part 2: visible wake (e.g. laptop lid open without visibilitychange) after probeCooldownMs also probes and recovers.
+	zombieConn = 3;
+	clock += 5000;
+	c.wake();
+	await until(() => connections === 4 && c.connected(), "reconnected on visible wake after probe cooldown");
+	assert.equal((await c.page.call("GET", "/agents")).status, 200);
+	c.stop();
+});
+
+test("wake replaces a dial after prolonged sleep, spares dials on quick tab switches, and never reconnects after disconnect", async () => {
+	let hidden = false;
+	let clock = 10_000;
+	const machine = computer();
+	let hangNextConnect = false;
+	let dialCount = 0;
+	const baseConnect = machine.connect;
+	machine.connect = async (opts) => {
+		dialCount++;
+		if (hangNextConnect) {
+			hangNextConnect = false;
+			return new Promise<Connection>(() => {});
+		}
+		return baseConnect(opts);
+	};
+	const c = await paired(machine, memoryStore(), { hidden: () => hidden, staleDialMs: 5000, now: () => clock });
+	await until(() => c.connected(), "initial stream up");
+
+	// Drop connection while next dial hangs (simulating slow dial).
+	const dialsBefore = dialCount;
+	hangNextConnect = true;
+	machine.drop();
+	await until(() => dialCount === dialsBefore + 1, "dial in flight");
+
+	// Quick 1s tab switch must NOT abort the healthy in-flight dial.
+	hidden = true;
+	c.wake();
+	clock += 1000;
+	hidden = false;
+	c.wake();
+	assert.equal(dialCount, dialsBefore + 1, "quick tab switch leaves in-flight dial alone");
+
+	// Prolonged sleep (6s >= staleDialMs) replaces the stalled dial once even if multiple wake events fire.
+	hidden = true;
+	c.wake();
+	clock += 6000;
+	hidden = false;
+	c.wake();
+	c.wake();
+	c.wake();
+	await until(() => c.connected(), "stale dial replaced and reconnected on wake");
+	assert.equal(dialCount, dialsBefore + 2, "prolonged sleep replaced stalled dial once across wake burst");
+
+	// Now start another stalled dial, disconnect while it is stuck, sleep and wake: MUST NOT reconnect.
+	const dialsBeforeDisconnect = dialCount;
+	hangNextConnect = true;
+	machine.drop();
+	await until(() => dialCount === dialsBeforeDisconnect + 1, "second stalled dial in flight");
+	await c.page.disconnect!();
+	assert.equal((await c.page.state()).prefs.use, undefined);
+
+	hidden = true;
+	c.wake();
+	clock += 10_000;
+	hidden = false;
+	c.wake();
+	await c.page.state();
+	assert.equal(dialCount, dialsBeforeDisconnect + 1, "wake after disconnect must not restart a superseded dial");
+	assert.equal((await c.page.state()).prefs.use, undefined);
 	c.stop();
 });

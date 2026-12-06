@@ -72,6 +72,14 @@ export type WebBridgeDeps = {
 	openApp?(): void;
 	/** Whether the document is currently hidden (a sleeping device or backgrounded tab); none: always visible. */
 	hidden?: () => boolean;
+	/** How long a wake-up liveness probe (`/health`) may wait before treating the connection as dead; none: 8 seconds. */
+	probeMs?: number;
+	/** Minimum interval between wake-up liveness probes when no hidden→visible transition occurred; none: 5 seconds. */
+	probeCooldownMs?: number;
+	/** Minimum time hidden before an in-flight dial is treated as stale and replaced on wake; none: 5 seconds. */
+	staleDialMs?: number;
+	/** Clock for wake-up cooldowns and hidden duration (tests); none: `Date.now`. */
+	now?: () => number;
 };
 
 /** How long to wait before the attempt after the `n`th failed one to connect again: doubling from a second, at most half a minute. */
@@ -80,6 +88,12 @@ export const backoff = (n: number) => Math.min(1000 * 2 ** n, 30_000);
 const QUIET_TRIES = 3;
 /** Losses of the event stream in a row, with SSH still up, after which pine there is taken for gone and the connection is made again (as desktop/electron/main.ts does). */
 const STREAM_LOSSES = 5;
+/** Default timeout for a wake-up `/health` probe on an existing connection. */
+const PROBE_MS = 8000;
+/** Default cooldown between visible wake-up probes without a hidden→visible transition. */
+const PROBE_COOLDOWN_MS = 5000;
+/** Default hidden duration before an in-flight dial is replaced on wake (avoids aborting dials on quick tab switches). */
+const STALE_DIAL_MS = 5000;
 /** Reads of the deployment's configuration before the page is first answered; a configuration still not read is read again at the next state read. */
 const CONFIG_TRIES = 3;
 /** A read of the configuration that said nothing: it failed, or took too long. */
@@ -310,8 +324,14 @@ export function webBridge(deps: WebBridgeDeps) {
 		emit("connection", up);
 	};
 
-	// The connection in use: its SSH, the channel that holds pine service, the daemon, the event stream.
-	let current: { connection: Connection; service?: Channel; daemon?: Daemon; events?: AbortController } | undefined;
+	const now = () => (deps.now ?? Date.now)();
+	// The connection in use: its host, SSH, the channel that holds pine service, the daemon, the event stream.
+	let current: { host: string; connection: Connection; service?: Channel; daemon?: Daemon; events?: AbortController } | undefined;
+	// An in-flight dial (`connectTo`), so `wake()` can detect a dial that spanned prolonged sleep and replace it.
+	let dialing: { host: string; round: number } | undefined;
+	let hiddenAt: number | undefined = deps.hidden?.() ? now() : undefined;
+	let lastProbeAt = 0;
+	let probing = false;
 	let round = 0;
 	let nudge: (() => void) | undefined;
 	let loops = 0;
@@ -320,9 +340,10 @@ export function webBridge(deps: WebBridgeDeps) {
 		nudge = undefined;
 		fn?.();
 	};
-	/** Moves the round on and wakes any suspended reconnect pause so nothing stays pending. */
+	/** Moves the round on, clears any superseded dial, and wakes any suspended reconnect pause so nothing stays pending. */
 	const nextRound = () => {
 		const mine = ++round;
+		dialing = undefined;
 		wakeNudge();
 		return mine;
 	};
@@ -342,6 +363,16 @@ export function webBridge(deps: WebBridgeDeps) {
 	 */
 	const connectTo = async (host: string, again?: { say: boolean }): Promise<Outcome> => {
 		const mine = nextRound();
+		const entry = { host, round: mine };
+		dialing = entry;
+		try {
+			return await runConnect(mine, host, again);
+		} finally {
+			if (dialing === entry) dialing = undefined;
+		}
+	};
+
+	const runConnect = async (mine: number, host: string, again?: { say: boolean }): Promise<Outcome> => {
 		await letGo();
 		if (mine !== round) return "superseded";
 		const say = !again || again.say;
@@ -393,7 +424,7 @@ export function webBridge(deps: WebBridgeDeps) {
 		}
 		let dropped = false;
 		void connection.closed.then(() => (dropped = true));
-		const held: NonNullable<typeof current> = (current = { connection });
+		const held: NonNullable<typeof current> = (current = { host, connection });
 		const label = labelOf(host);
 		try {
 			const { said, channel } = await runService(connection, REMOTE_COMMAND, deps.serviceMs);
@@ -449,6 +480,7 @@ export function webBridge(deps: WebBridgeDeps) {
 				if (!(await pause(wait(backoff(n - 1))))) return;
 			}
 			if (deps.hidden?.()) {
+				if (hiddenAt === undefined) hiddenAt = now();
 				const before = round;
 				await letGo();
 				if (me !== loops || round !== before) return;
@@ -719,8 +751,40 @@ export function webBridge(deps: WebBridgeDeps) {
 			const line = await keyLine();
 			return deps.share ? deps.share("This browser's SSH key", line) : deps.clipboard(line);
 		},
-		/** The network is back or the tab is shown again: a connection being made again is tried now, not after its wait. */
+		/**
+		 * The network is back, the window regained focus, or visibility changed:
+		 * - When hidden, record when hiding started and wake reconnect loops so they park.
+		 * - When visible, replace an in-flight dial that spanned prolonged sleep, probe live
+		 *   connections for half-open sockets, and nudge any waiting backoff loop.
+		 */
 		wake() {
+			if (deps.hidden?.()) {
+				if (hiddenAt === undefined) hiddenAt = now();
+				wakeNudge();
+				return;
+			}
+			const t = now();
+			const fromSleep = hiddenAt !== undefined;
+			const sleptMs = fromSleep ? t - hiddenAt! : 0;
+			hiddenAt = undefined;
+			if (dialing && fromSleep && sleptMs >= (deps.staleDialMs ?? STALE_DIAL_MS)) {
+				const host = dialing.host;
+				void reconnect(host, 0);
+				return;
+			}
+			const held = current;
+			const probeCooldownMs = deps.probeCooldownMs ?? PROBE_COOLDOWN_MS;
+			if (held?.daemon && !probing && (fromSleep || !connected || t - lastProbeAt >= probeCooldownMs)) {
+				probing = true;
+				lastProbeAt = t;
+				void callDaemon(held.daemon, "GET", "/health", undefined, deps.probeMs ?? PROBE_MS)
+					.then((res) => {
+						if (current === held && res.status === 0) void reconnect(held.host);
+					})
+					.finally(() => {
+						probing = false;
+					});
+			}
 			wakeNudge();
 		},
 		/** Lets go of the connection (the tests; a closed tab ends it anyway). */

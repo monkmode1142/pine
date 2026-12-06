@@ -42,6 +42,10 @@ export interface Page {
 	load<T>(module: string): Promise<T>;
 	/** The window came to the front (true) or went behind (false), as the app tells the page. */
 	focus(on: boolean): void;
+	/** Cuts the live event stream (simulating sleep or a dropped connection) until `resumeStream()`. */
+	dropStream(): void;
+	/** Resumes the live event stream after `dropStream()`. */
+	resumeStream(): void;
 	/** The toasts that are open. */
 	toasts: Said[];
 	/** What the page asked of the world outside itself, in order. */
@@ -209,8 +213,23 @@ async function attach(h: Harness, spec: Options, storage?: Map<string, string>):
 		from: "a test",
 		...(currentHost ? { host: currentHost, label: isLocalHome(currentHost) ? localHomeLabel(currentHost) : currentHost } : {}),
 	});
-	const following = new AbortController();
+	let following = new AbortController();
 	let up = false;
+	const startStream = () => {
+		following.abort();
+		const stream = (following = new AbortController());
+		followEvents(currentDaemon(), stream.signal, {
+			batch: (events) => {
+				if (stream !== following) return;
+				listeners.events.forEach((fn) => fn(events));
+			},
+			connection: (now) => {
+				if (stream !== following) return;
+				up = now;
+				listeners.connection.forEach((fn) => fn(now));
+			},
+		});
+	};
 	const notHere = (what: string) => async () => {
 		throw new Error(`${what} is in the Pine app only.`);
 	};
@@ -241,15 +260,7 @@ async function attach(h: Harness, spec: Options, storage?: Map<string, string>):
 					},
 				}
 			: {}),
-		ready: () => {
-			followEvents(currentDaemon(), following.signal, {
-				batch: (events) => listeners.events.forEach((fn) => fn(events)),
-				connection: (now) => {
-					up = now;
-					listeners.connection.forEach((fn) => fn(now));
-				},
-			});
-		},
+		ready: () => startStream(),
 		call: (method: "GET" | "POST", url: string, body?: unknown) => callDaemon(currentDaemon(), method, url, body),
 		retry: async () => listeners.service.forEach((fn) => fn(state())),
 		update: async () => undefined,
@@ -317,6 +328,14 @@ async function attach(h: Harness, spec: Options, storage?: Map<string, string>):
 		api,
 		load: (module) => import(`../../src/${module}?page=${n}`),
 		focus: (now) => listeners.focus.forEach((fn) => fn(now)),
+		dropStream: () => {
+			following.abort();
+			if (up) {
+				up = false;
+				listeners.connection.forEach((fn) => fn(false));
+			}
+		},
+		resumeStream: () => startStream(),
 		toasts: said,
 		outside,
 		prefs: () => ({ ...prefs }),

@@ -181,26 +181,38 @@ export async function callDaemon(daemon: Daemon | undefined, method: string, url
 	if (!daemon) return { ok: false, status: 503, data: { error: "pine is not running yet" } };
 	if ((method !== "GET" && method !== "POST") || typeof url !== "string" || !daemonPath(url)) return { ok: false, status: 400, data: { error: "not a call of the control API" } };
 	try {
-		const channel = await daemon.connection.forward(daemon.host, daemon.port);
 		let head: Head | undefined;
 		const parts: Uint8Array[] = [];
+		let channel: Channel | undefined;
+		let timedOut = false;
 		let timer: ReturnType<typeof setTimeout> | undefined;
 		const late = new Promise<never>((_, reject) => {
 			timer = setTimeout(() => {
-				void channel.close().catch(() => {});
+				timedOut = true;
+				void channel?.close().catch(() => {});
 				reject(new NoAnswer(`nothing came back in ${Math.round(ms / 1000)} s`));
 			}, ms);
 		});
+		// Bound channel opening (`forward`) as well as the HTTP exchange so a half-open SSH session
+		// after device sleep cannot hang a call forever.
+		const run = async () => {
+			const opened = await daemon.connection.forward(daemon.host, daemon.port);
+			if (timedOut) {
+				void opened.close().catch(() => {});
+				return;
+			}
+			channel = opened;
+			await exchange(
+				opened,
+				{ method, path: url, host: hostHeader(daemon), headers: { Authorization: `Bearer ${daemon.token}`, ...(body !== undefined ? { "Content-Type": "application/json" } : {}) }, body: body !== undefined ? bytes(JSON.stringify(body)) : undefined },
+				(h) => (head = h),
+				(b) => parts.push(b),
+			);
+		};
+		const attempt = run();
+		attempt.catch(() => {});
 		try {
-			await Promise.race([
-				exchange(
-					channel,
-					{ method, path: url, host: hostHeader(daemon), headers: { Authorization: `Bearer ${daemon.token}`, ...(body !== undefined ? { "Content-Type": "application/json" } : {}) }, body: body !== undefined ? bytes(JSON.stringify(body)) : undefined },
-					(h) => (head = h),
-					(b) => parts.push(b),
-				),
-				late,
-			]);
+			await Promise.race([attempt, late]);
 		} finally {
 			clearTimeout(timer);
 		}

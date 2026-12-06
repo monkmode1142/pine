@@ -566,6 +566,10 @@ export class Store extends Model {
 	/** Why the agents of the pine that answered could not be loaded, until they are asked again: the gate says it and offers to try again. */
 	loadError?: string;
 	connected = false;
+	/** Whether the event stream dropped at least once after the workspace opened, so reconnect catches up missed turns and approvals. */
+	private lostConnection = false;
+	/** Tabs whose connection dropped again while a catch-up was already in flight, so one more catch-up runs when it finishes. */
+	private catchUpAgain = new Set<Tab>();
 	prefs: Prefs = { keepRunning: false, hosts: [], notify: true, updates: true, questionCards: true };
 	/** The themes in the themes folder of pine's home, and the one in force (`ui.theme`, pmndre when none is chosen). */
 	themes: ThemeEntry[] = [];
@@ -932,8 +936,17 @@ export class Store extends Model {
 		LISTS.subscribe(() => void this.refreshSkills());
 		bridge.onConnection((up: boolean) => {
 			const back = up && !this.connected;
+			const resumed = back && this.lostConnection;
+			if (!up && this.opened) this.lostConnection = true;
+			if (up) this.lostConnection = false;
 			this.connected = up;
-			if (back && this.agents.length) void this.dropAnswered();
+			if (back && this.agents.length) void this.dropAnswered(resumed && this.opened);
+			if (resumed && this.opened) {
+				void this.refreshConversations();
+				for (const tab of this.tabs) {
+					if (tab.kind === "chat" && tab.loaded) void this.catchUpTab(tab);
+				}
+			}
 			// A pine that was started again may read other files than before.
 			if (back) void this.checkSkills();
 			this.touch();
@@ -1506,6 +1519,8 @@ export class Store extends Model {
 		this.loadEpoch++;
 		this.loadingHost = undefined;
 		this.opened = false;
+		this.lostConnection = false;
+		this.catchUpAgain.clear();
 		this.machinesChosen = undefined;
 		this.agents = [];
 		this.tabs = [];
@@ -2784,8 +2799,8 @@ export class Store extends Model {
 	}
 
 	/** Approvals that were asked for before this window was there. (Questions come with the history of their conversation.) */
-	private async pending(): Promise<void> {
-		const list = await api.approvals().catch(() => [] as Approval[]);
+	private async pending(preFetched?: Approval[]): Promise<void> {
+		const list = preFetched ?? (await api.approvals().catch(() => [] as Approval[]));
 		for (const req of list) {
 			const tab = await this.holderFor(req);
 			if (!tab || tab.approvals.has(req.id)) continue;
@@ -3907,65 +3922,124 @@ export class Store extends Model {
 		// The tab can be used before it is filled (the window shows first). What the owner did in it meanwhile (a
 		// message, a question answered) goes after the history, and once only: a message the history shows already
 		// is the history's. What the daemon said meanwhile waited (`held`) and is taken at the end.
+		let sync: { done: Set<number>; replayed: Set<number>; replayedSeq: number; runningStarted?: number } = { done: new Set<number>(), replayed: new Set<number>(), replayedSeq: 0 };
+		if (historyRes.ok) {
+			sync = (await this.applyHistory(tab, historyRes.v, { refill: false, todos: rawTodos })) ?? sync;
+		} else {
+			tab.note(`Could not load the conversation: ${errText(historyRes.e)}`, "bad");
+		}
+		this.drainHeld(tab, sync, { markLoaded: true });
+	}
+
+	/**
+	 * Populate or rebuild `tab` from `/tasks` history + `/live` replay, returning sync metadata for `drainHeld()`.
+	 * Used by both initial `fill()` (`refill: false`) and running-turn reconnect catch-up (`refill: true`).
+	 */
+	private async applyHistory(
+		tab: Tab,
+		raw: Task[],
+		opts: { epoch?: number; refill: boolean; todos?: Todo[] },
+	): Promise<{ done: Set<number>; replayed: Set<number>; replayedSeq: number; runningStarted?: number } | undefined> {
+		const { agent, session } = tab;
+		const stale = () => (opts.epoch !== undefined && opts.epoch !== this.loadEpoch) || (opts.refill && !this.tabs.includes(tab));
 		const done = new Set<number>();
 		const replayed = new Set<number>();
 		let replayedSeq = 0;
 		let runningStarted: number | undefined;
-		if (historyRes.ok) {
-			let history = historyRes.v.filter((t) => isConversationTurn(t)).reverse();
-			// Register history task ids before fetching `/live` so child events arriving over SSE meanwhile are held for this tab.
-			for (const t of history) tab.roots.add(t.id);
-			const runningIds = history.filter((t) => t.status === "running").map((t) => t.id);
-			let liveSnap = runningIds.length ? await api.live(agent, session).catch(() => undefined) : undefined;
-			if (liveSnap && runningIds.some((id) => !liveSnap!.running.includes(id))) {
-				// A turn that was running when history was read finished before `/live` was fetched: re-read history for its full result.
-				history = (await api.history(agent, session)).filter((t) => isConversationTurn(t)).reverse();
+		let history = raw.filter((t) => isConversationTurn(t)).reverse();
+		// Register history task ids before fetching `/live` so child events arriving over SSE meanwhile are held for this tab.
+		for (const t of history) tab.roots.add(t.id);
+		const runningIds = history.filter((t) => t.status === "running").map((t) => t.id);
+		const [liveRes, todos] = await Promise.all([
+			runningIds.length ? api.live(agent, session).catch(() => undefined) : Promise.resolve(undefined),
+			opts.refill && opts.todos === undefined ? api.todos(agent, session).catch(() => undefined) : Promise.resolve(opts.todos),
+		]);
+		let liveSnap = liveRes;
+		if (stale()) return undefined;
+		if (liveSnap && runningIds.some((id) => !liveSnap!.running.includes(id))) {
+			// A turn that was running when history was read finished before `/live` was fetched: re-read history for its full result.
+			const again = await api.history(agent, session).catch(() => undefined);
+			if (stale()) return undefined;
+			if (again) {
+				history = again.filter((t) => isConversationTurn(t)).reverse();
 				for (const t of history) tab.roots.add(t.id);
 				const stillRunning = history.filter((t) => t.status === "running").map((t) => t.id);
 				liveSnap = stillRunning.length ? await api.live(agent, session).catch(() => undefined) : undefined;
+				if (stale()) return undefined;
 			}
-			// Nothing waits from here to the end of the loop: no message can come between the history, live replay, and what was there before it.
-			const early = tab.items;
-			tab.items = [];
-			// What is still at work goes on live from here (marked first so `past` knows which steered messages are still unread).
-			for (const t of history) {
-				tab.roots.add(t.id);
-				if (t.status === "running") tab.running.add(t.id);
+		}
+		// Nothing waits from here to the end: no message can come between history, live replay, and preserved items.
+		const early = tab.items;
+		const prevSteps = opts.refill ? tab.steps : undefined;
+		const prevAwaiting = opts.refill ? [...tab.awaiting] : tab.awaiting;
+		if (opts.refill) tab.clear();
+		else tab.items = [];
+		// What is still at work goes on live from here (marked first so `past` knows which steered messages are still unread).
+		for (const t of history) {
+			tab.roots.add(t.id);
+			if (t.status === "running") tab.running.add(t.id);
+			if (t.status !== "running" && t.status !== "pending") done.add(t.id);
+		}
+		for (const t of history) this.past(tab, t);
+		const told = new Set(history.map((t) => t.id));
+		for (const t of history) {
+			if (t.status === "pending" || !prevAwaiting.length) continue;
+			const i = prevAwaiting.findIndex((x) => ownMessage(t.prompt, x));
+			if (i >= 0) prevAwaiting.splice(i, 1);
+		}
+		tab.awaiting = prevAwaiting;
+		this.takeStats(tab, history.findLast((t) => t.meta?.stats)?.meta?.stats);
+		if (tab.running.size) {
+			const firstRun = history.find((t) => t.status === "running");
+			runningStarted = firstRun?.started;
+			tab.startedAt = runningStarted ?? Date.now();
+			tab.toolCalls = 0;
+			tab.tokens = { input: 0, output: 0, cached: 0, reasoning: 0 };
+		}
+		if (liveSnap) {
+			for (const id of liveSnap.running) replayed.add(id);
+			for (const e of liveSnap.events) {
+				if (typeof e.seq === "number" && e.seq > replayedSeq) replayedSeq = e.seq;
+				this.replayLive(tab, e);
 			}
-			for (const t of history) this.past(tab, t);
-			const told = new Set(history.map((t) => t.id));
-			for (const t of history) if (t.status !== "running" && t.status !== "pending") done.add(t.id);
-			for (const t of history) {
-				if (t.status === "pending" || !tab.awaiting.length) continue;
-				const i = tab.awaiting.findIndex((x) => ownMessage(t.prompt, x));
-				if (i >= 0) tab.awaiting.splice(i, 1);
-			}
-			this.takeStats(tab, history.findLast((t) => t.meta?.stats)?.meta?.stats);
-			if (tab.running.size) {
-				const firstRun = history.find((t) => t.status === "running");
-				runningStarted = firstRun?.started;
-				tab.startedAt = runningStarted ?? Date.now();
-				tab.toolCalls = 0;
-				tab.tokens = { input: 0, output: 0, cached: 0, reasoning: 0 };
-			}
-			if (liveSnap) {
-				for (const id of liveSnap.running) replayed.add(id);
-				for (const e of liveSnap.events) {
-					if (typeof e.seq === "number" && e.seq > replayedSeq) replayedSeq = e.seq;
-					this.replayLive(tab, e);
+		}
+		if (opts.refill) {
+			for (const item of early) {
+				if (item.t === "approval" && item.state === "open") {
+					if (!tab.approvals.has(item.req.id)) {
+						tab.approvals.set(item.req.id, item);
+						tab.items.push(item);
+					}
+				} else if (item.t === "user" && (item.task === undefined || !told.has(item.task)) && tab.awaiting.some((x) => ownMessage(said(item), x))) {
+					if (item.task !== undefined) tab.roots.add(item.task);
+					tab.items.push(item);
 				}
 			}
-			for (const item of early) if (!this.inHistory(item, told, done)) tab.items.push(item);
-			const steps = rawTodos ?? [];
-			if (!tab.steps && steps.some((t) => t.status !== "done")) this.showSteps(tab, -1, steps);
-			// (A goal or a swarm set while the tab was read has said so itself.)
-			if (tab.goal && !tab.items.some((i) => i.t === "goal")) tab.add({ t: "goal", goal: tab.goal, full: true });
-			if (tab.swarm && tab.swarm.status !== "done" && !tab.items.some((i) => i.t === "swarm")) tab.add({ t: "swarm", swarm: tab.swarm, full: true });
+			if (!tab.steps) {
+				if (todos?.some((t) => t.status !== "done")) this.showSteps(tab, -1, todos);
+				else if (prevSteps && (todos === undefined || todos.length > 0)) {
+					tab.steps = prevSteps;
+					tab.items.push(prevSteps);
+				}
+			}
 		} else {
-			tab.note(`Could not load the conversation: ${errText(historyRes.e)}`, "bad");
+			for (const item of early) if (!this.inHistory(item, told, done)) tab.items.push(item);
+			const steps = todos ?? [];
+			if (!tab.steps && steps.some((t) => t.status !== "done")) this.showSteps(tab, -1, steps);
 		}
-		// What happened meanwhile, in the order it happened. A turn the history shows whole is not told again;
-		// one that was still at work goes on from where the live snapshot left it.
+		// (A goal or a swarm set while the tab was read has said so itself.)
+		if (tab.goal && !tab.items.some((i) => i.t === "goal")) tab.add({ t: "goal", goal: tab.goal, full: true });
+		if (tab.swarm && tab.swarm.status !== "done" && !tab.items.some((i) => i.t === "swarm")) tab.add({ t: "swarm", swarm: tab.swarm, full: true });
+		return { done, replayed, replayedSeq, runningStarted };
+	}
+
+	/** Replay SSE events buffered in `tab.held` while history was fetched, reconcile sidebar busy state, and flush pending touches. */
+	private drainHeld(
+		tab: Tab,
+		sync: { done: Set<number>; replayed: Set<number>; replayedSeq: number; runningStarted?: number },
+		opts: { markLoaded?: boolean; refill?: boolean } = {},
+	): void {
+		const { done, replayed, replayedSeq, runningStarted } = sync;
 		const held = tab.held ?? [];
 		tab.held = undefined;
 		for (const e of held) {
@@ -3979,19 +4053,81 @@ export class Store extends Model {
 			// Its message is not waited for any more.
 			else if (kind === "started" && p.depth === 0) tab.awaiting = tab.awaiting.filter((x) => !ownMessage(p.prompt, x));
 		}
-		if (tab.running.size && this.tabs.includes(tab)) {
-			const key = `${agent}:${session}`;
-			if (!this.busy.has(key)) this.busy.set(key, new Set());
-			for (const id of tab.running) this.busy.get(key)!.add(id);
-			if (typeof runningStarted === "number") this.busySince.set(key, runningStarted);
-			else if (!this.busySince.has(key)) this.busySince.set(key, tab.startedAt);
-			this.dirty.add(this);
+		if (this.tabs.includes(tab)) {
+			const key = `${tab.agent}:${tab.session}`;
+			if (tab.running.size) {
+				if (!this.busy.has(key)) this.busy.set(key, new Set());
+				else if (opts.refill) this.busy.get(key)!.clear();
+				for (const id of tab.running) this.busy.get(key)!.add(id);
+				if (typeof runningStarted === "number") this.busySince.set(key, runningStarted);
+				else if (!this.busySince.has(key)) this.busySince.set(key, tab.startedAt);
+				this.dirty.add(this);
+			} else if (opts.refill && this.busy.delete(key)) {
+				this.busySince.delete(key);
+				this.dirty.add(this);
+			}
 		}
 		for (const m of this.dirty) m.touch();
 		this.dirty.clear();
-		tab.loaded = true;
+		if (opts.markLoaded) tab.loaded = true;
 		this.rehome(tab);
 		tab.touch();
+	}
+
+	/**
+	 * Catch up a loaded chat tab after the event stream reconnects so replies or state transitions
+	 * that happened while the connection was down appear without a manual reload.
+	 */
+	private async catchUpTab(tab: Tab): Promise<void> {
+		if (tab.kind !== "chat" || !tab.loaded || !this.tabs.includes(tab)) return;
+		if (tab.held) {
+			this.catchUpAgain.add(tab);
+			return;
+		}
+		const epoch = this.loadEpoch;
+		const { agent, session } = tab;
+		const wasRunning = tab.running.size > 0;
+		tab.held = [];
+		let sync: { done: Set<number>; replayed: Set<number>; replayedSeq: number; runningStarted?: number } = { done: new Set<number>(), replayed: new Set<number>(), replayedSeq: 0 };
+		let refilled = false;
+		try {
+			const raw = await api.history(agent, session).catch(() => undefined);
+			if (epoch !== this.loadEpoch || !this.tabs.includes(tab) || !raw) return;
+			const history = raw.filter((t) => isConversationTurn(t)).reverse();
+			const hasRunning = history.some((t) => t.status === "running");
+			const hasPendingWaiting = tab.items.some((i) => Boolean(i.waits));
+			if (!wasRunning && !hasRunning && !hasPendingWaiting && !tab.awaiting.length) {
+				// Fast append-only path: nothing was running or awaiting start before disconnect and nothing is running now.
+				// Append only turns whose id is not yet in `tab.roots`, preserving existing items,
+				// expand state, scroll position, and conversations longer than the history window.
+				const added: Task[] = [];
+				for (const t of history) {
+					if (t.status !== "running" && t.status !== "pending") sync.done.add(t.id);
+					if (tab.roots.has(t.id)) continue;
+					tab.roots.add(t.id);
+					this.past(tab, t);
+					added.push(t);
+				}
+				if (added.length) {
+					this.takeStats(tab, history.findLast((t) => t.meta?.stats)?.meta?.stats);
+					tab.items = tab.items.filter((item) => !(item.t === "user" && item.task === undefined && added.some((t) => ownMessage(t.prompt, said(item)))));
+				}
+			} else {
+				const applied = await this.applyHistory(tab, raw, { epoch, refill: true });
+				if (applied) {
+					sync = applied;
+					refilled = true;
+				}
+			}
+		} finally {
+			if (epoch === this.loadEpoch && this.tabs.includes(tab)) {
+				this.drainHeld(tab, sync, { refill: refilled });
+				if (this.catchUpAgain.delete(tab)) void this.catchUpTab(tab);
+			} else {
+				tab.held = undefined;
+				this.catchUpAgain.delete(tab);
+			}
+		}
 	}
 
 	/** Whether the history shows this item of a tab already: the owner's message once it is a task, a turn's questions, the rest of a turn that is over. */
@@ -5967,8 +6103,8 @@ export class Store extends Model {
 		this.touch();
 	}
 
-	/** Forget the questions the daemon no longer has open: nobody can answer them any more. */
-	private async dropAnswered(): Promise<void> {
+	/** Forget the questions the daemon no longer has open (and optionally pick up new ones on reconnect). */
+	private async dropAnswered(includeNew = false): Promise<void> {
 		const pending = await api.approvals().catch(() => undefined);
 		if (!pending) return;
 		const open = new Set(pending.map((p) => p.id));
@@ -5986,6 +6122,7 @@ export class Store extends Model {
 			}
 		}
 		if (was && !open.has(was)) this.askingGone(was, listed, from);
+		if (includeNew) await this.pending(pending);
 		this.touch();
 		this.badge();
 	}

@@ -251,6 +251,8 @@ export type ConnectOptions = {
 	key: CryptoKeyPair;
 	/** The host key fingerprint the owner confirmed, `SHA256:...`. Any other key is refused. */
 	hostFingerprint: string;
+	/** How long the SSH handshake and authentication may take after the transport opens; none: 20 seconds. */
+	handshakeMs?: number;
 };
 
 export type Connection = {
@@ -405,7 +407,12 @@ export async function connect(options: ConnectOptions): Promise<Connection> {
 		});
 		session.onClosed(() => resolve());
 	});
-	try {
+	// Both transports (`relayStream` and `peerStream`) already bound `options.open()` with specific
+	// `RelayClosed` / `PeerClosed` errors; bound the SSH handshake and auth once the transport is open.
+	const handshakeMs = options.handshakeMs ?? 20_000;
+	let timedOut = false;
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	const handshake = async () => {
 		await session.connect(new TransportStream(transport));
 		if (!(await session.authenticateServer())) {
 			throw new SshRefused("host-key", `The server's host key is ${seen ?? "unknown"}, not the confirmed ${options.hostFingerprint}.`, seen);
@@ -413,11 +420,25 @@ export async function connect(options: ConnectOptions): Promise<Connection> {
 		if (!(await session.authenticateClient({ username: options.user, publicKeys: [new Ed25519Key(options.key)] }))) {
 			throw new SshRefused("not-authorized", `The server did not accept this browser's key for ${options.user}: add its public key to ~/.ssh/authorized_keys there.`);
 		}
+	};
+	const late = new Promise<never>((_, reject) => {
+		timer = setTimeout(() => {
+			timedOut = true;
+			transport.close();
+			reject(new Error(`The SSH handshake did not finish within ${Math.round(handshakeMs / 1000)} seconds. Check that the machine is online and try again.`));
+		}, handshakeMs);
+	});
+	const attempt = handshake();
+	attempt.catch(() => {});
+	try {
+		await Promise.race([attempt, late]);
 	} catch (error) {
 		await session.close(SshDisconnectReason.byApplication).catch(() => {});
 		transport.close();
-		if (!(error instanceof SshRefused) && why) throw why;
+		if (!timedOut && !(error instanceof SshRefused) && why) throw why;
 		throw error;
+	} finally {
+		clearTimeout(timer);
 	}
 	return {
 		async exec(command) {

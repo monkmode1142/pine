@@ -93,6 +93,7 @@ async function main() {
 	// A connection being made again is tried at once when the network is back or the tab is looked at again,
 	// and paused at once when hidden so a sleeping tab parks instead of freezing mid-backoff.
 	window.addEventListener("online", () => bridge.wake());
+	window.addEventListener("focus", () => bridge.wake());
 	document.addEventListener("visibilitychange", () => bridge.wake());
 	window.addEventListener("pageshow", (e) => e.persisted && bridge.wake());
 	// The page is loaded once. A frame that loads anything again was navigated by what it drew:
