@@ -267,7 +267,7 @@ export class HttpServer {
 				// Agent Client Protocol: the programs installed, and what the registry offers (read only when asked).
 				if (url.pathname === "/acp") {
 					const running = new Set(this.manager.acp.running());
-					const installed = Object.entries(readAcp(this.cfg.home).harnesses).map(([id, e]) => ({ id, name: e.name, version: e.version, models: modelsOf(e).map((m) => `acp-${id}/${m.id}`), auth: (e.auth ?? []).map((m) => m.name ?? m.id), running: running.has(id), users: acpUsers(this.cfg, id), login: `pine acp login ${id}`, ...(e.signIn ? { signIn: e.signIn } : {}), ...this.acpLimit(id) }));
+					const installed = Object.entries(readAcp(this.cfg.home).harnesses).map(([id, e]) => ({ id, name: e.name, version: e.version, models: modelsOf(e).map((m) => `acp-${id}/${m.id}`), auth: (e.auth ?? []).map((m) => m.name ?? m.id), running: running.has(id), users: acpUsers(this.cfg, id), login: `pine acp login ${id}`, ...(e.sha256 ? { sha256: e.sha256 } : {}), ...(e.local ? { local: e.local } : {}), ...(e.signIn ? { signIn: e.signIn } : {}), ...this.acpLimit(id) }));
 					return send(200, { installed, offered: Object.keys(ACP_OFFERED), ...(this.acpBusy.size ? { progress: Object.fromEntries(this.acpBusy) } : {}), signIn: this.acpSignIns.all(), ...(acpCannot() ? { cannot: acpCannot() } : {}) });
 				}
 				if (url.pathname === "/acp/available") return send(200, await acpAvailable(this.cfg.home, q.get("any") === "1"));
@@ -454,11 +454,16 @@ export class HttpServer {
 						return send(200, { ok: true });
 					}
 					const progress = (p: AcpProgress) => this.acpBusy.set(id, p);
-					const entry = url.pathname === "/acp/add" ? await acpInstall(this.cfg, id, { any: body.any === true, scripts: body.scripts === true, progress }) : readAcp(this.cfg.home).harnesses[id];
+					let entry;
+					if (url.pathname === "/acp/add") {
+						if (body.local !== undefined && typeof body.local !== "string") throw new Error("local must be a path string");
+						if (body.args !== undefined && (!Array.isArray(body.args) || body.args.some((a: unknown) => typeof a !== "string"))) throw new Error("args must be a list of strings");
+						entry = await acpInstall(this.cfg, id, { any: body.any === true, scripts: body.scripts === true, local: typeof body.local === "string" ? body.local : undefined, args: Array.isArray(body.args) ? body.args : undefined, progress });
+					} else entry = readAcp(this.cfg.home).harnesses[id];
 					if (!entry) throw new Error(`no ACP program "${id}" is installed`);
 					progress({ step: "ask" });
 					const { probe, chosen } = await this.reloadAcp(id, (e) => ({ models: [], auth: [], signIn: errText(e) }));
-					return send(200, { name: entry.name, version: entry.version, ...probe, login: `pine acp login ${id}`, ...(chosen ? { chosen } : {}) });
+					return send(200, { name: entry.name, version: entry.version, ...(entry.sha256 ? { sha256: entry.sha256 } : {}), ...(entry.local ? { local: entry.local } : {}), ...probe, login: `pine acp login ${id}`, ...(chosen ? { chosen } : {}) });
 				} catch (e) {
 					throw new HttpError(400, errText(e));
 				} finally {

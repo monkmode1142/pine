@@ -711,7 +711,7 @@ export interface AcpSignIn {
 
 /** How far an install is: its step and, while it downloads, how many bytes of how many (`total` when the server said). */
 export interface AcpProgress {
-	step: "download" | "unpack" | "npm" | "ask";
+	step: "download" | "unpack" | "npm" | "copy" | "ask";
 	done?: number;
 	total?: number;
 }

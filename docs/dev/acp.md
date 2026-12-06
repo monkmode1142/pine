@@ -107,7 +107,12 @@ Found on Google Antigravity 1.5.2 (`agy_acp_server.par`):
   (which does not get out of its sandbox), and listens on a loopback port for the browser to come back.
   For a UI pine reads its stderr like a terminal's output, so the address reaches the dialog; the
   stand-in's `authenticate` does the same, and its test sends the browser's way back through the sandbox.
-- Without a Keychain it keeps the sign-in in a file of its home (`.gemini/`).
+- Without a Keychain it keeps the sign-in in a file of its home (`.gemini/`). Spilled large tool outputs land in
+  `.gemini/<harness>/brain/<session>/.system_generated` (or `.gemini/antigravity-cli/brain/<session>/.system_generated`
+  when Google's native `antigravity` CLI runs `antigravity acp` without `--app-data-dir`); `readableDirs()` opens both
+  read-only for that session alone. Installing the native CLI via `pine acp add antigravity-acp --local <path>` passes
+  `acp --process-per-session --app-data-dir antigravity-acp` by default so it shares `.gemini/antigravity-acp/` with the
+  legacy `.par`.
 - Its own tools (`run_command`, `view_file`, `edit_file`, `search_web`, `finish` and the others) are turned off by
   `_meta.antigravity.enabledTools: []` on `session/new` and `session/resume` (an allowlist; empty is none), and
   `eagerMcpServers: ["pine"]` declares pine's tools to the model rather than behind its `call_mcp_tool`. Both are

@@ -10,7 +10,6 @@
 import { execFile, spawn } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { type AcpEntry, acpDir, cannotRun, harnessArgv, harnessEnv, harnessHome, ID, readAcp, Rpc, writeAcp } from "./acp.ts";
@@ -21,17 +20,23 @@ import { errText } from "./util.ts";
 export const REGISTRY = "https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json";
 
 /**
- * The programs pine offers, by their id in the registry: whose they are, and how long each waits for
- * a call of an MCP tool before it gives up on it (pine answers a call that takes longer as still
- * running, a little before). Another program of the registry can be installed by its id with
- * `--any`: the dialog then says that pine knows nothing of it.
+ * The programs pine offers, by their id in the registry: their display name, whose they are, how
+ * long each waits for a call of an MCP tool before it gives up on it (pine answers a call that
+ * takes longer as still running, a little before), and default arguments when installed via
+ * `--local`. Another program can be installed by its id with `--any`: the dialog then says that
+ * pine knows nothing of it.
  */
-export const OFFERED: Record<string, { vendor: string; toolPatienceSec: number; terminalLogin?: boolean }> = {
-	"antigravity-acp": { vendor: "Google", toolPatienceSec: 180 },
-	gemini: { vendor: "Google", toolPatienceSec: 300 },
-	"claude-acp": { vendor: "Anthropic", toolPatienceSec: 300 },
-	"codex-acp": { vendor: "OpenAI", toolPatienceSec: 300 },
-	opencode: { vendor: "Anomaly", toolPatienceSec: 300, terminalLogin: true },
+export const OFFERED: Record<string, { name: string; vendor: string; toolPatienceSec: number; terminalLogin?: boolean; localArgs?: (binName: string) => string[] }> = {
+	"antigravity-acp": {
+		name: "Google Antigravity",
+		vendor: "Google",
+		toolPatienceSec: 180,
+		localArgs: (bin) => (/\.par$/i.test(bin) ? (process.platform === "linux" ? ["--uid="] : []) : ["acp", "--process-per-session", "--app-data-dir", "antigravity-acp"]),
+	},
+	gemini: { name: "Gemini CLI", vendor: "Google", toolPatienceSec: 300, localArgs: () => ["--acp"] },
+	"claude-acp": { name: "Claude Agent", vendor: "Anthropic", toolPatienceSec: 300 },
+	"codex-acp": { name: "Codex", vendor: "OpenAI", toolPatienceSec: 300 },
+	opencode: { name: "OpenCode", vendor: "Anomaly", toolPatienceSec: 300, terminalLogin: true, localArgs: () => ["acp"] },
 };
 
 export interface RegistryEntry {
@@ -108,28 +113,35 @@ const run = promisify(execFile);
  * it downloads, how many bytes of how many (`total` is missing when the server does not say).
  */
 export interface AcpProgress {
-	step: "download" | "unpack" | "npm" | "ask";
+	step: "download" | "unpack" | "npm" | "copy" | "ask";
 	done?: number;
 	total?: number;
 }
 
 /**
- * Install a program from the registry into pine's home, replacing an older version of it. Returns
- * its entry in acp.json; its models and sign-in methods are asked of it afterwards (`AcpHost.probe`).
- * Nothing here holds up the daemon: a program can be hundreds of megabytes.
+ * Install a program from the registry or a local binary (`opts.local`) into pine's home, replacing
+ * an older version of it while preserving its `home/`. Returns its entry in acp.json; its models
+ * and sign-in methods are asked of it afterwards (`AcpHost.probe`). Nothing here holds up the
+ * daemon: a program can be hundreds of megabytes.
  */
-export async function install(cfg: PineConfig, id: string, opts: { any?: boolean; scripts?: boolean; progress?: (p: AcpProgress) => void } = {}): Promise<AcpEntry> {
+export async function install(cfg: PineConfig, id: string, opts: { any?: boolean; scripts?: boolean; local?: string; args?: string[]; progress?: (p: AcpProgress) => void } = {}): Promise<AcpEntry> {
 	const tell = opts.progress ?? (() => {});
 	const why = cannotRun();
 	if (why) throw new Error(`ACP programs cannot run here: ${why}.`);
+	if (!ID.test(id)) throw new Error(`"${id}" is not a name for an ACP program (lowercase letters, digits and dashes).`);
 	if (!opts.any && !OFFERED[id]) throw new Error(`pine does not offer "${id}". Those it offers: ${Object.keys(OFFERED).join(", ")} (pine acp available).`);
+	if (opts.local !== undefined) {
+		if (opts.scripts) throw new Error("scripts cannot be used with a local binary.");
+		return installLocal(cfg, id, opts.local, opts.args, tell);
+	}
+	if (opts.args !== undefined) throw new Error("extra arguments require a local binary.");
 	const e = (await registry()).find((a) => a.id === id);
 	if (!e) throw new Error(`the ACP Registry has no program "${id}"`);
 	const how = howTo(e);
 	if (how.cannot) throw new Error(`${e.name} cannot be installed here: ${how.cannot}.`);
 	const root = path.join(acpDir(cfg.home), id);
-	const dir = path.join(root, e.version.replace(/[^\w.+-]/g, "_"));
-	const temp = fs.mkdtempSync(path.join(os.tmpdir(), "pine-acp-"));
+	const dir = versionDir(root, e.version);
+	const temp = makeStaging(cfg.home);
 	try {
 		const staged = path.join(temp, "program");
 		fs.mkdirSync(staged);
@@ -166,21 +178,204 @@ export async function install(cfg: PineConfig, id: string, opts: { any?: boolean
 			args = [path.join(dir, path.relative(staged, main)), ...(n.args ?? [])];
 			env = n.env;
 		}
-		// Only now does anything reach pine's home, and the version before goes.
-		fs.rmSync(dir, { recursive: true, force: true });
-		fs.mkdirSync(root, { recursive: true });
-		fs.renameSync(staged, dir);
-		for (const old of fs.readdirSync(root)) if (old !== "home" && path.join(root, old) !== dir) fs.rmSync(path.join(root, old), { recursive: true, force: true });
-		fs.mkdirSync(harnessHome(cfg.home, id), { recursive: true, mode: 0o700 });
-		const file = readAcp(cfg.home);
-		const before = file.harnesses[id];
-		const entry: AcpEntry = { name: e.name, version: e.version, dir, command, args, ...(env ? { env } : {}), toolPatienceSec: OFFERED[id]?.toolPatienceSec ?? 180, ...(before?.models ? { models: before.models } : {}), ...(before?.auth ? { auth: before.auth } : {}) };
-		file.harnesses[id] = entry;
-		writeAcp(cfg.home, file);
-		return entry;
+		return commitInstall(cfg, id, staged, dir, (before) => ({
+			name: e.name,
+			version: e.version,
+			dir,
+			command,
+			args,
+			...(env ? { env } : {}),
+			toolPatienceSec: OFFERED[id]?.toolPatienceSec ?? 180,
+			...(before?.models ? { models: before.models } : {}),
+			...(before?.auth ? { auth: before.auth } : {}),
+		}));
 	} finally {
 		fs.rmSync(temp, { recursive: true, force: true });
 	}
+}
+
+/**
+ * Copy a local standalone executable into `<home>/acp/<id>/<version>/`, inspect its macOS code
+ * signature when signed, hash it, probe its version behind a networkless sandbox, and record it
+ * in `acp.json`. Rejects files inside pine's home or any agent workspace so agent-written files
+ * never inherit an existing sign-in, and grants no sandbox access to the source folder.
+ */
+async function installLocal(cfg: PineConfig, id: string, source: string, explicitArgs: string[] | undefined, tell: (p: AcpProgress) => void): Promise<AcpEntry> {
+	if (!source.trim() || !path.isAbsolute(source)) throw new Error("local must be an absolute path to the program binary.");
+	let stat: fs.Stats;
+	try {
+		stat = fs.statSync(source);
+	} catch (e: any) {
+		if (e?.code === "ENOENT") throw new Error(`${source} does not exist.`);
+		throw new Error(`cannot read ${source}: ${errText(e)}`);
+	}
+	if (stat.isDirectory()) throw new Error(`${source} is a directory; pass the executable binary itself.`);
+	if (!stat.isFile()) throw new Error(`${source} is not a regular file.`);
+	const real = fs.realpathSync(source);
+	if (isInside(realish(cfg.home), real) || Object.values(cfg.agents).some((a) => isInside(realish(a.workspace), real))) {
+		throw new Error(`${source} lies in pine's home or an agent workspace, where agents write. Copy it outside first.`);
+	}
+	if (process.platform !== "win32") {
+		try {
+			fs.accessSync(real, fs.constants.X_OK);
+		} catch {
+			throw new Error(`${source} is not executable (run chmod +x first).`);
+		}
+	}
+	const temp = makeStaging(cfg.home);
+	try {
+		const staged = path.join(temp, "program");
+		fs.mkdirSync(staged);
+		const binName = path.basename(real);
+		const stagedFile = path.join(staged, binName);
+		tell({ step: "copy" });
+		fs.copyFileSync(real, stagedFile);
+		if (process.platform !== "win32") fs.chmodSync(stagedFile, 0o755);
+		const sha256 = await hashFile(stagedFile);
+		const signature = process.platform === "darwin" ? await inspectSignature(stagedFile, binName) : undefined;
+		const version = (await probeLocalVersion(cfg, id, temp, staged, stagedFile)) ?? `local-${sha256.slice(0, 12)}`;
+		const args = explicitArgs !== undefined ? [...explicitArgs] : (OFFERED[id]?.localArgs?.(binName) ?? []);
+		const dir = versionDir(path.join(acpDir(cfg.home), id), version);
+		return commitInstall(cfg, id, staged, dir, (before) => ({
+			name: before?.name ?? OFFERED[id]?.name ?? id,
+			version,
+			dir,
+			command: path.join(dir, binName),
+			args,
+			sha256,
+			local: { from: real, ...(signature ? { signature } : {}) },
+			toolPatienceSec: OFFERED[id]?.toolPatienceSec ?? 180,
+			...(before?.models ? { models: before.models } : {}),
+			...(before?.auth ? { auth: before.auth } : {}),
+		}));
+	} finally {
+		fs.rmSync(temp, { recursive: true, force: true });
+	}
+}
+
+/** Stage inside `<home>/acp/` so the final `renameSync` stays on one filesystem (no EXDEV across tmpfs). */
+function makeStaging(home: string): string {
+	const dir = acpDir(home);
+	fs.mkdirSync(dir, { recursive: true });
+	return fs.mkdtempSync(path.join(dir, ".staging-"));
+}
+
+function versionDir(root: string, version: string): string {
+	const safe = version.replace(/[^\w.+-]/g, "_");
+	const folder = !safe || safe === "." || safe === ".." || safe === "home" ? `v-${safe || "local"}` : safe;
+	return path.join(root, folder);
+}
+
+/** Move a staged install into `dir`, write `acp.json`, then drop older sibling versions while keeping `home/`. */
+function commitInstall(cfg: PineConfig, id: string, staged: string, dir: string, makeEntry: (before: AcpEntry | undefined) => AcpEntry): AcpEntry {
+	const root = path.join(acpDir(cfg.home), id);
+	// Only now does anything reach `<home>/acp/<id>/`, and the version before goes after acp.json points at the new one.
+	fs.rmSync(dir, { recursive: true, force: true });
+	fs.mkdirSync(root, { recursive: true });
+	fs.renameSync(staged, dir);
+	fs.mkdirSync(harnessHome(cfg.home, id), { recursive: true, mode: 0o700 });
+	const file = readAcp(cfg.home);
+	const entry = makeEntry(file.harnesses[id]);
+	file.harnesses[id] = entry;
+	writeAcp(cfg.home, file);
+	for (const old of fs.readdirSync(root)) if (old !== "home" && path.join(root, old) !== dir) fs.rmSync(path.join(root, old), { recursive: true, force: true });
+	return entry;
+}
+
+async function hashFile(file: string): Promise<string> {
+	const hash = crypto.createHash("sha256");
+	for await (const chunk of fs.createReadStream(file)) hash.update(chunk);
+	return hash.digest("hex");
+}
+
+/**
+ * macOS: verify a staged binary's code signature when signed, and return its signer label.
+ * Unsigned local builds/scripts return `"unsigned"`; missing `codesign` returns `"unchecked"`;
+ * a broken or tampered signature throws.
+ */
+async function inspectSignature(file: string, label: string): Promise<string> {
+	try {
+		await run("/usr/bin/codesign", ["--verify", "--strict", file], { timeout: 15_000, maxBuffer: 256 * 1024 });
+	} catch (e: any) {
+		if (e?.code === "ENOENT") return "unchecked";
+		const stderr = String(e?.stderr ?? e?.message ?? "").trim();
+		if (/code object is not signed at all/i.test(stderr)) return "unsigned";
+		const detail = stderr.split("\n")[0]?.replace(/^[^:]+:\s*/, "") || errText(e);
+		const bundleHint = /sealed resource|bundle/i.test(stderr) ? " (--local takes a single standalone executable, not one inside an app bundle)" : "";
+		throw new Error(`the code signature of ${label} is invalid (${detail})${bundleHint}. Nothing was installed.`);
+	}
+	try {
+		const { stderr } = await run("/usr/bin/codesign", ["-dv", "--verbose=2", file], { timeout: 15_000, maxBuffer: 256 * 1024 });
+		const authority = stderr.match(/^Authority=(.+)$/m)?.[1]?.trim();
+		const team = stderr.match(/^TeamIdentifier=(.+)$/m)?.[1]?.trim();
+		if (authority) return team && team !== "not set" && !authority.includes(team) ? `${authority} (${team})` : authority;
+		if (team && team !== "not set") return team;
+		if (/^Signature=adhoc$/m.test(stderr)) return "ad-hoc";
+		return "signed";
+	} catch {
+		return "signed";
+	}
+}
+
+/** Run `<staged> --version` inside a networkless sandbox with a disposable home, returning a clean version token if it exits 0. */
+async function probeLocalVersion(cfg: PineConfig, id: string, temp: string, staged: string, stagedFile: string): Promise<string | undefined> {
+	const own = path.join(temp, "home");
+	fs.mkdirSync(path.join(own, "tmp"), { recursive: true, mode: 0o700 });
+	const realStaged = realish(staged);
+	const realFile = realish(stagedFile);
+	const realOwn = realish(own);
+	const probeEntry: AcpEntry = { name: id, dir: realStaged, command: realFile };
+	const jail = harnessArgv(cfg, id, probeEntry, { network: false, ownDir: realOwn });
+	if (!jail.length) throw new Error("ACP programs cannot run outside pine's sandbox.");
+	const argv = [...jail, realFile, "--version"];
+	return await new Promise<string | undefined>((resolve) => {
+		const child = spawn(argv[0], argv.slice(1), {
+			cwd: realOwn,
+			env: harnessEnv(realOwn, probeEntry),
+			stdio: ["ignore", "pipe", "pipe"],
+			detached: process.platform !== "win32",
+		});
+		let stdout = "";
+		let stderr = "";
+		let done = false;
+		const finish = (v: string | undefined) => {
+			if (done) return;
+			done = true;
+			clearTimeout(timer);
+			resolve(v);
+		};
+		const killGroup = () => {
+			if (process.platform !== "win32" && child.pid) {
+				try {
+					process.kill(-child.pid, "SIGKILL");
+					return;
+				} catch {}
+			}
+			try {
+				child.kill("SIGKILL");
+			} catch {}
+		};
+		const timer = setTimeout(() => {
+			killGroup();
+			finish(undefined);
+		}, 3_000);
+		timer.unref();
+		child.stdout.on("data", (d) => {
+			if (stdout.length < 4096) stdout += String(d);
+		});
+		child.stderr.on("data", (d) => {
+			if (stderr.length < 4096) stderr += String(d);
+		});
+		child.on("error", () => finish(undefined));
+		// Only parse on exit 0 so a crashing script's runtime banner (e.g. "Node.js v22.x") is never mistaken for the binary's version.
+		child.on("close", (code) => finish(code === 0 ? (parseVersion(stdout) ?? parseVersion(stderr)) : undefined));
+	});
+}
+
+function parseVersion(text: string): string | undefined {
+	const clean = text.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "").slice(0, 512);
+	const m = clean.match(/\bv?(\d+\.\d+(?:\.\d+)?(?:-[0-9A-Za-z]+(?:\.[0-9A-Za-z]+)*)?)\b/);
+	return m?.[1]?.slice(0, 40);
 }
 
 async function fetchOk(url: string): Promise<Response> {

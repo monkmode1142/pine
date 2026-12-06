@@ -47,6 +47,15 @@ export interface AcpEntry {
 	args?: string[];
 	/** Fixed values of the registry's entry, never a secret. */
 	env?: Record<string, string>;
+	/** SHA-256 hex digest of a locally copied binary (`pine acp add <id> --local <path>`). */
+	sha256?: string;
+	/** Source details for a locally copied binary (`pine acp add <id> --local <path>`). */
+	local?: {
+		/** Canonical path the owner copied it from. */
+		from: string;
+		/** macOS code signature status observed when copied (signer label, "ad-hoc", "unsigned", or "unchecked"). */
+		signature?: string;
+	};
 	/** Its models, as it named them when it was asked last (`pine acp models`), besides `default`. */
 	models?: Array<{ id: string; name?: string }>;
 	/** Seconds the program waits for an MCP tool call before it gives up on it. pine answers a little before. */
@@ -208,8 +217,8 @@ const notOffered = (what: string) => Object.assign(new Error(`pine offers no ${w
  * pine's home closed otherwise (configuration, secrets, data, every agent's workspace), and the
  * owner's own home closed as for any agent. The network is on: it talks to its vendor.
  */
-export function harnessRoots(cfg: PineConfig, id: string, entry: AcpEntry): Roots {
-	const own = realish(harnessHome(cfg.home, id));
+export function harnessRoots(cfg: PineConfig, id: string, entry: AcpEntry, opts?: { ownDir?: string }): Roots {
+	const own = realish(opts?.ownDir ?? harnessHome(cfg.home, id));
 	const dir = realish(entry.dir);
 	const home = realish(cfg.home);
 	// Node itself, where it lies in the owner's home (nvm, fnm): a program of npm's runs on it.
@@ -250,14 +259,15 @@ function promptMode(proc: Proc): "override" | "append" | undefined {
 }
 
 /** What a program's command is put behind: its sandbox (`harnessRoots`), with the network. Its sign-in runs behind it too. */
-export function harnessArgv(cfg: PineConfig, id: string, entry: AcpEntry): string[] {
-	return sandboxArgv(cfg, harnessAgent(cfg), harnessRoots(cfg, id, entry), "normal", true);
+export function harnessArgv(cfg: PineConfig, id: string, entry: AcpEntry, opts?: { network?: boolean; ownDir?: string }): string[] {
+	const network = opts?.network ?? true;
+	return sandboxArgv(cfg, harnessAgent(cfg, network), harnessRoots(cfg, id, entry, { ownDir: opts?.ownDir }), "normal", network);
 }
 
 /** The agent settings the sandbox reads, for a process that is no agent's. */
-function harnessAgent(cfg: PineConfig): AgentConfig {
+function harnessAgent(cfg: PineConfig, network = true): AgentConfig {
 	const any = Object.values(cfg.agents)[0];
-	return { ...(any as AgentConfig), id: "_acp", sandbox: { ...(any?.sandbox as AgentConfig["sandbox"]), network: true, read: [], write: [], env: {}, sharedTmp: false } };
+	return { ...(any as AgentConfig), id: "_acp", sandbox: { ...(any?.sandbox as AgentConfig["sandbox"]), network, read: [], write: [], env: {}, sharedTmp: false } };
 }
 
 /** Why a program cannot run on this computer, or nothing. */
@@ -653,7 +663,9 @@ export class AcpHost {
 		if (!sess) return [];
 		if (!/^[A-Za-z0-9._-]+$/.test(sess.id) || sess.id === "." || sess.id === "..") return [];
 		if (sess.harness.startsWith("antigravity")) {
-			return [realish(path.join(harnessHome(this.cfg.home, sess.harness), ".gemini", sess.harness, "brain", sess.id, ".system_generated"))];
+			const gemini = path.join(harnessHome(this.cfg.home, sess.harness), ".gemini");
+			// Native Antigravity CLI defaults its app-data dir to `.gemini/antigravity-cli/` when `--app-data-dir` is omitted.
+			return [...new Set([sess.harness, "antigravity-cli"])].map((dir) => realish(path.join(gemini, dir, "brain", sess.id, ".system_generated")));
 		}
 		return [];
 	}

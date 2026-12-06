@@ -914,7 +914,10 @@ Another vendor's agent
 program (`src/acp.ts`), run as the model of an agent, is installed, signed in and removed only by
 the owner's hand (`pine acp`, the control API: `src/acp-install.ts`), never by a tool, from the
 registry entry pine checked (its sha256 before anything is unpacked; an npm package with its
-scripts off unless the owner said so), into `<home>/acp/<id>/`, which no agent writes; what runs
+scripts off unless the owner said so) or as a copied standalone local binary (`--local <path>`,
+outside pine's home and agent workspaces, hashed and with macOS `codesign` status recorded / broken
+signatures rejected; note copying drops `com.apple.quarantine`, and pine grants no sandbox access to
+the source folder), into `<home>/acp/<id>/`, which no agent writes; what runs
 is what `<home>/acp/acp.json` names, which only that hand writes. It runs behind `sandboxArgv()`
 in every mode, with roots of its own (`harnessRoots`): its install folder read, its home
 (`<home>/acp/<id>/home`) written, the network on, nothing else of pine's home and no agent's

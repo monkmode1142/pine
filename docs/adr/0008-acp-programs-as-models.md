@@ -30,7 +30,9 @@ Where pine has no sandbox, it is not run.
 
 **The owner's hand only.** Installing, signing in and removing are `pine acp` and the control API;
 no agent has a tool for them. A download is checked against the registry's sha256 before it is
-unpacked.
+unpacked. A local binary (`--local <path>`, outside pine's home and agent workspaces) is copied into
+pine's home, hashed (with its macOS code signature verified when signed), and keeps the program's
+existing sign-in with no registry checksum.
 
 ## Consequences
 

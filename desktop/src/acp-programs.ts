@@ -29,7 +29,7 @@ export function limitText(limit: AcpLimit, now = Date.now()): string {
 export function progressText(p: AcpProgress | undefined): string {
 	if (!p) return "Getting ready";
 	if (p.step === "download") return p.total ? `Downloading ${megabytes(p.done ?? 0)} of ${megabytes(p.total)}` : `Downloading${p.done ? ` ${megabytes(p.done)}` : ""}`;
-	return { unpack: "Unpacking", npm: "Installing", ask: "Starting it" }[p.step];
+	return { unpack: "Unpacking", npm: "Installing", copy: "Copying", ask: "Starting it" }[p.step];
 }
 
 /** How much of a download is done, from 0 to 100; null where nobody knows (another step, or no size). */

@@ -30,7 +30,16 @@ more of those, and `pine acp add <id> --any` installs one anyway.
    Pine app. pine downloads the program the registry names for your system, checks it against the
    registry's checksum, and keeps it in `~/.pine/acp/<id>/`. An npm package is installed with its
    install scripts off (`--scripts` turns them on). Some programs are large (Claude Agent carries all of
-   Claude Code, several hundred megabytes): both show how far the download is.
+   Claude Code, several hundred megabytes): both show how far the download is. To install a single
+   self-contained executable already on your computer instead (for example a newer release before the
+   registry catches up; not an `.app` bundle or a wrapper depending on sibling libraries), pass
+   `--local <path>` (with `-- <args...>` to override its arguments, and `--any` for an id pine does not
+   offer): pine refuses files inside pine's home or agent workspaces, copies the binary into
+   `~/.pine/acp/<id>/<version>/`, records its sha256 (and, on macOS, reports its code signature and
+   rejects tampered signed copies, while still allowing unsigned local builds), keeps
+   `~/.pine/acp/<id>/home/`, and probes its models live. pine grants no sandbox access to the source
+   folder (your home and pine's home stay closed). For `antigravity-acp`, files ending in `.par` get the
+   legacy server's arguments and other binaries get the native CLI's; pass `-- <args...>` to override.
 2. Sign in: **Sign in** beside the program in Settings > Models > **Agent Client Protocol**, or
    `pine acp login antigravity-acp` in a terminal. Either runs the program's own sign-in, in the
    program's sandbox. In the app you open the sign-in page from the dialog, and where the page shows a
@@ -53,7 +62,7 @@ while an agent runs on it.
 | Command | What it does |
 |---|---|
 | `pine acp available` | What the ACP Registry offers that pine runs, with the version installed |
-| `pine acp add` | Install a program from the registry, checked against its checksum, and ask it for its models |
+| `pine acp add` | Install a program from the registry (checked against its checksum) or copy a local binary (`--local <path> [-- args...]`), and ask it for its models |
 | `pine acp login` | Sign in to a program, its own way, in your terminal |
 | `pine acp list` | The installed programs and their models |
 | `pine acp models` | Ask a program again which models it has |

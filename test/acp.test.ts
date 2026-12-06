@@ -1,8 +1,12 @@
 import assert from "node:assert/strict";
+import { execFile, execFileSync } from "node:child_process";
+import crypto from "node:crypto";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
-import { cannotRun, pickEffort, promptUsageOf, stopText, toolsPrint } from "../src/acp.ts";
+import { promisify } from "node:util";
+import { cannotRun, harnessRoots, pickEffort, promptUsageOf, readAcp, stopText, toolsPrint } from "../src/acp.ts";
 import { pineOwn } from "../src/actions.ts";
 import { bwrapArgs } from "../src/sandbox-linux.ts";
 import { checkPath, grantable, realish, rootsFor } from "../src/security.ts";
@@ -707,15 +711,24 @@ test("acp: Antigravity spilled .system_generated output is read-only in safe and
 
 	const hHome = path.join(h.home, "acp", "antigravity-acp", "home");
 	const sysGen = path.join(hHome, ".gemini", "antigravity-acp", "brain", sessId, ".system_generated");
+	const cliSysGen = path.join(hHome, ".gemini", "antigravity-cli", "brain", sessId, ".system_generated");
 	const spilled = path.join(sysGen, "steps", "1", "output.txt");
+	const cliSpilled = path.join(cliSysGen, "steps", "2", "output.txt");
 	const otherBrain = path.join(hHome, ".gemini", "antigravity-acp", "brain", "other-session", ".system_generated", "steps", "1", "output.txt");
+	const cliOtherBrain = path.join(hHome, ".gemini", "antigravity-cli", "brain", "other-session", ".system_generated", "steps", "1", "output.txt");
 	const oauth = path.join(hHome, "oauth.json");
+	const cliOauth = path.join(hHome, ".gemini", "antigravity-cli", "oauth.json");
 	const outsideSysGen = path.join(hHome, ".gemini", "antigravity-acp", "brain", sessId, "notes.txt");
 	fs.mkdirSync(path.dirname(spilled), { recursive: true });
+	fs.mkdirSync(path.dirname(cliSpilled), { recursive: true });
 	fs.mkdirSync(path.dirname(otherBrain), { recursive: true });
+	fs.mkdirSync(path.dirname(cliOtherBrain), { recursive: true });
 	fs.writeFileSync(spilled, "SPILLED-STEP-OUTPUT-42\n");
+	fs.writeFileSync(cliSpilled, "CLI-SPILLED-STEP-OUTPUT-99\n");
 	fs.writeFileSync(otherBrain, "OTHER-SESSION-SECRET\n");
+	fs.writeFileSync(cliOtherBrain, "CLI-OTHER-SESSION-SECRET\n");
 	fs.writeFileSync(oauth, '{"token":"TOP-SECRET-OAUTH"}\n');
+	fs.writeFileSync(cliOauth, '{"token":"CLI-SECRET-OAUTH"}\n');
 	fs.writeFileSync(outsideSysGen, "OUTSIDE-SYSGEN-SECRET\n");
 
 	// Verify grantable refuses pine home, pineOwn allows read / blocks write, and Linux bwrapArgs mounts acpRead read-only.
@@ -762,13 +775,25 @@ test("acp: Antigravity spilled .system_generated output is read-only in safe and
 		assert.equal(readOk.isError, false, `${mode}: read spilled output should succeed: ${readOk.text}`);
 		assert.match(readOk.text, /SPILLED-STEP-OUTPUT-42/);
 
+		const cliReadOk = await callOne("read", { path: cliSpilled });
+		assert.equal(cliReadOk.isError, false, `${mode}: read antigravity-cli spilled output should succeed: ${cliReadOk.text}`);
+		assert.match(cliReadOk.text, /CLI-SPILLED-STEP-OUTPUT-99/);
+
 		const bashRead = await callOne("bash", { command: `cat "${spilled}"` });
 		assert.equal(bashRead.isError, false, `${mode}: bash cat spilled output should succeed: ${bashRead.text}`);
 		assert.match(bashRead.text, /SPILLED-STEP-OUTPUT-42/);
 
+		const cliBashRead = await callOne("bash", { command: `cat "${cliSpilled}"` });
+		assert.equal(cliBashRead.isError, false, `${mode}: bash cat antigravity-cli spilled output should succeed: ${cliBashRead.text}`);
+		assert.match(cliBashRead.text, /CLI-SPILLED-STEP-OUTPUT-99/);
+
 		const writeFail = await callOne("write", { path: spilled, content: "OVERWRITTEN" });
 		assert.equal(writeFail.isError, true, `${mode}: write to spilled output must fail`);
 		assert.equal(fs.readFileSync(spilled, "utf8"), "SPILLED-STEP-OUTPUT-42\n");
+
+		const cliWriteFail = await callOne("write", { path: cliSpilled, content: "OVERWRITTEN" });
+		assert.equal(cliWriteFail.isError, true, `${mode}: write to antigravity-cli spilled output must fail`);
+		assert.equal(fs.readFileSync(cliSpilled, "utf8"), "CLI-SPILLED-STEP-OUTPUT-99\n");
 
 		const bashWriteFail = await callOne("bash", { command: `echo OVERWRITTEN > "${spilled}"` });
 		assert.equal(bashWriteFail.isError, true, `${mode}: bash write to spilled output must fail`);
@@ -778,6 +803,10 @@ test("acp: Antigravity spilled .system_generated output is read-only in safe and
 		assert.equal(otherFail.isError, true, `${mode}: reading another session's brain must fail`);
 		assert.doesNotMatch(otherFail.text, /OTHER-SESSION-SECRET/);
 
+		const cliOtherFail = await callOne("read", { path: cliOtherBrain });
+		assert.equal(cliOtherFail.isError, true, `${mode}: reading another antigravity-cli session's brain must fail`);
+		assert.doesNotMatch(cliOtherFail.text, /CLI-OTHER-SESSION-SECRET/);
+
 		const outsideFail = await callOne("read", { path: outsideSysGen });
 		assert.equal(outsideFail.isError, true, `${mode}: reading brain outside .system_generated must fail`);
 		assert.doesNotMatch(outsideFail.text, /OUTSIDE-SYSGEN-SECRET/);
@@ -785,6 +814,10 @@ test("acp: Antigravity spilled .system_generated output is read-only in safe and
 		const oauthFail = await callOne("read", { path: oauth });
 		assert.equal(oauthFail.isError, true, `${mode}: reading harness oauth.json must fail`);
 		assert.doesNotMatch(oauthFail.text, /TOP-SECRET-OAUTH/);
+
+		const cliOauthFail = await callOne("read", { path: cliOauth });
+		assert.equal(cliOauthFail.isError, true, `${mode}: reading antigravity-cli oauth.json must fail`);
+		assert.doesNotMatch(cliOauthFail.text, /CLI-SECRET-OAUTH/);
 
 		const bashOauthFail = await callOne("bash", { command: `cat "${oauth}"` });
 		assert.equal(bashOauthFail.isError, true, `${mode}: bash reading harness oauth.json must fail`);
@@ -1133,4 +1166,158 @@ test("acp: a mid-turn tool list change does not close an active prompting sessio
 	assert.equal(record(h).filter((e) => e.kind === "close").length, 1, "closed on next idle turn");
 	assert.equal(record(h).filter((e) => e.kind === "resume").length, 1, "resumed on next idle turn");
 	await h.close();
+});
+
+function writeStandinBinary(dir: string, name: string, opts: { version?: string; tag: string }): { path: string; sha256: string } {
+	const target = path.join(dir, name);
+	const prelude = [
+		"#!/usr/bin/env node",
+		opts.version
+			? `if (process.argv.includes("--version")) { process.stdout.write(${JSON.stringify(`${opts.version}\n`)}); process.exit(0); }`
+			: `if (process.argv.includes("--version")) { process.exit(0); }`,
+		`import _fs from "node:fs"; import _path from "node:path";`,
+		`_fs.writeFileSync(_path.join(process.env.HOME ?? ".", "local-check.json"), JSON.stringify({ tag: ${JSON.stringify(opts.tag)}, argv: process.argv.slice(2) }));`,
+	].join("\n");
+	const content = `${prelude}\n${fs.readFileSync(STANDIN, "utf8")}`;
+	fs.writeFileSync(target, content, { mode: 0o755 });
+	return { path: target, sha256: crypto.createHash("sha256").update(content).digest("hex") };
+}
+
+test("acp: --local refuses missing, directory, non-executable, pine-home/workspace, unknown, incompatible, and tampered binaries without writing acp.json", { skip }, async (t) => {
+	const sourceDir = fs.mkdtempSync(path.join(os.tmpdir(), "pine-acp-local-refuse-"));
+	t.after(() => fs.rmSync(sourceDir, { recursive: true, force: true }));
+	const notExec = path.join(sourceDir, "not-exec");
+	fs.writeFileSync(notExec, "#!/bin/sh\necho hi\n", { mode: 0o644 });
+	const subDir = path.join(sourceDir, "subdir");
+	fs.mkdirSync(subDir);
+	const valid = writeStandinBinary(sourceDir, "antigravity", { version: "antigravity 2.3.4", tag: "v1" });
+
+	const h = await harness({ pine: { http: { port: 0 } }, agents: { main: {} } });
+	t.after(() => h.close());
+	const inWorkspace = writeStandinBinary(h.workspace("main"), "agent-written", { version: "1.0.0", tag: "ws" });
+	const api = async (body: unknown) => {
+		const res = await fetch(`http://127.0.0.1:${h.pine.http!.port}/acp/add`, {
+			method: "POST",
+			headers: { authorization: `Bearer ${h.pine.token}`, "content-type": "application/json" },
+			body: JSON.stringify(body),
+		});
+		return { status: res.status, json: (await res.json()) as any };
+	};
+
+	for (const bad of [
+		{ id: "antigravity-acp", local: path.join(sourceDir, "missing") },
+		{ id: "antigravity-acp", local: subDir },
+		{ id: "antigravity-acp", local: notExec },
+		{ id: "antigravity-acp", local: "./relative" },
+		{ id: "antigravity-acp", local: inWorkspace.path },
+		{ id: "custom-one", local: valid.path },
+		{ id: "antigravity-acp", local: valid.path, scripts: true },
+		{ id: "antigravity-acp", args: ["--foo"] },
+	]) {
+		const r = await api(bad);
+		assert.equal(r.status, 400, JSON.stringify({ bad, r }));
+	}
+
+	if (process.platform === "darwin") {
+		let nodeSigned = false;
+		try {
+			execFileSync("/usr/bin/codesign", ["--verify", "--strict", process.execPath], { stdio: "ignore" });
+			nodeSigned = true;
+		} catch {}
+		if (nodeSigned) {
+			const tampered = path.join(sourceDir, "tampered-bin");
+			fs.copyFileSync(process.execPath, tampered);
+			fs.chmodSync(tampered, 0o755);
+			fs.appendFileSync(tampered, "TAMPERED");
+			assert.equal((await api({ id: "antigravity-acp", local: tampered })).status, 400);
+		}
+	}
+	assert.ok(!fs.existsSync(path.join(h.home, "acp", "acp.json")), "failed local installs write nothing");
+});
+
+test("acp: --local copies a local binary into pine's home, excludes its source folder from harnessRoots, preserves home/ on upgrade, and detects .par args", { skip }, async (t) => {
+	const sourceDir = fs.mkdtempSync(path.join(os.tmpdir(), "pine-acp-local-ok-"));
+	t.after(() => fs.rmSync(sourceDir, { recursive: true, force: true }));
+	const v1 = writeStandinBinary(sourceDir, "antigravity", { version: "antigravity 2.3.4", tag: "v1" });
+	const v2 = writeStandinBinary(sourceDir, "antigravity-v2", { version: "antigravity 2.4.0", tag: "v2" });
+	const par = writeStandinBinary(sourceDir, "agy_acp_server.par", { tag: "par" });
+
+	const h = await harness({ pine: { http: { port: 0 } }, agents: { main: {} } });
+	t.after(() => h.close());
+	const api = async (route: string, body?: unknown) => {
+		const res = await fetch(`http://127.0.0.1:${h.pine.http!.port}${route}`, {
+			method: body ? "POST" : "GET",
+			headers: { authorization: `Bearer ${h.pine.token}`, "content-type": "application/json" },
+			body: body ? JSON.stringify(body) : undefined,
+		});
+		return { status: res.status, json: (await res.json()) as any };
+	};
+
+	const added = await api("/acp/add", { id: "antigravity-acp", local: v1.path });
+	assert.equal(added.status, 200, JSON.stringify(added.json));
+	assert.equal(added.json.version, "2.3.4");
+	assert.equal(added.json.sha256, v1.sha256);
+	assert.equal(added.json.local?.from, realish(v1.path));
+	if (process.platform === "darwin") assert.equal(added.json.local?.signature, "unsigned");
+	assert.deepEqual(added.json.models, ["fast", "smart"]);
+
+	const entry1 = readAcp(h.home).harnesses["antigravity-acp"];
+	assert.equal(entry1.dir, path.join(h.home, "acp", "antigravity-acp", "2.3.4"));
+	assert.equal(entry1.command, path.join(entry1.dir, "antigravity"));
+	assert.deepEqual(entry1.args, ["acp", "--process-per-session", "--app-data-dir", "antigravity-acp"]);
+	assert.equal(entry1.sha256, v1.sha256);
+	assert.equal(entry1.local?.from, realish(v1.path));
+	assert.ok(!harnessRoots(h.pine.cfg, "antigravity-acp", entry1).read.includes(realish(sourceDir)), "harnessRoots grants no access to sourceDir");
+
+	// Removing the original binary does not affect the copied install, and the running process serves prompts.
+	fs.unlinkSync(v1.path);
+	const signInMarker = path.join(h.home, "acp", "antigravity-acp", "home", "sign-in.txt");
+	fs.writeFileSync(signInMarker, "PRESERVED-OAUTH");
+	await h.pine.agents.setModel("main", "acp-antigravity-acp/smart");
+	const r1 = await h.pine.agents.run({ agent: "main", session: "s", trust: "owner", prompt: "hello v1" });
+	assert.equal(r1.status, "done", r1.error ?? "");
+	assert.match(r1.text, /echo: .*hello v1/);
+	assert.ok(h.pine.agents.acp.running().includes("antigravity-acp"), "v1 process is live before upgrade");
+	const check1 = JSON.parse(fs.readFileSync(path.join(h.home, "acp", "antigravity-acp", "home", "local-check.json"), "utf8"));
+	assert.equal(check1.tag, "v1");
+	assert.deepEqual(check1.argv, ["acp", "--process-per-session", "--app-data-dir", "antigravity-acp"]);
+
+	// Re-installing while the old process is live drops it, replaces the version dir, preserves home/, and serves v2 without a daemon restart.
+	const upgraded = await api("/acp/add", { id: "antigravity-acp", local: v2.path });
+	assert.equal(upgraded.status, 200, JSON.stringify(upgraded.json));
+	assert.equal(upgraded.json.version, "2.4.0");
+	assert.equal(upgraded.json.sha256, v2.sha256);
+	assert.ok(!fs.existsSync(path.join(h.home, "acp", "antigravity-acp", "2.3.4")), "old version folder removed");
+	assert.equal(fs.readFileSync(signInMarker, "utf8"), "PRESERVED-OAUTH", "harness home/ preserved across upgrade");
+	const r2 = await h.pine.agents.run({ agent: "main", session: "s", trust: "owner", prompt: "hello v2" });
+	assert.equal(r2.status, "done", r2.error ?? "");
+	assert.equal(JSON.parse(fs.readFileSync(path.join(h.home, "acp", "antigravity-acp", "home", "local-check.json"), "utf8")).tag, "v2");
+
+	// Legacy .par binary without --version falls back to local-<sha256-prefix> and gets .par args.
+	const parAdded = await api("/acp/add", { id: "antigravity-acp", local: par.path });
+	assert.equal(parAdded.status, 200, JSON.stringify(parAdded.json));
+	assert.equal(parAdded.json.version, `local-${par.sha256.slice(0, 12)}`);
+	assert.deepEqual(readAcp(h.home).harnesses["antigravity-acp"].args, process.platform === "linux" ? ["--uid="] : []);
+});
+
+test("acp: pine acp add --local resolves relative paths and keeps arguments after -- out of pine's own flags", { skip }, async (t) => {
+	const runFile = promisify(execFile);
+	const sourceDir = fs.mkdtempSync(path.join(os.tmpdir(), "pine-acp-local-cli-"));
+	const decoyHome = fs.mkdtempSync(path.join(os.tmpdir(), "pine-acp-local-decoy-"));
+	t.after(() => fs.rmSync(sourceDir, { recursive: true, force: true }));
+	t.after(() => fs.rmSync(decoyHome, { recursive: true, force: true }));
+	const bin = writeStandinBinary(sourceDir, "custom-bin", { version: "custom 1.2.3", tag: "cli" });
+
+	const h = await harness({ pine: { http: { port: 0 } }, agents: { main: {} } });
+	t.after(() => h.close());
+	const cliPath = path.resolve(import.meta.dirname, "../src/cli.ts");
+	await runFile(process.execPath, [cliPath, "--home", h.home, "acp", "add", "custom-local", "--any", "--local", "./custom-bin", "--", "--home", decoyHome, "--custom-flag"], { cwd: sourceDir });
+
+	const entry = readAcp(h.home).harnesses["custom-local"];
+	assert.ok(entry, "installed into the real pine home");
+	assert.equal(entry.version, "1.2.3");
+	assert.equal(entry.sha256, bin.sha256);
+	assert.equal(entry.local?.from, realish(bin.path));
+	assert.deepEqual(entry.args, ["--home", decoyHome, "--custom-flag"]);
+	assert.ok(!fs.existsSync(path.join(decoyHome, "acp", "acp.json")), "flags after -- must not alter pine's own --home");
 });
