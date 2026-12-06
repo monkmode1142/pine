@@ -19,7 +19,7 @@ import { bridge } from "./bridge.ts";
 import { CodePanel } from "./CodePanel.tsx";
 import { COMMANDS } from "./commands.ts";
 import { TabMenu, type TabMenuAction } from "@/components/tab-menu";
-import { Conversation } from "./Conversation.tsx";
+import { Conversation, ConversationSkeleton } from "./Conversation.tsx";
 import { Events } from "./Events.tsx";
 import { type Beside, isPlain, PANE, paneOf, ROOM, store, type UpdatePhase, useModel, useSignal } from "./model.ts";
 import * as dock from "./dock.ts";
@@ -268,6 +268,8 @@ export function Sidebar() {
 	const sideScroll = useRef<HTMLDivElement>(null);
 	const sideRestored = useRef(false);
 	useEffect(() => {
+		// Skip while connecting skeletons are shown so we do not save scroll position 0 over the restored offset.
+		if (!s.opened) return;
 		const root = sideScroll.current;
 		const view = root?.querySelector<HTMLElement>("[data-slot=scroll-area-viewport]");
 		if (!view) return;
@@ -468,6 +470,7 @@ function MachineButton() {
 	// A paired computer by its name, never its id.
 	const reached = state.host && s.nameOf(state.host);
 	const fine = state.status === "ready" && s.connected;
+	const joining = state.status === "ready" && !s.connected && !s.opened && Boolean(reached);
 	const place = state.host ? (isPaired(state.host) ? (on ?? s.nameOf(state.host)) : s.nameOf(state.host)) : s.local ? `This ${computerWord(s.platform)}` : undefined;
 	const text =
 		state.status !== "ready"
@@ -476,9 +479,11 @@ function MachineButton() {
 					? `cannot reach ${reached}`
 					: `connecting to ${reached}`
 				: "starting"
-			: !s.connected
-				? "pine is not responding"
-				: `pine${state.version ? ` ${state.version}` : ""} · ${on ?? (state.started ? "started here" : "attached")}`;
+			: joining
+				? `connecting to ${reached}`
+				: !s.connected
+					? "pine is not responding"
+					: `pine${state.version ? ` ${state.version}` : ""} · ${on ?? (state.started ? "started here" : "attached")}`;
 	const about =
 		state.status === "ready"
 			? `${state.home} · ${
@@ -503,7 +508,7 @@ function MachineButton() {
 		>
 			<DropdownMenuTrigger render={<SidebarMenuButton data-slot="service-status" data-origin={state.status !== "ready" ? undefined : state.host && !localHome ? "remote" : state.started ? "started" : "attached"} title={[text, about].filter(Boolean).join("\n")} aria-label={`The pine this app uses: ${text}. Switch to another`} className="@container/machine" />}>
 				{/* The dot stands in the place of the icons in the rows above it: its middle under theirs, and what is written beside it under their names. */}
-				<span className="grid size-4 flex-none place-items-center"><span className={cn(DOT, state.status === "error" ? "bg-destructive" : state.status !== "ready" ? "bg-warn" : s.connected ? "bg-primary" : "bg-destructive")} /></span>
+				<span className="grid size-4 flex-none place-items-center"><span className={cn(DOT, state.status === "error" ? "bg-destructive" : state.status !== "ready" || joining ? "bg-warn" : s.connected ? "bg-primary" : "bg-destructive")} /></span>
 				<span className="min-w-0 flex-1 truncate">
 					{fine ? (
 						<>
@@ -524,6 +529,44 @@ function MachineButton() {
 				<ChevronsUpDownIcon className="text-faint" />
 			</DropdownMenuTrigger>
 			<MachineMenuContent side="top" align="start" close={() => setOpen(false)} />
+		</DropdownMenu>
+	);
+}
+
+/**
+ * Compact connection indicator for narrow/collapsed windows where the sidebar footer is not visible:
+ * names the machine being reached and opens the same machine menu to switch or disconnect.
+ */
+function ConnectingPill() {
+	const s = useModel(store);
+	const [open, setOpen] = useState(false);
+	const host = s.service.host;
+	if (!s.connecting || !host) return null;
+	const label = `connecting to ${s.nameOf(host)}`;
+	return (
+		<DropdownMenu
+			open={open}
+			onOpenChange={(next) => {
+				setOpen(next);
+				if (next) void s.refreshLocalDaemons();
+			}}
+		>
+			<DropdownMenuTrigger
+				render={
+					<Button
+						variant="ghost"
+						size="xs"
+						data-slot="connecting-status"
+						aria-label={`${label}. Switch machine`}
+						className="min-w-0 shrink gap-1.5 text-muted-foreground"
+					/>
+				}
+			>
+				<span className={cn(DOT, "bg-warn")} />
+				<span className="truncate">{label}</span>
+				<ChevronsUpDownIcon className="size-3 text-faint" />
+			</DropdownMenuTrigger>
+			<MachineMenuContent side="bottom" align="start" close={() => setOpen(false)} />
 		</DropdownMenu>
 	);
 }
@@ -712,6 +755,7 @@ function DockTab({ item, row, index, end }: { item: string; row: string[]; index
 function WindowControls() {
 	const s = useModel(store);
 	const trigger = useRef<HTMLButtonElement>(null);
+	const waiting = s.waitingForDaemon;
 	return (
 		<DropdownMenu>
 			<HoverTooltip>
@@ -734,12 +778,12 @@ function WindowControls() {
 							<DropdownMenuShortcut>{shortcut("⇧⌘O")}</DropdownMenuShortcut>
 						</DropdownMenuItem>
 					) : null}
-					<DropdownMenuItem data-window-menu="events" onClick={() => void s.openEvents()}>
+					<DropdownMenuItem data-window-menu="events" disabled={waiting} onClick={() => void s.openEvents()}>
 						<AudioLinesIcon />
 						Events
 						<DropdownMenuShortcut>{shortcut("⇧⌘L")}</DropdownMenuShortcut>
 					</DropdownMenuItem>
-					<DropdownMenuItem data-window-menu="files" onClick={() => s.openFiles()}>
+					<DropdownMenuItem data-window-menu="files" disabled={waiting} onClick={() => s.openFiles()}>
 						<FolderTreeIcon />
 						Files
 					</DropdownMenuItem>
@@ -751,7 +795,7 @@ function WindowControls() {
 						Settings
 						<DropdownMenuShortcut>{shortcut("⌘,")}</DropdownMenuShortcut>
 					</DropdownMenuItem>
-					<DropdownMenuItem data-window-menu="manual" onClick={() => s.openManual()}>
+					<DropdownMenuItem data-window-menu="manual" disabled={waiting} onClick={() => s.openManual()}>
 						<BookOpenIcon />
 						Manual
 					</DropdownMenuItem>
@@ -779,11 +823,11 @@ function WindowControls() {
 	);
 }
 
-function NewConversationButton({ group }: { group?: string }) {
+function NewConversationButton({ group, disabled }: { group?: string; disabled?: boolean }) {
 	const s = store;
 	const with_ = s.agentInFront();
 	const say = with_ ? `New conversation with ${with_}` : "New conversation: choose an agent";
-	return <HoverTooltip><TooltipTrigger render={<Button variant="ghost" size="icon-xs" className="shrink-0 text-muted-foreground" onClick={() => (group && s.focusGroup(group), void s.newConversation())} aria-label={say} />}><PlusIcon /></TooltipTrigger><TooltipContent side="bottom">{say}<Kbd>{shortcut("⌘T")}</Kbd></TooltipContent></HoverTooltip>;
+	return <HoverTooltip><TooltipTrigger render={<Button variant="ghost" size="icon-xs" disabled={disabled} className="shrink-0 text-muted-foreground" onClick={() => (group && s.focusGroup(group), void s.newConversation())} aria-label={say} />}><PlusIcon /></TooltipTrigger><TooltipContent side="bottom">{say}<Kbd>{shortcut("⌘T")}</Kbd></TooltipContent></HoverTooltip>;
 }
 
 /** A tab's name as text, for the tab list's search: what its face shows. */
@@ -890,11 +934,12 @@ function GroupBar({ g, sides, column }: { g: dock.Group; sides: dock.Sides; colu
 			className={cn("flex flex-none items-center gap-1 text-sm", sides.top ? "h-11" : "h-9", lead && "pl-window-buttons", tail && s.platform !== "darwin" && "pr-window-controls")}
 		>
 			{lead ? <HoverTooltip><TooltipTrigger render={<SidebarTrigger size="icon" className="shrink-0" aria-label="Show the sidebar" />} /><TooltipContent side="bottom">Show the sidebar<Kbd>{shortcut("⌘B")}</Kbd></TooltipContent></HoverTooltip> : null}
+			{lead && s.connecting ? <ConnectingPill /> : null}
 			<TabRow items={items} group={g.id} front={g.front} />
 			{talks || !items.length ? (
 				<div className="flex shrink-0 items-center">
 					{talks && items.length > 1 ? <TabListButton items={items} front={g.front} /> : null}
-					<NewConversationButton group={g.id} />
+					<NewConversationButton group={g.id} disabled={s.loadingWorkspace} />
 				</div>
 			) : null}
 			{/* Only the open drag-space carries `-webkit-app-region: drag` (not the header around TabRow): scrolled-off
@@ -923,10 +968,11 @@ export function TitleBar() {
 	return (
 		<header className={cn("flex h-11 flex-none items-center gap-1 text-sm", s.platform === "darwin" ? "pr-1.5" : "pr-window-controls", !column && "pl-window-buttons")}>
 			{column ? null : <HoverTooltip><TooltipTrigger render={<SidebarTrigger size="icon" className="shrink-0" aria-label="Show the sidebar" />} /><TooltipContent side="bottom">Show the sidebar<Kbd>{shortcut("⌘B")}</Kbd></TooltipContent></HoverTooltip>}
+			{!column && s.connecting ? <ConnectingPill /> : null}
 			<TabRow items={s.ordered.map((t) => t.item)} front={s.active?.item} />
 			<div className="flex shrink-0 items-center">
 				{s.ordered.length > 1 ? <TabListButton items={s.ordered.map((t) => t.item)} front={s.active?.item} /> : null}
-				<NewConversationButton />
+				<NewConversationButton disabled={s.loadingWorkspace} />
 			</div>
 			<span data-slot="drag-space" className={cn("h-full flex-1 [-webkit-app-region:drag]", s.local ? "min-w-10 sm:min-w-16" : "min-w-0")} />
 			<WindowControls />
@@ -1174,7 +1220,7 @@ function DockArea({ column }: { column: boolean }) {
 								// into view focuses its input by itself, which would take the window from the tab just moved.
 								onPointerDownCapture={() => s.focus !== g.id && s.focusGroup(g.id)}
 							>
-								{item ? <Body item={item} /> : <NoTab />}
+								{item ? <Body item={item} /> : s.loadingWorkspace ? <PaneFrame><ConversationSkeleton /></PaneFrame> : <NoTab />}
 							</div>
 						);
 					})}
@@ -1441,6 +1487,7 @@ export function App() {
 		return () => (window.removeEventListener("dragover", stop), window.removeEventListener("drop", stop));
 	}, []);
 	const ready = s.service.status === "ready" && s.agents.length > 0 && s.opened;
+	const showWorkspace = ready || s.connecting;
 	const tab = s.active;
 	const tabLabel = !ready || !tab ? undefined : tab.kind === "events" ? "Events" : tab.kind === "settings" ? "Settings" : tab.kind === "manual" ? "Manual" : tab.kind === "files" ? "Files" : tab.kind === "task" ? `${tab.agent} #${tab.task}` : !s.hasTitle(tab.agent, tab.session) ? tab.agent : `${tab.agent} · ${s.titleKnown(tab.agent, tab.session) ? s.titleOf(tab.agent, tab.session) : tab.session}`;
 	const envLabel = s.remote ?? (isLocalHome(s.service.host) ? (s.service.status === "ready" ? s.service.label : s.nameOf(s.service.host!)) : undefined);
@@ -1459,7 +1506,7 @@ export function App() {
 	// When a backdrop material is active it uses --sidebar (frosted glass); otherwise solid --muted.
 	return (
 		<div className={cn("flex h-full text-sm", s.translucent ? "bg-sidebar" : "bg-muted")}>
-			{!ready ? (
+			{!showWorkspace ? (
 				<Gate />
 			) : (
 				// The stock provider follows the model: its own ⌘B, where the page gets the key before the menu, toggles the same
@@ -1483,7 +1530,7 @@ export function App() {
 								<div className="flex min-w-0 flex-1 flex-col">
 									<TitleBar />
 									<div data-slot="room" className={cn("flex min-h-0 flex-1 pr-1.5 pb-1.5", !column && "pl-1.5")}>
-										{tab ? <Body item={tab.item} /> : <NoTab />}
+										{tab ? <Body item={tab.item} /> : s.loadingWorkspace ? <PaneFrame><ConversationSkeleton /></PaneFrame> : <NoTab />}
 										{s.shown("code") ? <Body item={PANE.code} /> : null}
 										{s.shown("view") ? <ViewAside /> : null}
 									</div>

@@ -116,6 +116,12 @@ function WorkRow({ kind, id, title, sub, icon: Icon, about, trail, standing, ins
 }
 
 export function WorkBody() {
+	const s = useModel(store);
+	if (s.waitingForDaemon) return <SidebarGroup className="gap-1 pt-0"><ConversationsSkeleton /></SidebarGroup>;
+	return <WorkBodyLoaded />;
+}
+
+function WorkBodyLoaded() {
 	const s = store;
 	useModel(WORK);
 	const host = s.service.host ?? "";

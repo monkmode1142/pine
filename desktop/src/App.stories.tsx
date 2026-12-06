@@ -5,7 +5,7 @@ import { cn } from "cn";
 import { SidebarFooter, SidebarMenu, SidebarProvider, useSidebar } from "@/components/ui/sidebar";
 import type { AgentInfo, Conversation } from "./api.ts";
 import { freshLensViews, type Lens, type LensView, viewKey } from "./lenses.ts";
-import { AgentConversations, ConversationRow, Machines, SIDE_MIN, Sidebar, TitleBar } from "./App.tsx";
+import { AgentConversations, App, ConversationRow, Machines, SIDE_MIN, Sidebar, TitleBar } from "./App.tsx";
 import { store, Tab } from "./model.ts";
 
 // The foot of the side bar, open on its list of machines, without a daemon: the store is set as
@@ -669,4 +669,57 @@ export const AgentConversationsSkeleton: Story = {
 			<AgentConversations skeleton />
 		</SidebarProvider>
 	),
+};
+
+const PAIRED_HOST = "paired:x8Qk2vJp1mZl3nRt5yWb7cDf9gHs0aEu4iOq6eTr2wA";
+
+/** Reloading an already-paired client opens straight into the workspace shell (sidebar + conversation skeletons, footer showing "connecting to Studio Mac") rather than flashing Gate. */
+export const PairedReloadWorkspaceShell: Story = {
+	args: { local: false },
+	parameters: { layout: "fullscreen" },
+	beforeEach: () => {
+		const { stateRead, stayInGate, opened, loadError, local, canPair, canAddHost, serviceHost, platform, connected, sidebar, lens, scope, agents, tabs, active, conversations, prefs: prevPrefs, service: prevService } = store;
+		const prevBoot = store.boot;
+		const prevPlatform = document.documentElement.dataset.platform;
+		const prevTitle = document.title;
+		const prefs = { ...store.prefs, hosts: [PAIRED_HOST], use: PAIRED_HOST, names: { [PAIRED_HOST]: "Studio Mac" } };
+		const service = { status: "starting" as const, host: PAIRED_HOST };
+		const appState = { state: service, connected: false, prefs, platform: "web", focused: true, updates: false, versions: { app: "0.23.0", electron: "none" }, local: false, canAddHost: true, canPair: true, serviceHost: "pine-main.drcmda.workers.dev" };
+		disconnected.mockClear();
+		window.pine.state = async () => appState;
+		window.pine.disconnect = disconnected;
+		store.boot = async () => {};
+		Object.assign(store, { stateRead: true, stayInGate: false, opened: false, loadError: undefined, local: false, canPair: true, canAddHost: true, serviceHost: appState.serviceHost, platform: appState.platform, connected: false, sidebar: true, lens: "all" as const, scope: [], agents: [], tabs: [], active: undefined, conversations: new Map(), prefs, service });
+		return () => {
+			store.boot = prevBoot;
+			delete (window.pine as Partial<typeof window.pine>).state;
+			delete (window.pine as Partial<typeof window.pine>).disconnect;
+			if (prevPlatform === undefined) delete document.documentElement.dataset.platform;
+			else document.documentElement.dataset.platform = prevPlatform;
+			document.title = prevTitle;
+			Object.assign(store, { stateRead, stayInGate, opened, loadError, local, canPair, canAddHost, serviceHost, platform, connected, sidebar, lens, scope, agents, tabs, active, conversations, prefs: prevPrefs, service: prevService });
+		};
+	},
+	render: () => (
+		<div className="h-dvh w-full">
+			<App />
+		</div>
+	),
+	play: async ({ canvasElement, userEvent }) => {
+		await expect(canvasElement.querySelector('[data-slot="gate-machines"]')).toBeNull();
+		await expect(canvasElement.querySelector('[data-slot="gate-skeleton"]')).toBeNull();
+		await expect(within(canvasElement).queryByText(/Pair this (browser|phone)/)).toBeNull();
+		await waitFor(() => expect(canvasElement.querySelector('[data-slot="conversation-skeleton"]')).not.toBeNull());
+		await expect(canvasElement.querySelector('[data-slot="agent-conversations-skeleton"]')).not.toBeNull();
+		const statusBtn = await waitFor(() => {
+			const el = canvasElement.querySelector<HTMLElement>('[data-slot="service-status"]');
+			expect(el).not.toBeNull();
+			return el!;
+		});
+		await expect(statusBtn).toHaveTextContent("connecting to Studio Mac");
+		await userEvent.click(statusBtn);
+		await waitFor(() => expect(within(document.body).getByRole("menuitem", { name: "Disconnect" })).toBeVisible());
+		await userEvent.keyboard("{Escape}");
+		await waitFor(() => expect(within(document.body).queryByRole("menuitem", { name: "Disconnect" })).toBeNull());
+	},
 };

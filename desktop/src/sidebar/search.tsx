@@ -24,8 +24,10 @@ export function SearchNew() {
 export function SearchHeader() {
 	const s = useModel(store);
 	const input = useRef<HTMLInputElement>(null);
+	const waiting = s.waitingForDaemon;
 
 	useEffect(() => {
+		if (waiting) return;
 		const focus = () => {
 			const el = input.current;
 			if (!el) return;
@@ -37,7 +39,7 @@ export function SearchHeader() {
 		// re-focusing on the next animation frame guarantees focus stays in the search field.
 		const id = requestAnimationFrame(focus);
 		return () => cancelAnimationFrame(id);
-	}, [s.searchFocus]);
+	}, [s.searchFocus, waiting]);
 
 	const onKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
 		if (e.key === "ArrowDown") {
@@ -74,6 +76,7 @@ export function SearchHeader() {
 						ref={input}
 						data-slot="sidebar-search"
 						type="text"
+						disabled={waiting}
 						aria-label="Search agents, conversations and tabs"
 						placeholder="Search agents, convos, tabs…"
 						value={s.searchQuery}
@@ -295,7 +298,7 @@ export function SearchBody() {
 		else groups.push({ name: r.group, rows: [r] });
 	}
 
-	const loading = !s.titled || s.agents.some((a) => !s.conversations.has(a.id));
+	const loading = s.waitingForDaemon || !s.titled || s.agents.some((a) => !s.conversations.has(a.id));
 
 	const onKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
 		if (e.key === "Escape") {
@@ -319,7 +322,7 @@ export function SearchBody() {
 		r.run();
 	};
 
-	if (shown.length === 0) {
+	if (s.waitingForDaemon || shown.length === 0) {
 		if (loading) {
 			return (
 				<div data-slot="lens-list" data-lens="search" className="flex flex-col">

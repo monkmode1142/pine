@@ -829,7 +829,7 @@ local home.
 | Add a machine | In Settings > Environments, the host as typed after `ssh` (`server`, `user@server`, a name from `~/.ssh/config`), then Add. Options, spaces and `;` are refused |
 | Use another pine | Pick it in the side bar's foot, Use in Settings > Environments, or "Use the pine on …" / "Use the pine in …" in the palette. Only that window switches; **Open in new window** (or `⌘`-click) opens it in its own |
 | Switch back | The pine you left keeps working; its approvals and notices wait until a window uses it |
-| Connecting, or not reached | "Connecting to <host>", then "Loading the agents…". If unreachable, ssh's reason with Try again and Use this Mac (and Disconnect where offered) |
+| Connecting, or not reached | Paired reloads and machine switches from an open workspace open into the workspace shell with skeleton placeholders and a live "connecting to `<host>`" indicator until agents and tabs load. If unreachable, the gate shows ssh's reason with Try again and Use this Mac (and Disconnect where offered). Switching from the gate stays on the gate's connecting screen until the machine is reached |
 | Agents that do not load | "Could not load the agents on <host>", the reason, Try again and the machine list |
 | Forget a machine | Forget on its line; if it is open in another window, **Close the window and forget** |
 | Disconnect | Web client only: logs out of the machine in use but keeps it and its host key, unlike Forget. In the machine menu, Settings > Environments and the first screen |

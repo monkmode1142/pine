@@ -1,5 +1,6 @@
 import { FolderPlusIcon, GitBranchIcon, PaletteIcon, PencilLineIcon, SettingsIcon, StarIcon, StarOffIcon, Trash2Icon, XIcon } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
+import { cn } from "cn";
 import { CommandGroup, CommandItem } from "@/components/ui/command";
 import { Kbd } from "@/components/ui/kbd";
 import { SidebarMenu, SidebarMenuButton, SidebarMenuItem, useSidebar } from "@/components/ui/sidebar";
@@ -86,9 +87,10 @@ function AgentToolbar({ picking, setPicking }: { picking: boolean; setPicking: (
 		setOpenMobile(false);
 		s.setScope(scope);
 	};
+	const waiting = s.waitingForDaemon;
 	return (
 		<SidebarMenu>
-			<SidebarMenuItem ref={item} data-slot="lens-toolbar" className="flex items-center gap-0.5">
+			<SidebarMenuItem ref={item} data-slot="lens-toolbar" className={cn("flex items-center gap-0.5", waiting && "pointer-events-none opacity-50")} inert={waiting || undefined}>
 				{edited && edit?.what === "color" ? <AgentAvatarPicker agent={edited} open onOpenChange={(now) => now || s.doneEditingAgent()} onChange={(c) => void s.colorAgent(edited.id, c)} onInitials={(i) => void s.initialsAgent(edited.id, i)} nativeButton={false} trigger={<span aria-hidden tabIndex={-1} className="pointer-events-none absolute top-1 left-2 size-6" />} /> : null}
 				{edited && renaming ? (
 					<div className="flex h-8 min-w-0 flex-1 items-center gap-2 px-2">

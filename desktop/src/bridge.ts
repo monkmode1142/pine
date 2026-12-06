@@ -262,8 +262,9 @@ export type PageBridge = Omit<Bridge, "state" | "mediaBase" | "termFocus" | "loc
 	openApp?: () => Promise<void>;
 	/**
 	 * The first `AppState` when the bridge read it before the page mounted (the web client's
-	 * `page-install.ts`, which asks `state()` for its storage): hydrated synchronously on frame 1 so
-	 * the page never flashes an unpaired skeleton, and consumed once by `boot()`.
+	 * `page-install.ts` and the mobile app's `install.ts`, which read `state()` up front): hydrated
+	 * synchronously on frame 1 so the page never flashes an unpaired skeleton, and consumed once by
+	 * `boot()`.
 	 */
 	readonly initialState?: AppState;
 };

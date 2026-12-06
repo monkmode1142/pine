@@ -565,6 +565,10 @@ export class Store extends Model {
 	stateRead = false;
 	/** Why the agents of the pine that answered could not be loaded, until they are asked again: the gate says it and offers to try again. */
 	loadError?: string;
+	/** Once the client has stopped on the Gate (offline error, no machine, or agent load error), stay in the Gate across retries instead of bouncing into the workspace shell. */
+	stayInGate = false;
+	/** Section shown in Settings while waiting for the first daemon load, without overwriting the owner's saved `section`. */
+	private waitingSection?: string;
 	connected = false;
 	prefs: Prefs = { keepRunning: false, hosts: [], notify: true, updates: true, questionCards: true };
 	/** The themes in the themes folder of pine's home, and the one in force (`ui.theme`, pmndre when none is chosen). */
@@ -794,14 +798,15 @@ export class Store extends Model {
 
 	constructor() {
 		super();
-		// When the bridge already read AppState before the page mounted (the web client's install
-		// script), hydrate it synchronously so frame 1 draws the real screen instead of a skeleton.
+		// When the bridge already read AppState before the page mounted (the web and mobile install
+		// scripts), hydrate it synchronously so frame 1 draws the real screen instead of a skeleton.
 		// (Check typeof === "object": Storybook's stand-in answers unknown properties with a function.)
 		const initial = typeof bridge?.initialState === "object" && bridge.initialState !== null ? bridge.initialState : undefined;
 		if (initial) {
 			this.applyAppState(initial);
 			this.service = initial.state;
 			this.stateRead = true;
+			if (initial.state.status === "error") this.stayInGate = true;
 		}
 	}
 
@@ -927,7 +932,11 @@ export class Store extends Model {
 	async boot(): Promise<void> {
 		if (this.started) return;
 		this.started = true;
-		bridge.onService((s: ServiceState) => void this.onService(s));
+		let liveService = false;
+		bridge.onService((s: ServiceState) => {
+			liveService = true;
+			void this.onService(s);
+		});
 		bridge.onEvents((batch: PineEvent[]) => this.onEvents(batch));
 		LISTS.subscribe(() => void this.refreshSkills());
 		bridge.onConnection((up: boolean) => {
@@ -1030,8 +1039,9 @@ export class Store extends Model {
 		if (this.local) void this.refreshLocalDaemons();
 		bridge.ready();
 		// Set with the service the bridge said, drawn in the same frame: onService draws before it awaits anything.
+		// Skip if a live service event already arrived while booting so we never clobber newer state.
 		this.stateRead = true;
-		await this.onService(first.state);
+		if (!liveService) await this.onService(first.state);
 	}
 
 	/**
@@ -1318,6 +1328,8 @@ export class Store extends Model {
 		if (ended) this.pairFailed = ended === "failed";
 		else if (s.host || (s.status === "starting" && s.pairing)) this.pairFailed = false;
 		this.service = s;
+		if (s.status === "error") this.stayInGate = true;
+		else if (ended === "paired") this.stayInGate = false;
 		if (ended === "paired") void this.paired();
 		if (moved && s.status !== "starting") {
 			const failed = this.initFailed;
@@ -1506,6 +1518,7 @@ export class Store extends Model {
 		this.loadEpoch++;
 		this.loadingHost = undefined;
 		this.opened = false;
+		this.waitingSection = undefined;
 		this.machinesChosen = undefined;
 		this.agents = [];
 		this.tabs = [];
@@ -1602,6 +1615,26 @@ export class Store extends Model {
 		await this.attempt(() => bridge.trustHostKey!(key.host, key.fingerprint));
 	}
 
+	/** Whether the client is reconnecting into the workspace shell rather than waiting on the Gate. */
+	get connecting(): boolean {
+		return this.stateRead && !this.stayInGate && isConnecting(this.service, this.opened, this.loadError);
+	}
+
+	/** Whether the workspace shell is waiting for its first daemon load (no agents loaded yet), distinct from a mid-session reconnect. */
+	get waitingForDaemon(): boolean {
+		return this.connecting && !this.agents.length;
+	}
+
+	/** Whether the workspace shell is still completing its initial load (connecting and restoring tabs before `opened` becomes true). */
+	get loadingWorkspace(): boolean {
+		return this.connecting && !this.opened;
+	}
+
+	/** Active Settings section, defaulting to Environments while the workspace is still loading without overwriting the owner's saved `section`. */
+	get settingsSection(): string {
+		return this.loadingWorkspace ? (this.waitingSection ?? "environments") : this.section;
+	}
+
 	/** Which view of the machines is shown, and with which controls (`machinesView`): for the first screen and Settings > Environments alike. */
 	get machinesShown(): ReturnType<typeof machinesView> {
 		return machinesView({ canPair: this.canPair, canAddHost: this.canAddHost, hosts: this.prefs.hosts, chosen: this.machinesChosen, connecting: isConnecting(this.service, this.opened, this.loadError) });
@@ -1687,6 +1720,7 @@ export class Store extends Model {
 			// (the same pine started again) the gate is not shown, so it is said where the owner is too.
 			this.loadError = errText(e);
 			if (this.opened) this.flash(this.loadError, "bad");
+			else this.stayInGate = true;
 			return this.touch();
 		}
 		for (const a of this.agents) learnHome(a.workspace);
@@ -1705,6 +1739,7 @@ export class Store extends Model {
 		if (!first) {
 			// The timers run on: refreshAgents loads the page once an agent is made there.
 			this.loadError = NO_AGENTS;
+			this.stayInGate = true;
 			return this.touch();
 		}
 		const initialTab = this.initialTab;
@@ -1718,12 +1753,18 @@ export class Store extends Model {
 
 		// A daemon that was started again: what the tabs showed is asked for anew. What was typed in them is not
 		// the daemon's to give back, so it is kept as a closed tab keeps it (`shut`), and `openTab` takes it up again.
+		// If the owner opened Settings while waiting for the daemon, keep that same Tab mounted across tab restore
+		// so Settings does not flash away or lose typed form state while `/ui/tabs` is in flight.
+		const waitingSettings = !this.opened ? this.tabs.find((t) => t.kind === "settings") : undefined;
+		const isWaitingSettings = (t: Tab) => t.kind === "settings" && (t === waitingSettings || this.waitingSection !== undefined);
+		let keepSettingsSection: string | undefined;
+		let keepSettingsAgent: string | undefined;
 		this.saveOpenDrafts();
-		this.tabs = [];
+		this.tabs = waitingSettings ? [waitingSettings] : [];
 		this.recentTabs = [];
-		this.active = undefined;
-		this.dock = dock.group();
-		this.focus = undefined;
+		this.active = waitingSettings;
+		this.dock = waitingSettings ? dock.group([waitingSettings.item], waitingSettings.item) : dock.group();
+		this.focus = waitingSettings ? this.dock.id : undefined;
 		this.chatLast = undefined;
 		this.opened = false;
 		/** How the tabs were arranged, where that was kept; else which panes were open. */
@@ -1748,7 +1789,7 @@ export class Store extends Model {
 					await this.openTab(first.id, "main", false, false);
 				}
 				if (epoch !== this.loadEpoch) return;
-				this.activate(this.tabs[0]);
+				this.activate(this.tabs.find((t) => !isWaitingSettings(t)) ?? this.tabs[0]);
 				panes = { code: false, view: false };
 			} else if (initialLayout) {
 				if (initialLayout.codeView && isCodeView(initialLayout.codeView)) this.codeView = initialLayout.codeView;
@@ -1768,7 +1809,7 @@ export class Store extends Model {
 					this.tabs.push(tab);
 					if (kind === "events") restoredEvents = tab;
 				}
-				if (!this.tabs.length && !initialLayout.noTab) {
+				if (!this.tabs.some((t) => !isWaitingSettings(t)) && !initialLayout.noTab) {
 					await this.openTab(first.id, "main", false, false);
 					if (epoch !== this.loadEpoch) return;
 				}
@@ -1804,7 +1845,7 @@ export class Store extends Model {
 					this.tabs.push(tab);
 					if (kind === "events") restoredEvents = tab;
 				}
-				if (!this.tabs.length) await this.openTab(first.id, "main", false, false);
+				if (!this.tabs.some((t) => !isWaitingSettings(t))) await this.openTab(first.id, "main", false, false);
 				if (epoch !== this.loadEpoch) return;
 				const chats = this.tabs.filter((t) => t.kind === "chat");
 				this.activate(chats[again.length ? Math.min(saved.active, chats.length - 1) : 0] ?? this.tabs[0]);
@@ -1812,13 +1853,19 @@ export class Store extends Model {
 			}
 		} finally {
 			if (epoch === this.loadEpoch) {
+				const openedWhileLoading = this.tabs.some((t) => isWaitingSettings(t));
+				keepSettingsSection = openedWhileLoading ? (this.waitingSection ?? "environments") : undefined;
+				keepSettingsAgent = openedWhileLoading ? this.settingsAgent : undefined;
 				this.restoring = false;
 				this.opened = true;
+				this.stayInGate = false;
+				this.waitingSection = undefined;
 				this.machinesChosen = undefined;
 			}
 		}
 		if (epoch !== this.loadEpoch) return;
 		this.arrange(kept, panes);
+		if (keepSettingsSection) this.openSettings(keepSettingsSection, keepSettingsAgent);
 		this.saveTabs();
 		if (restoredEvents) void this.fillEvents(restoredEvents);
 		const front = this.active as Tab | undefined;
@@ -2748,6 +2795,7 @@ export class Store extends Model {
 
 	/** The Files tab: pine's home, read-only, a folder tree beside the file chosen in it (`HomeFiles.tsx`). */
 	openFiles(): void {
+		if (this.waitingForDaemon) return;
 		let tab = this.tabs.find((t) => t.kind === "files");
 		if (!tab) {
 			tab = new Tab("files", "files", "");
@@ -2760,6 +2808,7 @@ export class Store extends Model {
 
 	/** The Manual tab, at a chapter or a section of it when one is named (a part's id: "sources#a-first-example"). */
 	openManual(to?: { chapter: string; section?: string; row?: string }): void {
+		if (this.waitingForDaemon) return;
 		if (to) this.manualAt = { ...to, n: this.manualAt.n + 1 };
 		let tab = this.tabs.find((t) => t.kind === "manual");
 		if (!tab) {
@@ -2772,7 +2821,8 @@ export class Store extends Model {
 	}
 
 	openSettings(section?: string, agent?: string): void {
-		if (section) this.section = section;
+		if (this.loadingWorkspace) this.waitingSection = section ?? this.waitingSection ?? "environments";
+		else if (section) this.section = section;
 		this.settingsAgent = agent;
 		let tab = this.tabs.find((t) => t.kind === "settings");
 		if (!tab) {
@@ -3543,6 +3593,13 @@ export class Store extends Model {
 
 	/** Sets the Settings tab's section and agent page, persisting with the window layout. */
 	setSettingsPlace(section: string, agent?: string): void {
+		if (this.loadingWorkspace) {
+			if (this.waitingSection === section && this.settingsAgent === agent) return;
+			this.waitingSection = section;
+			this.settingsAgent = agent;
+			this.touch();
+			return;
+		}
 		if (this.section === section && this.settingsAgent === agent) return;
 		this.section = section;
 		this.settingsAgent = agent;
@@ -4157,6 +4214,7 @@ export class Store extends Model {
 	}
 
 	async openEvents(filter?: string): Promise<void> {
+		if (this.waitingForDaemon) return;
 		let tab = this.tabs.find((t) => t.kind === "events");
 		if (!tab) {
 			tab = new Tab("events", "events", "");
@@ -4493,6 +4551,7 @@ export class Store extends Model {
 
 	/** A new conversation: with the agent that is named, else with the one in front, else the owner is asked with whom. */
 	async newConversation(agent?: string): Promise<void> {
+		if (this.loadingWorkspace) return;
 		const id = agent ?? this.agentInFront() ?? (await this.whichAgent("New conversation with"));
 		if (id) await this.openTab(id, sessionName(), true, true, undefined, true);
 	}

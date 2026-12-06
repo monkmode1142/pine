@@ -1285,14 +1285,14 @@ function Agents() {
 	const s = useModel(store);
 	// Which agent's page is open is the app's to say: the side bar and an agent's card open one too.
 	const open = s.settingsAgent;
-	const setOpen = (id?: string) => s.setSettingsPlace(s.section, id);
+	const setOpen = (id?: string) => s.setSettingsPlace(s.settingsSection, id);
 	// The dialog that makes one is the app's (App.tsx), the same one the side bar's agent picker opens.
 	const setAdding = (on: boolean) => ((s.newAgent = on), s.touch());
 	const [tab, setTab] = useSettingsTab(
 		"agents",
-		s.section === "instructions" ? "shared" : "list",
+		s.settingsSection === "instructions" ? "shared" : "list",
 		["list", "shared"],
-		s.settingsFind?.tab ?? (s.section === "instructions" ? "shared" : undefined),
+		s.settingsFind?.tab ?? (s.settingsSection === "instructions" ? "shared" : undefined),
 	);
 	if (open && s.agents.some((a) => a.id === open)) return <AgentPage id={open} back={() => setOpen(undefined)} />;
 	return (
@@ -4745,16 +4745,17 @@ export function Settings() {
 	const offered = new Set(sections.map((x) => x.id));
 	// A section chosen while it was offered (Browser access, before the app went to another machine's pine) opens General, which the navigation marks.
 	// Legacy section names open where they live now: App → General, Instructions → Agents, Security/Limits → Safety & Limits, Cleanup → Storage.
+	const current = s.settingsSection;
 	const asked =
-		s.section === "app"
+		current === "app"
 			? "general"
-			: s.section === "instructions"
+			: current === "instructions"
 				? "agents"
-				: s.section === "security" || s.section === "limits"
+				: current === "security" || current === "limits"
 					? "safety"
-					: s.section === "cleanup"
+					: current === "cleanup"
 						? "storage"
-						: s.section;
+						: current;
 	const section = offered.has(asked) ? asked : "general";
 	const [query, setQuery] = useState("");
 	const [visited, setVisited] = useState<string[]>([]);

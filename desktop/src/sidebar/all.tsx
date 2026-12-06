@@ -37,7 +37,7 @@ export function AllBody() {
 	const list = useRef<HTMLDivElement>(null);
 	useRevealed(list);
 	useDragScroll(list);
-	if (s.agents.length > 0 && s.conversations.size === 0) return <SidebarGroup className="gap-1 pt-0"><ConversationsSkeleton /></SidebarGroup>;
+	if (s.waitingForDaemon || (s.conversations.size === 0 && s.agents.length > 0)) return <SidebarGroup className="gap-1 pt-0"><ConversationsSkeleton /></SidebarGroup>;
 	const group = s.groupBy("all");
 	const sole = s.soleAgent();
 	const filtered = s.lensView("all").filters.length > 0;

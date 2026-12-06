@@ -62,6 +62,33 @@ test("state on iOS: the same, with the platform Capacitor says", async () => {
 	assert.deepEqual(s.prefs.hosts, ["me@box"]);
 });
 
+test("seedState: exposes initialState synchronously for frame 1 and reuses it once in state()", async () => {
+	const starting = { status: "starting", host: "paired:x8Qk2vJp1mZl3nRt5yWb7cDf9gHs0aEu4iOq6eTr2wA" } as const;
+	let stateCalls = 0;
+	const { plugin } = fakePlugin({
+		state: () => {
+			stateCalls++;
+			return { state: stateCalls === 1 ? starting : ready, connected: stateCalls > 1, version: "1.2.3" };
+		},
+	});
+	const b = mobileBridge(plugin, "ios");
+	assert.equal(b.initialState, undefined);
+	const first = await b.state();
+	assert.equal(stateCalls, 1);
+	b.seedState(first);
+	assert.equal(b.initialState, first);
+	const reused = await b.state();
+	assert.equal(reused, first);
+	assert.equal(stateCalls, 1, "seeded state reused without a second plugin round-trip");
+	assert.equal(b.initialState, undefined, "seed cleared after one-shot consumption");
+	const next = await b.state();
+	assert.equal(stateCalls, 2, "subsequent state() calls read live from plugin");
+	assert.deepEqual(next.state, ready);
+	// Late seedState after state() was already called is ignored so dev-mode unbundled ESM cannot leave a stale seed.
+	b.seedState(first);
+	assert.equal(b.initialState, undefined);
+});
+
 test("mediaBase on iOS: the scheme of its own the plugin answers, the desktop's default", () => {
 	assert.equal(mobileBridge(fakePlugin().plugin, "ios").mediaBase, "pine-media://daemon");
 });

@@ -88,6 +88,12 @@ function AutomationRow({ kind, name, icon: Icon, to, about, trail, failed, inset
 }
 
 export function AutomationsBody() {
+	const s = useModel(store);
+	if (s.waitingForDaemon) return <SidebarGroup className="gap-1 pt-0"><ConversationsSkeleton /></SidebarGroup>;
+	return <AutomationsBodyLoaded />;
+}
+
+function AutomationsBodyLoaded() {
 	const s = store;
 	useModel(LISTS);
 	const host = s.service.host ?? "";
