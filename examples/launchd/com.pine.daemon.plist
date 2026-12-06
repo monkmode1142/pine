@@ -25,7 +25,8 @@
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><true/>
   <key>ThrottleInterval</key><integer>10</integer>
-  <key>ProcessType</key><string>Background</string>
+  <!-- Background would throttle CPU and disk I/O for pine and every command its agents run. -->
+  <key>ProcessType</key><string>Interactive</string>
   <key>StandardOutPath</key><string>/Users/YOU/.pine/data/pine.out.log</string>
   <key>StandardErrorPath</key><string>/Users/YOU/.pine/data/pine.log</string>
 </dict>
