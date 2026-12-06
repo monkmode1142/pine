@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import net from "node:net";
 import path from "node:path";
 import { PINE_ROOT, type PineConfig } from "./config.ts";
 
@@ -24,6 +25,13 @@ let _version: string | undefined;
 /** The version of the pine this process runs. */
 export const pineVersion = (): string => (_version ??= String(JSON.parse(fs.readFileSync(path.join(PINE_ROOT, "package.json"), "utf8")).version));
 
+/** How long a local TCP connect may take to tell whether anything holds the control port. */
+const CONNECT_TIMEOUT_MS = 500;
+/** Shared deadline for confirming an already-listening daemon via /health and /status. */
+const ATTACH_TIMEOUT_MS = 5_000;
+/** Maximum pause before one retry when a listening socket resets mid-probe. */
+const RESET_RETRY_MS = 100;
+
 const reachable = async (url: string, headers?: Record<string, string>) => {
 	try {
 		return (await fetch(url, { signal: AbortSignal.timeout(800), headers })).ok;
@@ -32,37 +40,96 @@ const reachable = async (url: string, headers?: Record<string, string>) => {
 	}
 };
 
-/** What /status says with this token, or nothing when it does not take it. */
-const statusOf = async (base: string, token: string): Promise<Record<string, unknown> | undefined> => {
+/**
+ * Whether anything is listening on `host:port`. The kernel completes the TCP handshake into the
+ * listen backlog even while Node's event loop is blocked, whereas a free port, unknown host, or
+ * unassigned address fails without being mistaken for a busy daemon.
+ */
+export const portHeld = (host: string, port: number, timeoutMs = CONNECT_TIMEOUT_MS): Promise<boolean> => {
+	if (port <= 0) return Promise.resolve(false);
+	return new Promise((resolve) => {
+		let settled = false;
+		const finish = (held: boolean) => {
+			if (settled) return;
+			settled = true;
+			socket.destroy();
+			resolve(held);
+		};
+		const socket = net.createConnection({ host, port });
+		socket.setTimeout(timeoutMs);
+		socket.once("connect", () => finish(true));
+		socket.once("timeout", () => finish(false));
+		socket.once("error", () => finish(false));
+	});
+};
+
+type ProbeReply = { kind: "response"; res: Response } | { kind: "timeout" } | { kind: "error" };
+
+const isTimeout = (err: unknown): boolean =>
+	Boolean(err && typeof err === "object" && ((err as { name?: unknown }).name === "TimeoutError" || isTimeout((err as { cause?: unknown }).cause)));
+
+const fetchBefore = async (url: string, deadline: number, headers?: Record<string, string>): Promise<ProbeReply> => {
+	const left = deadline - Date.now();
+	if (left <= 0) return { kind: "timeout" };
 	try {
-		const res = await fetch(`${base}/status`, { signal: AbortSignal.timeout(800), headers: { authorization: `Bearer ${token}` } });
-		if (!res.ok) return undefined;
-		const body = await res.json().catch(() => ({}));
-		return body && typeof body === "object" ? body : {};
-	} catch {
-		return undefined;
+		return { kind: "response", res: await fetch(url, { signal: AbortSignal.timeout(left), headers }) };
+	} catch (err) {
+		return isTimeout(err) ? { kind: "timeout" } : { kind: "error" };
 	}
 };
 
+/** Probes a listening port under a shared deadline, retrying once on a non-timeout socket error. */
+const askListening = async (url: string, deadline: number, headers?: Record<string, string>): Promise<ProbeReply> => {
+	const first = await fetchBefore(url, deadline, headers);
+	if (first.kind !== "error") return first;
+	const wait = Math.min(RESET_RETRY_MS, Math.floor((deadline - Date.now()) / 2));
+	if (wait <= 0) return first;
+	await new Promise((r) => setTimeout(r, wait));
+	return fetchBefore(url, deadline, headers);
+};
+
+const wrongDaemonError = (base: string, cfg: PineConfig) =>
+	new Error(`something answers on ${base}, but it is not the pine of ${cfg.home}: it does not take this home's token. Another pine home uses the same port. Stop that one, or give this home a different port ("http": { "port": ... } in ${path.join(cfg.home, "pine.json")}).`);
+
+const busyDaemonError = (base: string) =>
+	new Error(`${base} did not answer in time (the daemon may be busy or stuck). Try again in a moment.`);
+
+const controlHost = (cfg: PineConfig) => (cfg.http && cfg.http.host !== "0.0.0.0" ? cfg.http.host : "127.0.0.1");
+
 /** Where a home's control API is reached from the same machine. */
-export const controlBase = (cfg: PineConfig) => `http://${cfg.http && cfg.http.host !== "0.0.0.0" ? cfg.http.host : "127.0.0.1"}:${cfg.http ? cfg.http.port : 0}`;
+export const controlBase = (cfg: PineConfig) => `http://${controlHost(cfg)}:${cfg.http ? cfg.http.port : 0}`;
 
 /**
  * The daemon of this home: the one that runs, or one started in this process (logging to
  * data/pine.log), which `stop` ends again.
  */
-export async function ensureDaemon(cfg: PineConfig): Promise<Service> {
-	if (!cfg.http) throw new Error('a UI needs the control API; remove "http": false from pine.json');
+export async function ensureDaemon(cfg: PineConfig, attachTimeoutMs = ATTACH_TIMEOUT_MS): Promise<Service> {
+	const httpCfg = cfg.http;
+	if (!httpCfg) throw new Error('a UI needs the control API; remove "http": false from pine.json');
 	const base = controlBase(cfg);
-	if (await reachable(`${base}/health`)) {
-		// Something answers. It is this home's daemon only if it takes this home's token: a second
-		// home with the same port has a pine of its own there, and that one is not to be driven.
+	if (await portHeld(controlHost(cfg), httpCfg.port)) {
+		// Something listens on the port. Confirm /health and this home's token under one shared
+		// deadline so a busy event loop attaches instead of falling through to EADDRINUSE.
+		const deadline = Date.now() + attachTimeoutMs;
+		const health = await askListening(`${base}/health`, deadline);
+		if (health.kind === "timeout") throw busyDaemonError(base);
+		if (health.kind === "error") throw wrongDaemonError(base, cfg);
+		const healthOk = health.res.ok;
+		await health.res.body?.cancel().catch(() => {});
+		if (!healthOk) throw wrongDaemonError(base, cfg);
+
 		const tokenFile = path.join(cfg.dataDir, "http-token");
-		const token = cfg.http.token ?? (fs.existsSync(tokenFile) ? fs.readFileSync(tokenFile, "utf8").trim() : "");
-		const status = token ? await statusOf(base, token) : undefined;
-		if (!status) {
-			throw new Error(`something answers on ${base}, but it is not the pine of ${cfg.home}: it does not take this home's token. Another pine home uses the same port. Stop that one, or give this home a different port ("http": { "port": ... } in ${path.join(cfg.home, "pine.json")}).`);
+		const token = httpCfg.token ?? (fs.existsSync(tokenFile) ? fs.readFileSync(tokenFile, "utf8").trim() : "");
+		if (!token) throw wrongDaemonError(base, cfg);
+		const statusReply = await askListening(`${base}/status`, deadline, { authorization: `Bearer ${token}` });
+		if (statusReply.kind === "timeout") throw busyDaemonError(base);
+		if (statusReply.kind === "error") throw new Error(`${base} stopped answering before confirming its token. Try again in a moment.`);
+		if (!statusReply.res.ok) {
+			await statusReply.res.body?.cancel().catch(() => {});
+			throw wrongDaemonError(base, cfg);
 		}
+		const body = await statusReply.res.json().catch(() => ({}));
+		const status = body && typeof body === "object" ? (body as Record<string, unknown>) : {};
 		// The daemon's own word, never this process's version: it may be another pine's.
 		const version = typeof status.version === "string" ? status.version : undefined;
 		return { base, token, mode: "attached", started: false, version, stop: async () => {} };
