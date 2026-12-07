@@ -5,9 +5,9 @@ import path from "node:path";
 import { test } from "node:test";
 import { ConfigError, effectiveMcp, loadConfig } from "../src/config.ts";
 import { Limiter } from "../src/limiter.ts";
-import { Kv, openDb, TaskStore } from "../src/store.ts";
+import { Bus, Kv, openDb, TaskStore } from "../src/store.ts";
 import { parseCron } from "../src/timers.ts";
-import { callTiming, matchWhen, parseDuration, render, renderDeep, speedOf, speedText, topicMatches } from "../src/util.ts";
+import { callTiming, createLogger, matchWhen, parseDuration, render, renderDeep, speedOf, speedText, topicMatches } from "../src/util.ts";
 import { harness, sleep } from "./support/harness.ts";
 
 test("topic patterns follow MQTT rules", () => {
@@ -155,6 +155,60 @@ test("events are stored, delivered by pattern, and a failing subscriber does not
 	assert.throws(() => bus.publish("cam/+/x"));
 	assert.ok(h.logs.some((l) => l.includes("boom")));
 	await h.close();
+});
+
+test("event queries find matches past any number of other rows, and an exact topic is matched exactly", (t) => {
+	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pine-events-"));
+	const db = openDb(dir);
+	t.after(() => {
+		db.close();
+		fs.rmSync(dir, { recursive: true, force: true });
+	});
+	const bus = new Bus(db, createLogger("silent"));
+	const ids = (q: Parameters<Bus["query"]>[0]) => bus.query(q).map((e) => e.id);
+	const noise = (topic: string, n = 50) => {
+		for (let i = 0; i < n; i++) bus.publish(topic);
+	};
+	const start = bus.publish("start").id;
+	noise("cam/a/idle");
+	const old = [bus.publish("cam/a/motion", { n: 1 }).id, bus.publish("cam/b/motion", { n: 2 }).id];
+	noise("cam/b/idle");
+	noise("a/bc");
+	noise("a/b/c");
+	const exact = bus.publish("a/b").id;
+	noise("pq", 1);
+	const root = bus.publish("p").id;
+	noise("pq", 1);
+	const child = bus.publish("p/q").id;
+	assert.deepEqual(ids({ topic: "cam/+/motion", after: start, limit: 2 }), old, "forward");
+	assert.deepEqual(bus.query({ topic: "cam/+/motion", limit: 2 }).map((e) => [e.id, e.payload]), [[old[0], { n: 1 }], [old[1], { n: 2 }]], "latest, oldest first, with payloads");
+	assert.deepEqual(ids({ topic: "p/#", after: start }), [root, child], "trailing # matches the parent topic, not a sibling sharing its letters");
+	assert.deepEqual(ids({ topic: "a/b", after: start }), [exact]);
+
+	// %, _ and \ in a topic are literal characters, not wildcards of SQL.
+	const literal = ["a%c", "a_c", "a\\c"].map((s) => {
+		bus.publish(`${s.replace(/[^a-z]/g, "z")}/x`);
+		bus.publish(`${s.replace(/[^a-z]/g, "")}/x`);
+		return [s, bus.publish(`${s}/x`).id] as const;
+	});
+	for (const [s, id] of literal) {
+		assert.deepEqual(ids({ topic: `${s}/+`, after: start }), [id], `${s}/+`);
+		assert.deepEqual(ids({ topic: `${s}/x`, after: start }), [id], `${s}/x`);
+	}
+
+	// Limits: none below 1, the default for what is not a number, at most 1000.
+	noise("many/x", 1001);
+	assert.deepEqual(bus.query({ topic: "many/+", limit: 0 }), []);
+	assert.deepEqual(bus.query({ topic: "many/+", limit: -1 }), []);
+	assert.equal(bus.query({ topic: "many/+", limit: Number.NaN }).length, 100);
+	assert.equal(bus.query({ topic: "many/+", limit: 5000 }).length, 1000);
+	assert.equal(bus.query({ topic: "many/x", limit: 5000 }).length, 1000);
+
+	// A scan that stopped at its limit leaves nothing open: writes, queries and VACUUM go on.
+	assert.equal(bus.query({ topic: "many/#", limit: 1 }).length, 1);
+	const later = bus.publish("many/y").id;
+	assert.deepEqual(ids({ topic: "many/+", limit: 1 }), [later]);
+	db.exec("VACUUM");
 });
 
 test("shared state: writes are events, deletes work, patterns list", async () => {
