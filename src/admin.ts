@@ -204,17 +204,25 @@ export function checkAgentChange(cfg: PineConfig, agent: AgentConfig, change: Ag
 	}
 	if (change.context !== undefined) {
 		if (!Array.isArray(change.context) || change.context.some((p) => typeof p !== "string" || !p.trim())) throw new Error('"context" is a list of instruction files, for example ["~/notes/house.md"]; an empty list takes them away');
-		const files = [...new Set(change.context.map((p) => p.trim()))];
-		// What the loader would skip is refused here, before anything is written: each a file that is there, as agent.json resolves it.
-		for (const p of files) {
+		// Deduplicate by resolved path (keeping the first raw entry) and refuse anything the loader would skip before writing.
+		const seen = new Set<string>();
+		const files: string[] = [];
+		const resolved: string[] = [];
+		for (const entry of change.context) {
+			const p = entry.trim();
 			const file = resolvePath(p, agent.dir);
+			const key = path.resolve(file);
+			if (seen.has(key)) continue;
 			let isFile = false;
 			try {
 				isFile = fs.statSync(file).isFile();
 			} catch {}
 			if (!isFile) throw new Error(`${file} is not a file. Give a file that is there`);
+			seen.add(key);
+			files.push(p);
+			resolved.push(file);
 		}
-		lines.push(`more instruction files: ${agent.context.join(", ") || "none"} -> ${files.map((p) => resolvePath(p, agent.dir)).join(", ") || "none"}`);
+		lines.push(`more instruction files: ${agent.context.join(", ") || "none"} -> ${resolved.join(", ") || "none"}`);
 		steps.push((raw) => {
 			if (files.length) raw.context = files;
 			else delete raw.context;

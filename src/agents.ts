@@ -3575,6 +3575,13 @@ export class AgentManager {
 		const needsModels = change.model !== undefined && change.model !== "default" && change.model !== "";
 		const checked = checkAgentChange(this.cfg, agent, change, needsModels ? await this.availableModels() : []);
 		applyAgentChange(this.cfg, agent, checked);
+		if (change.context !== undefined) {
+			// Context files changed: drop any cached HTTP head so steady() takes the updated list in full
+			// (removals and additions alike), while keeping `files` for open ACP sessions' notes.
+			for (const [key, kept] of this.kv.entries<{ files?: Record<string, string> } | null>(`prefix:${agentId}:`)) {
+				this.kv.set(key, kept?.files ? { files: kept.files } : null);
+			}
+		}
 		await this.refreshSessions(change.delegates ? undefined : [agentId]);
 		this.log.info(`agent ${agentId} updated: ${checked.lines.join("; ")}`);
 		return { lines: checked.lines, warnings: checked.warnings };
@@ -7565,7 +7572,8 @@ export class AgentManager {
 		const fixed = text(payload.messages[at].content)
 			.replace(/\n*<project_context>[\s\S]*<\/project_context>\n*/, "\n\n")
 			.replace(/\n*<cwd>[\s\S]*?<\/cwd>\n*/, (m) => (cwd.push(m.trim()), "\n\n"));
-		const files = Object.entries(this.fileTexts(agent, live.folder));
+		const nowFiles = this.fileTexts(agent, live.folder);
+		const files = Object.entries(nowFiles);
 		if (files.length) own.push(`<project_context>\n${["Project-specific instructions and guidelines:", ...files.map(([file, content]) => `<project_instructions path="${file}">\n${content}\n</project_instructions>`)].join("\n\n")}\n</project_context>`);
 		own.push(...cwd);
 		const headNow = own.length ? `<instructions>\n${own.join("\n\n")}\n</instructions>` : "";
@@ -7579,9 +7587,9 @@ export class AgentManager {
 			// A memory that was rewritten is said in the note as it now reads (changedFiles), and the conversation goes
 			// on from where the model server has it. A rule that was changed or taken back is another matter: the files
 			// are taken anew, which has the conversation read again once, so that the old rule is not in front of the model.
-			const rewritten = kept ? Object.entries(kept.files).some(([f, was]) => this.retakes(f, was, this.readOr(f))) : false;
+			const rewritten = kept ? Object.entries(kept.files).some(([f, was]) => this.retakes(f, was, nowFiles[f])) : false;
 			if (kept && typeof kept.head === "string" && kept.key === key && kept.began === began && !rewritten) head = kept.head;
-			else this.kv.set(name, { key, began, head: headNow, files: this.fileTexts(agent, live.folder) });
+			else this.kv.set(name, { key, began, head: headNow, files: nowFiles });
 		}
 		// What a conversation of this agent declares and is told is what its sub-agents are declared and told too, to the
 		// letter: then a sub-agent begins where the model server has already read, and only its task is new.
@@ -7883,14 +7891,6 @@ export class AgentManager {
 			} catch {
 				// read again when the note is made
 			}
-		}
-	}
-
-	private readOr(file: string): string | undefined {
-		try {
-			return fs.readFileSync(file, "utf8");
-		} catch {
-			return undefined;
 		}
 	}
 
