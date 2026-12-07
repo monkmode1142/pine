@@ -705,6 +705,50 @@ test("boards: control API lists briefs without text, manages items, and pine/boa
 	await h.close();
 });
 
+test("boards: settling or removing a task or its board stops the task's sub-agent without giving the task out again", async () => {
+	const h = await harness({ agents: { main: { agent: { subagents: { maxParallel: 1 } } } } });
+	const { boards } = h.pine.agents;
+	const b = boards.ensure("local", "main", "work", "");
+	boards.post(b, { kind: "task", text: "slow @@REF:slow@@", by: "owner", trust: "owner" });
+	let release = false;
+	h.mock.state.scripts.slow = [{ until: () => release, text: "too late" }];
+	const working = h.pine.agents.run({ agent: "main", session: "work", prompt: mockMsg([{ tools: [call("subagent", { pool: true, tasks: [] })] }]), ...owner });
+	await until(() => boards.item(1)!.state === "taken", 5000, "task taken");
+	const worker = boards.item(1)!.run!;
+	await until(() => h.mock.state.requests.some((q: any) => JSON.stringify(q.body.messages).includes("task #1")), 5000, "worker at model");
+	h.pine.agents.boardAct(1, "done", "settled by owner");
+	assert.deepEqual([boards.item(1)!.state, boards.item(1)!.result, boards.item(1)!.run], ["done", "settled by owner", undefined]);
+	await until(() => h.pine.tasks.get(worker)!.status === "cancelled", 5000, "worker cancelled");
+	release = true;
+	await working;
+	assert.deepEqual([boards.item(1)!.state, boards.item(1)!.result], ["done", "settled by owner"]);
+
+	// A sub-agent still waiting to start ends at once, after the board change: the task is not given out a second time on the way.
+	const changes: any[] = [];
+	h.pine.bus.subscribe("pine/board", (e) => void changes.push(e.payload));
+	const queue = (board: typeof b, text: string) => {
+		const item = boards.post(board, { kind: "task", text, by: "owner", trust: "owner" });
+		const queued = h.pine.tasks.insert({ agent: "main", session: "_t1", kind: "subagent", prompt: text, status: "pending", priority: 0, created: Date.now(), hops: 0, depth: 1, meta: { boardTask: item.id } });
+		boards.claim(board, { id: item.id, holder: "main", run: queued.id });
+		return [item.id, queued.id];
+	};
+	for (const action of ["done", "remove", "reopen", "answer"]) {
+		const [id, queued] = queue(b, action);
+		h.pine.agents.boardAct(id, action, action === "answer" ? "this one" : undefined);
+		assert.equal(h.pine.tasks.get(queued)!.status, "cancelled", action);
+	}
+	// Removing the whole board does the same, and tells of nothing on it but its removal.
+	const gone = boards.ensure("local", "main", "gone", "");
+	const [, queued] = queue(gone, "gone");
+	h.pine.agents.boardRemove(gone.id);
+	assert.equal(h.pine.tasks.get(queued)!.status, "cancelled");
+	await until(() => changes.some((c) => c.board === gone.id && c.change === "removed"), 5000, "board changes told");
+	const told = changes.filter((c) => c.change !== "posted" && c.change !== "taken");
+	assert.deepEqual(told.map((c) => [c.item ?? `board ${c.board}`, c.change]), [[2, "settled"], [3, "removed"], [4, "released"], [5, "released"], [`board ${gone.id}`, "removed"]]);
+	assert.equal(boards.item(2)!.state, "done");
+	await h.close();
+});
+
 test("boards: board_remove scopes, approvals, sub-agent/untrusted refusal and stopping active workers", async () => {
 	const h = await harness({ pine: { limits: { maxConcurrentRuns: 4 } }, agents: { main: { agent: { subagents: { maxParallel: 2 } } }, helper: {}, open: { agent: { untrusted: { tools: ["read"], board: true } } } } });
 	const asked: any[] = [];
