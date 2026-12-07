@@ -34,7 +34,7 @@ errors are `{ "error": "..." }`. `session` names a conversation and defaults to 
 
 | Request | Purpose |
 |---|---|
-| `POST /agents` `{ id, instructions, description?, color?, model?, tools? }`, `POST /agents/<id>/update` `{ color?, scroll?, instructions?, soul?, tooling?, model?, thinking?, mode?, tools?, delegates?, network?, read?, write?, forget?, listen?, publish?, subagentWait? }`, `POST /agents/<id>/id` `{ agent, to }`, `POST /agents/<id>/erase` `{ agent, keepFiles? }` | Create, change, rename (409 while it works) or remove an agent with everything it has, as `pine agent add`, `update`, `rename`, `remove`. `id` and `erase` repeat the id in `agent` |
+| `POST /agents` `{ id, instructions, description?, color?, model?, tools? }`, `POST /agents/<id>/update` `{ color?, scroll?, instructions?, soul?, tooling?, model?, thinking?, mode?, tools?, delegates?, network?, read?, write?, forget?, listen?, publish?, context?, subagentWait? }`, `POST /agents/<id>/id` `{ agent, to }`, `POST /agents/<id>/erase` `{ agent, keepFiles? }` | Create, change, rename (409 while it works) or remove an agent with everything it has, as `pine agent add`, `update`, `rename`, `remove`. `id` and `erase` repeat the id in `agent` |
 | `GET /agents/<id>/model?session=` | The conversation's effective model (`model`), its per-conversation override (`override`, if set), and `modelProblem` if it cannot answer |
 | `POST /agents/<id>/model` `{ model, session? }` | With `session`: sets that conversation's model (`null` goes back to the agent's default), leaving other conversations unchanged. Without `session`: sets and saves the agent's default model |
 | `GET /agents/<id>/thinking?session=` | The conversation's effective reasoning level (`thinking`) and its per-conversation override (`override`, if set) |
@@ -181,7 +181,7 @@ you: whoever has the token is you. Each POST matches the tool or command named.
 | `POST /settings` `{ key, value }` | Changes one (`set_setting`); `"default"` removes it. Answers `{ key, now, live }` |
 | `GET /themes` | Themes of the `themes` folder with colors, the one in force (`theme`), `chosen` |
 | `GET /views`, `GET /views/<name>` | Views (`views`, `view`, `chosen`), and one view's code without types ([views.md](views.md)) |
-| `GET /agents/<id>/detail` | `{ id, main, description, color?, scroll, workspace, dir, model?, defaultModel, thinking, mode, tools, allTools, delegates, listen, publish, network, read, write, holdings, files }`; `files` has `instructions`, `soul`, `tooling`, `memory`, `rules`. Change with `POST /agents/<id>/update` |
+| `GET /agents/<id>/detail` | `{ id, main, description, color?, scroll, workspace, dir, model?, defaultModel, thinking, mode, tools, allTools, delegates, listen, publish, context, network, read, write, holdings, files }`; `files` has `instructions`, `soul`, `tooling`, `memory`, `rules`; `context` is the further instruction files of `agent.json`, as full paths. Change with `POST /agents/<id>/update`, where `context` is the whole new list (each file must exist; `[]` takes them away) |
 | `GET /shared`, `POST /shared` `{ name, text }` | The files for all agents (`AGENTS.md`, `TOOLS.md`, `USER.md`) as `{ name, about, text }`, and replacing one |
 | `GET /skills` | Every skill with its `instructions` |
 | `GET /skills/unread` | The `SKILL.md` files that are not loaded: `{ file, why, scope, managed, agent?, session? }` |

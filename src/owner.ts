@@ -335,7 +335,7 @@ export class OwnerApi {
 			return {
 				id: a.id, main: a.id === mainAgentId(cfg), description: purposeOf(a), ...(a.color ? { color: a.color } : {}), ...(a.initials ? { initials: a.initials } : {}), scroll: a.scroll, workspace: a.workspace, designsDir: agentDesignsDir(a), dir: a.dir,
 				...(a.model ? { model: a.model } : {}), defaultModel: cfg.defaults.model, thinking: a.thinking, mode: a.mode,
-				tools: a.tools ?? AGENT_TOOLS, allTools: AGENT_TOOLS, delegates: a.delegates, listen: a.listen, publish: a.publish, subagents: a.subagents.enabled, ...(a.subagents.ownWait ? { subagentWait: a.subagents.ownWait } : {}), defaultSubagentWait: cfg.defaults.subagentWait, cleanup: a.cleanup, defaultCleanup: { ...Object.fromEntries(CLEANUP_KEYS.map((k) => [k, cfg.cleanup[k]])), tidy: cfg.cleanup.tidy }, network: a.sandbox.network === true, read: a.sandbox.read, write: a.sandbox.write,
+				tools: a.tools ?? AGENT_TOOLS, allTools: AGENT_TOOLS, delegates: a.delegates, listen: a.listen, publish: a.publish, context: a.context, subagents: a.subagents.enabled, ...(a.subagents.ownWait ? { subagentWait: a.subagents.ownWait } : {}), defaultSubagentWait: cfg.defaults.subagentWait, cleanup: a.cleanup, defaultCleanup: { ...Object.fromEntries(CLEANUP_KEYS.map((k) => [k, cfg.cleanup[k]])), tidy: cfg.cleanup.tidy }, network: a.sandbox.network === true, read: a.sandbox.read, write: a.sandbox.write,
 				holdings: { ...this.manager.holdings(a.id, { files: q.get("brief") !== "1" }), routes: cfg.routes.filter((r) => r.agent === a.id).map((r) => r.name) },
 				files: Object.fromEntries(Object.entries(files).filter(([, text]) => text !== undefined)),
 			};

@@ -1043,6 +1043,41 @@ test("agent publish patterns update live through the control API, appear in deta
 	}
 });
 
+test("agent context files update live through the control API, appear in detail, and reject missing files and folders without writing", async () => {
+	const h = await harness({ pine: { http: { port: 0 } }, agents: { main: {}, helper: {} } });
+	const a = api(h);
+	const agentJson = path.join(h.home, "agents", "helper", "agent.json");
+	const notes = path.join(h.home, "agents", "helper", "house.md");
+	fs.writeFileSync(notes, "MARKER-HOUSE-NOTES\n");
+	// What the open conversation is given this turn: its system prompt and the message, where a new instruction file is told.
+	const prompt = async () => {
+		await h.pine.agents.run({ agent: "helper", prompt: "ping", trust: "owner" });
+		const req = h.mock.state.requests.at(-1);
+		return h.system(req) + JSON.stringify(req.body.messages.at(-1).content);
+	};
+	try {
+		assert.deepEqual((await a.get("/agents/helper/detail")).body.context, []);
+		assert.ok(!(await prompt()).includes("MARKER-HOUSE-NOTES"), "the open conversation has no context file yet");
+
+		const before = fs.readFileSync(agentJson, "utf8");
+		for (const bad of ["house.md", ["missing.md"], ["."], [""], [1]]) assert.equal((await a.post("/agents/helper/update", { context: bad })).status, 400, `context=${JSON.stringify(bad)}`);
+		assert.equal(fs.readFileSync(agentJson, "utf8"), before);
+
+		// Relative to the agent's folder, as agent.json has it; the open conversation reads it on its next turn.
+		assert.equal((await a.post("/agents/helper/update", { context: ["house.md"] })).status, 200);
+		assert.deepEqual(json(agentJson).context, ["house.md"]);
+		assert.deepEqual((await a.get("/agents/helper/detail")).body.context, [notes]);
+		assert.ok((await prompt()).includes("MARKER-HOUSE-NOTES"));
+
+		assert.equal((await a.post("/agents/helper/update", { context: [] })).status, 200);
+		assert.equal(json(agentJson).context, undefined);
+		assert.deepEqual((await a.get("/agents/helper/detail")).body.context, []);
+		assert.ok(!(await prompt()).includes("MARKER-HOUSE-NOTES"));
+	} finally {
+		await h.close();
+	}
+});
+
 test("routes expose whenBusy and reply through the control API and validate inputs", async () => {
 	const h = await harness({ pine: { http: { port: 0 } }, agents: { main: {}, worker: {} } });
 	const a = api(h);
