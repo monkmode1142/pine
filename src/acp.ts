@@ -1662,7 +1662,7 @@ export function harnessEnv(own: string, entry: AcpEntry): NodeJS.ProcessEnv {
 /** Whether a tool call a program announced is one of pine's, by the names programs give an MCP server's tools. */
 function pineTool(sess: Sess, title: unknown): boolean {
 	if (typeof title !== "string") return false;
-	const m = title.match(/^(?:Run )?(?:mcp__pine__|mcp_pine_|pine__|pine_|pine\.|pine\/|pine: ?)([A-Za-z0-9_-]+)$/) ?? title.match(/^([A-Za-z0-9_-]+) \(pine MCP Server\)$/);
+	const m = title.match(/^(?:mcp__pine__|(?:Run )?mcp_pine_|pine__|pine_|pine\.|pine\/|pine: ?)([A-Za-z0-9_-]+)$/) ?? title.match(/^([A-Za-z0-9_-]+) \(pine MCP Server\)$/);
 	return Boolean(m && sess.tools.some((t) => t.name === m[1]));
 }
 

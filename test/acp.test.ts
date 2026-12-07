@@ -203,12 +203,15 @@ test("acp: a program that asks before it calls one of pine's tools (Antigravity)
 	assert.equal(h.pine.agents.outsideMark("main", "s"), undefined);
 	// Antigravity 1.5.25 (native `agy acp`) titles the same call "Run mcp_pine_<tool>".
 	const v = await h.pine.agents.run({ agent: "main", session: "v", trust: "owner", prompt: `look ${acp([{ call: "manual", args: { query: "acp" }, asks: "Run mcp_pine_manual" }, { say: "read: {{result}}" }])}` });
+	assert.equal(v.status, "done", v.error ?? "");
 	assert.deepEqual(record(h).filter((e) => e.kind === "permission").at(-1).outcome, { outcome: { outcome: "selected", optionId: "yes" } });
 	assert.equal(record(h).filter((e) => e.kind === "result").at(-1)?.isError, false, "the call reached pine's tool");
 	assert.doesNotMatch(v.text, /tool of its own/);
-	// A name that is not one of pine's tools stays its own, and is refused.
-	const n = await h.pine.agents.run({ agent: "main", session: "s", trust: "owner", prompt: `other ${acp([{ ask: { title: "pine_rm_everything", kind: "other" } }, { say: "ok" }])}` });
+	assert.equal(h.pine.agents.outsideMark("main", "v"), undefined);
+	// A name that is not one of pine's tools, or a "Run <cmd>" shell title for another prefix, stays its own and is refused.
+	const n = await h.pine.agents.run({ agent: "main", session: "s", trust: "owner", prompt: `other ${acp([{ ask: { title: "pine_rm_everything", kind: "other" } }, { ask: { title: "Run pine/bash", kind: "execute" } }, { say: "ok" }])}` });
 	assert.match(n.text, /asked to use a tool of its own, "pine_rm_everything", and was refused/);
+	assert.match(n.text, /asked to use a tool of its own, "Run pine\/bash", and was refused/);
 	// One of pine's tools that it announced and ended without calling the bridge (a call beside the one that ended
 	// the step) ran nothing, under Antigravity's name for it or Claude Agent's.
 	const q = await h.pine.agents.run({ agent: "main", session: "q", trust: "owner", prompt: `dropped ${acp([{ native: { title: "pine_manual", kind: "other" } }, { native: { title: "pine: manual", kind: "other" } }, { native: { title: "Run mcp_pine_manual", kind: "other" } }, { say: "ok" }])}` });
