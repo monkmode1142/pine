@@ -6,7 +6,7 @@ import { test } from "node:test";
 import { promisify } from "node:util";
 import { loadConfig, purposeOf } from "../src/config.ts";
 import os from "node:os";
-import { addServer, listServers, piMcp, removeServer, serverStates, splitCommand } from "../src/mcp-config.ts";
+import { addServer, callerFetch, listServers, piMcp, removeServer, serverStates, splitCommand } from "../src/mcp-config.ts";
 import { sandboxAvailable } from "../src/security.ts";
 import { harness, mockMsg, until } from "./support/harness.ts";
 import { httpMcp } from "./support/http-mcp.ts";
@@ -134,6 +134,30 @@ test("pine mcp: add, list and remove from the shell, applied to a running daemon
 	assert.deepEqual(mcpTools(h, h.mock.state.requests.at(-1)), ["mcp__open__lookup"]);
 	await assert.rejects(() => pine("login", "nope"), /nope/);
 	await h.close();
+});
+
+test("a server on this computer is told which agent, conversation and task calls, and the configuration cannot say otherwise", async (t) => {
+	const stub = await httpMcp({ token: "k" });
+	t.after(() => stub.close());
+	const headers = { Authorization: "Bearer k", "x-pine-agent": "someone-else", "X-PINE-SESSION": "other", "X-Pine-Task": "1" };
+	const h = await harness({ agents: { main: { agent: { mcp: { near: { url: stub.url, headers } } } } } });
+	const ask = () => h.pine.agents.run({ agent: "main", session: "s", prompt: mockMsg([{ tools: [call("mcp__near__lookup", { q: "x" })] }]), ...owner });
+	// Two turns of one conversation share the connection; each call names the task it ran in.
+	const ids = [(await ask()).id, (await ask()).id];
+	const called = stub.calls.filter((c) => c.method === "tools/call");
+	assert.deepEqual(called.map((c) => c.caller), ids.map((id) => ({ agent: "main", session: "s", task: String(id) })));
+	assert.ok(called.every((c) => c.auth === "Bearer k"), "the server's own key still goes along");
+	await h.close();
+});
+
+test("caller headers go only to loopback addresses, and a remote server's headers go as configured", async () => {
+	const sent: Array<Record<string, string>> = [];
+	const send = callerFetch(() => ({ agent: "main", session: "s" }), async (_url, init) => (sent.push(Object.fromEntries(new Headers(init?.headers))), new Response()));
+	const near = ["http://localhost:1/mcp", "http://127.1.2.3:1/mcp", "http://[::1]:1/mcp", "http://[0:0:0:0:0:0:0:1]:1/mcp"];
+	const far = ["https://mcp.example.com/mcp", "http://10.0.0.2/mcp", "http://127.0.0.1.example.com/mcp"];
+	for (const url of [...near, ...far]) await send(url, { headers: { "X-Pine-Agent": "mine", "X-Pine-Task": "7" } });
+	const seen = sent.map((h) => [h["x-pine-agent"], h["x-pine-session"], h["x-pine-task"]]);
+	assert.deepEqual(seen, [...near.map(() => ["main", "s", undefined]), ...far.map(() => ["mine", undefined, "7"])]);
 });
 
 test("a server's timeout sets how long one of its calls may take", async (t) => {

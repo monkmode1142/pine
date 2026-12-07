@@ -80,7 +80,7 @@ client takes an `oauth` block (`clientId`, `clientSecret`, `callbackPort`, `clie
 | Key | Meaning |
 |---|---|
 | `command`, `args`, `env`, `cwd` | A local server (stdio); each conversation runs its own copy. |
-| `url`, `headers` | A remote server (streamable HTTP). `headers` also go with a `download` of a link its tools returned, never for a `taints` server. |
+| `url`, `headers` | A remote server (streamable HTTP). `headers` also go with a `download` of a link its tools returned, never for a `taints` server. A server on this computer (`localhost`, `127.x.x.x`, `[::1]`) also gets `X-Pine-Agent`, `X-Pine-Session` and `X-Pine-Task` (the task id, while one runs) with every request; pine sets them, whatever `headers` say. They name the caller but are not authentication: any local process can send them, so a server that must authenticate callers still needs its own key or token. |
 | `exposure` | `direct` (default), `codemode` (one scripting tool), `deferred` (searchable; for many tools), `hidden`. |
 | `toolExposure` | Per tool, e.g. `{ "delete_*": "hidden" }`. |
 | `description` | One sentence on what it offers. |

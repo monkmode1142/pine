@@ -93,6 +93,12 @@ export function publicOnlyAgent(timeoutMs: number, allowPrivate = false): Agent 
 	});
 }
 
+/** This computer itself, by a host as a URL writes it: `localhost`, 127.x.x.x or `[::1]`. */
+export const isLoopback = (host: string) => {
+	const h = host.replace(/^\[|\]$/g, "").toLowerCase();
+	return h === "localhost" || (net.isIPv4(h) && h.startsWith("127.")) || parseIPv6(h)?.join() === "0,0,0,0,0,0,0,1";
+};
+
 /** Names that say by themselves that they are on this computer or the local network. */
 export const isLocalName = (host: string) => host === "localhost" || host.endsWith(".localhost") || host.endsWith(".local") || host.endsWith(".internal");
 

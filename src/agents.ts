@@ -36,7 +36,7 @@ import { type Bookmark, bookmarkList, MAX_BOOKMARKS, readBookmark, remapBookmark
 import { Denials, fromOutput, gather, looksFailed, reaches, sortDenials, there, type Want, wantKey, wantText } from "./access.ts";
 import type { Bus, Kv, State, TaskStore } from "./store.ts";
 import { asksAtEnd, type Board, type BoardItem, type Boards, verdictOf } from "./boards.ts";
-import { editJson, removeServer } from "./mcp-config.ts";
+import { callerTransports, editJson, removeServer } from "./mcp-config.ts";
 import { fetchToFile, localTarget } from "./net.ts";
 import { APP_LOOK, appTarget, computerSession } from "./computer.ts";
 import { sandboxedFileTools, sandboxExec, sniffImage } from "./sandbox-fs.ts";
@@ -6041,7 +6041,9 @@ export class AgentManager {
 		const hasMcp = Object.keys(profile.mcp).length > 0;
 		// Families (src/catalogue.ts): one declared tool per group of tools.
 		const fam = short(live.trust) ? families({ servers: Object.entries(profile.mcp).map(([name, server]) => ({ name, namespace: mcpNamespace(name), kind: server.pine, about: server.description })), leaf: profile.leaf }) : undefined;
-		const extensionFactories: any[] = [...(fam ? [fam.extension] : []), ...(hasMcp ? [createCodemodeExtension(), createToolSearchExtension(), createMcpExtension({ loadConfig: () => ({ servers: [], errors: [] }), openUrl: () => {} } as any)] : []), core];
+		// A server on this computer is told, with each request, which agent, conversation and task it is for.
+		const createTransport = hasMcp ? await callerTransports(() => ({ agent: agent.id, session: this.permKey(agent.id, live), task: live.current?.task.id })) : undefined;
+		const extensionFactories: any[] = [...(fam ? [fam.extension] : []), ...(hasMcp ? [createCodemodeExtension(), createToolSearchExtension(), createMcpExtension({ loadConfig: () => ({ servers: [], errors: [] }), openUrl: () => {}, createTransport } as any)] : []), core];
 		const excludeTools = BUILTIN_TOOLS.filter((t) => !profile.tools.includes(t));
 		const own = pineTools(this, agent, live, profile);
 		// A sub-agent is declared what its conversation is declared (steady()), so that the model server

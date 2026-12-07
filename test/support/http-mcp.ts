@@ -9,7 +9,7 @@ import http from "node:http";
  */
 const NEXT = "This answer is not the file, and you do not have it yet. Do not put `url` into your reply as a link, picture or sound: it will not load there. Step 1: save the file with your download tool (url: the `url` below, path: the `file` name). Step 2: play, show or attach the copy you saved. Only to use it in another tool of this server, pass `file` and skip the download.";
 export async function httpMcp(opts: { token?: string; readOnly?: boolean; delayMs?: number; files?: Record<string, Buffer>; redirects?: Record<string, string>; filesNeedToken?: boolean; picture?: Buffer; /** A third tool, `speak`, which answers as a media server does: the name of this file of the server's and a link to it. */ speak?: string } = {}) {
-	const calls: Array<{ method: string; auth?: string }> = [];
+	const calls: Array<{ method: string; auth?: string; caller: Record<string, string | undefined> }> = [];
 	/** What was asked for under /files, and with which key. */
 	const gets: Array<{ name: string; auth?: string }> = [];
 	const server = http.createServer(async (req, res) => {
@@ -24,7 +24,7 @@ export async function httpMcp(opts: { token?: string; readOnly?: boolean; delayM
 		let raw = "";
 		for await (const c of req) raw += c;
 		const msg = JSON.parse(raw);
-		calls.push({ method: msg.method, auth: req.headers.authorization });
+		calls.push({ method: msg.method, auth: req.headers.authorization, caller: { agent: req.headers["x-pine-agent"] as string | undefined, session: req.headers["x-pine-session"] as string | undefined, task: req.headers["x-pine-task"] as string | undefined } });
 		if (opts.token && req.headers.authorization !== `Bearer ${opts.token}`) return void res.writeHead(401, { "www-authenticate": "Bearer" }).end();
 		if (msg.id === undefined) return void res.writeHead(202).end();
 		const result =

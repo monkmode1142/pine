@@ -2,8 +2,57 @@ import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import type { McpTransportFactory } from "@earendil-works/pi-coding-agent";
+import { type McpFetch, StreamableHttpTransport } from "@earendil-works/pi-mcp";
 import { type McpServerConfig, mcpTaints, type PineConfig, toPiMcp } from "./config.ts";
 import { secretName, unsetEnv } from "./env-file.ts";
+import { isLoopback } from "./net.ts";
+
+/** Who a call to an MCP server is made for: the agent, its conversation, and the task running now, if one is. */
+export interface Caller {
+	agent: string;
+	session: string;
+	task?: number;
+}
+
+/**
+ * A fetch that tells a server on this computer who calls: every request to a loopback address carries
+ * X-Pine-Agent, X-Pine-Session and X-Pine-Task, read at the moment it goes out, in place of whatever the
+ * configuration put under those names. A request to any other address (an OAuth server reached while
+ * signing in) goes out as it was given.
+ */
+export function callerFetch(caller: () => Caller, base: McpFetch = globalThis.fetch): McpFetch {
+	return (input, init = {}) => {
+		if (!isLoopback(new URL(input).hostname)) return base(input, init);
+		const who = caller();
+		const headers = new Headers(init.headers);
+		headers.set("X-Pine-Agent", who.agent);
+		headers.set("X-Pine-Session", who.session);
+		if (who.task === undefined) headers.delete("X-Pine-Task");
+		else headers.set("X-Pine-Task", String(who.task));
+		return base(input, { ...init, headers });
+	};
+}
+
+/**
+ * pi's own transports, with `callerFetch` under those of servers at a loopback address. pi does not
+ * export its default factory, so it is read from pi's file; everything else of it (headers from the
+ * configuration, sign-in) stays pi's. After an upgrade that moves it: pi's transports as they are.
+ */
+let piTransports: Promise<McpTransportFactory | undefined> | undefined;
+export async function callerTransports(caller: () => Caller): Promise<McpTransportFactory | undefined> {
+	piTransports ??= import(new URL("./extensions/mcp/runtime.js", import.meta.resolve("@earendil-works/pi-coding-agent")).href).then(
+		(m) => (typeof m.createDefaultTransport === "function" ? (m.createDefaultTransport as McpTransportFactory) : undefined),
+		() => undefined,
+	);
+	const createDefaultTransport = await piTransports;
+	if (!createDefaultTransport) return undefined;
+	return (entry, cwd, auth) => {
+		const made = createDefaultTransport(entry, cwd, auth);
+		if (!(made instanceof StreamableHttpTransport) || !isLoopback(made.url.hostname)) return made;
+		return new StreamableHttpTransport({ ...made.options, fetch: callerFetch(caller, made.options.fetch) });
+	};
+}
 
 /** Change a JSON configuration file in place, keeping what is not touched (including ${NAME} placeholders). */
 export function editJson(file: string, change: (json: any) => void): void {
