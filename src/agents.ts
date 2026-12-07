@@ -7962,15 +7962,19 @@ export class AgentManager {
 		if (!kept?.files || (!acp && typeof kept.head !== "string")) return [];
 		const now = this.fileTexts(agent, live.folder);
 		const lines: string[] = [];
+		const shared = sharedFiles(this.cfg);
+		const ownDirs = [realish(agent.workspace), realish(agent.dir)];
 		for (const f of new Set([...Object.keys(kept.files), ...Object.keys(now)])) {
 			const was = kept.files[f];
 			const is = now[f];
 			if (was === is) continue;
-			// A file for all agents is named as that: an agent has an AGENTS.md of its own too.
-			const forAll = sharedFiles(this.cfg).includes(f);
-			const name = forAll ? `${path.basename(f)} for all agents` : path.basename(f);
-			const the = forAll ? "the" : "your";
-			const The = forAll ? "The" : "Your";
+			// A file for all agents is named as that, and a file outside the agent's own folders (opened folder or
+			// configured context) keeps its folder path so removing a folder AGENTS.md is not confused with the agent's own.
+			const forAll = shared.includes(f);
+			const external = !forAll && !ownDirs.includes(realish(path.dirname(f)));
+			const name = forAll ? `${path.basename(f)} for all agents` : external ? `${path.basename(f)} in ${path.dirname(f)}` : path.basename(f);
+			const the = forAll || external ? "the" : "your";
+			const The = forAll || external ? "The" : "Your";
 			// The instructions are taken anew with the next request (steady), so nothing is said here.
 			// ACP sessions never run steady(), so every change goes in the note instead.
 			if (!acp && was !== undefined && this.retakes(f, was, is)) continue;
@@ -7984,11 +7988,11 @@ export class AgentManager {
 				lines.push(`${The} ${name} was rewritten since this conversation began. This replaces what you were given of it at the start:\n${is.trim()}`);
 				continue;
 			}
-			if (was === undefined) lines.push(`Your instructions have a new file since this conversation began, ${name}:\n${truncate(is.trim(), 1500)}`);
+			if (was === undefined) lines.push(`Your instructions have a new file since this conversation began, ${name}:\n${acp ? is.trim() : truncate(is.trim(), 1500)}`);
 			else {
 				const old = new Set(was.split("\n").map((l) => l.trim()));
 				const added = is.split("\n").filter((l) => l.trim() && !old.has(l.trim()));
-				if (added.length) lines.push(`New in ${the} ${name} since this conversation began:\n${truncate(added.join("\n"), 1500)}`);
+				if (added.length) lines.push(`New in ${the} ${name} since this conversation began:\n${acp ? added.join("\n") : truncate(added.join("\n"), 1500)}`);
 			}
 		}
 		return lines;

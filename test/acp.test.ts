@@ -1335,7 +1335,7 @@ const countOf = (text: string, token: string): number => text.split(token).lengt
 test("acp: active session receives instruction-file, context-file, reload, and folder updates once without echoing self-writes", { skip }, async (t) => {
 	const projDir = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), "pine-acp-folder-"));
 	t.after(() => fs.rmSync(projDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }));
-	fs.writeFileSync(path.join(projDir, "AGENTS.md"), "# Project\n- FOLDER-RULE-99\n");
+	fs.writeFileSync(path.join(projDir, "AGENTS.md"), `# Project\n- FOLDER-RULE-99\n${"x".repeat(1800)}\n- FOLDER-TAIL-99\n`);
 
 	const h = await harness({
 		files: {
@@ -1345,7 +1345,7 @@ test("acp: active session receives instruction-file, context-file, reload, and f
 		agents: {
 			main: {
 				agent: { model: "acp-standin/default", mode: "auto", context: ["../../shared/principles.md"] },
-				files: { "MEMORY.md": "# Memory\n- Likes tea.\n", "SOUL.md": "# Soul\n- Warm tone.\n" },
+				files: { "AGENTS.md": "# Own\n- OWN-RULE-1.\n", "MEMORY.md": "# Memory\n- Likes tea.\n", "SOUL.md": "# Soul\n- Warm tone.\n" },
 			},
 		},
 	});
@@ -1397,17 +1397,24 @@ test("acp: active session receives instruction-file, context-file, reload, and f
 	assert.equal((await say(`SIX ${acp([{ say: "ok6" }])}`)).status, "done");
 	assert.equal(countOf(prompts().at(-1).text, "Self-written fact."), 0);
 
-	// Opening a folder with AGENTS.md delivers the folder's rules once; leaving removes them once.
+	// Opening a folder with a long AGENTS.md delivers the folder's full rules once; leaving names the folder file, not the agent's own.
 	await h.pine.agents.setFolder("main", "s", projDir);
 	assert.equal((await say(`SEVEN ${acp([{ say: "ok7" }])}`)).status, "done");
-	assert.equal(countOf(prompts().at(-1).text, "FOLDER-RULE-99"), 1, "folder AGENTS.md delivered once");
+	const p7 = prompts().at(-1).text;
+	assert.equal(countOf(p7, "FOLDER-RULE-99"), 1, "folder AGENTS.md delivered once");
+	assert.equal(countOf(p7, "FOLDER-TAIL-99"), 1, "long folder AGENTS.md not truncated at 1500 chars on ACP");
+	assert.ok(p7.includes(`AGENTS.md in ${projDir}`), "folder AGENTS.md identifies its folder");
 	assert.equal((await say(`EIGHT ${acp([{ say: "ok8" }])}`)).status, "done");
 	assert.equal(countOf(prompts().at(-1).text, "FOLDER-RULE-99"), 0, "folder AGENTS.md not repeated");
+	assert.equal(countOf(prompts().at(-1).text, "FOLDER-TAIL-99"), 0, "folder AGENTS.md tail not repeated");
 
 	await h.pine.agents.setFolder("main", "s", null);
 	assert.equal((await say(`NINE ${acp([{ say: "ok9" }])}`)).status, "done");
-	assert.equal(countOf(prompts().at(-1).text, "AGENTS.md"), 1, "removed folder AGENTS.md reported once");
-	assert.equal(countOf(prompts().at(-1).text, "FOLDER-RULE-99"), 0);
+	const p9 = prompts().at(-1).text;
+	assert.equal(countOf(p9, "AGENTS.md"), 1, "removed folder AGENTS.md reported once");
+	assert.ok(p9.includes(`The AGENTS.md in ${projDir} is gone`), "removal names the folder file rather than the agent's own AGENTS.md");
+	assert.ok(!p9.includes("Your AGENTS.md is gone"), "agent's own AGENTS.md is not reported gone");
+	assert.equal(countOf(p9, "FOLDER-RULE-99"), 0);
 	assert.equal((await say(`TEN ${acp([{ say: "ok10" }])}`)).status, "done");
 	assert.equal(countOf(prompts().at(-1).text, "AGENTS.md"), 0);
 });
@@ -1501,4 +1508,53 @@ export default function (pi) {
 	for (const tok of ["<pine-note>", "Added offline.", "Rule v2.", "TICKET-3"]) {
 		assert.equal(countOf(prompts()[6].text, tok), 0, `${tok} not repeated after resume`);
 	}
+});
+
+test("acp: systemPrompt-capable harness receives active deltas once and refreshes via session/resume without duplication", { skip }, async (t) => {
+	const extPath = "ext/dynamic.mjs";
+	const stateFile = "dynamic-state.txt";
+	const h = await harness({
+		files: {
+			...acpFiles(),
+			[stateFile]: "TICKET-A",
+			[extPath]: `import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+export default function (pi) {
+	const file = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "${stateFile}");
+	pi.on("before_agent_start", async (e) => ({ systemPrompt: e.systemPrompt + "\\n\\n<live-tickets>\\n" + fs.readFileSync(file, "utf8").trim() + "\\n</live-tickets>" }));
+}
+`,
+		},
+		agents: {
+			main: {
+				agent: { model: "acp-standin/default", extensions: [`../../${extPath}`] },
+				files: { "MEMORY.md": "# Memory\n- Baseline.\n" },
+			},
+		},
+	});
+	t.after(() => h.close());
+	const say = (text: string) => h.pine.agents.run({ agent: "main", session: "s", trust: "owner", prompt: text });
+	const prompts = () => record(h).filter((e) => e.kind === "prompt");
+
+	// Turn 1: systemPrompt goes in session/new, not duplicated in prompt text.
+	assert.equal((await say(`ONE ${acp([{ say: "ok1" }])}`)).status, "done");
+	assert.ok(record(h).find((e) => e.kind === "new")?.systemPrompt?.content?.[0]?.text.includes("TICKET-A"));
+	assert.equal(countOf(prompts()[0].text, "TICKET-A"), 0);
+
+	// Turn 2: active session receives dynamic delta and MEMORY.md edit once.
+	fs.writeFileSync(path.join(h.home, stateFile), "TICKET-B");
+	fs.appendFileSync(path.join(h.workspace("main"), "MEMORY.md"), "- Mid-session note.\n");
+	assert.equal((await say(`TWO ${acp([{ say: "ok2" }])}`)).status, "done");
+	assert.equal(countOf(prompts()[1].text, "TICKET-B"), 1);
+	assert.equal(countOf(prompts()[1].text, "Mid-session note."), 1);
+
+	// Restart with offline dynamic update: session/resume carries the new systemPrompt, so prompt does not repeat it.
+	await h.restart();
+	fs.writeFileSync(path.join(h.home, stateFile), "TICKET-C");
+	assert.equal((await say(`THREE ${acp([{ say: "ok3" }])}`)).status, "done");
+	const resumed = record(h).filter((e) => e.kind === "resume");
+	assert.equal(resumed.length, 1);
+	assert.ok(resumed[0].systemPrompt?.content?.[0]?.text.includes("TICKET-C"));
+	assert.equal(countOf(prompts()[2].text, "TICKET-C"), 0, "systemPrompt-capable resume does not duplicate dynamic block in prompt");
 });
