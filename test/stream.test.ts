@@ -8,6 +8,7 @@ import path from "node:path";
 import { test } from "node:test";
 import { isLocalHost, isPrivateAddress, publicOnlyAgent } from "../src/net.ts";
 import { sseParser, wire } from "../src/sources/stream.ts";
+import { Client } from "../src/tui/client.ts";
 import { harness, mockMsg, sleep, until } from "./support/harness.ts";
 import { wsServer } from "./support/ws.ts";
 
@@ -311,5 +312,141 @@ test("stream by asking: the type says what it will do, refuses what cannot work,
 	await h.pine.sources.subscribe("main", "home", { note: "Tell the owner who came home." });
 	await until(() => ws.conns[0]?.received.length === 2, 4000, "hello, with the token the owner typed");
 	assert.deepEqual(ws.conns[0].received[0], { type: "auth", access_token: "typed-by-the-owner-456" });
+	await h.close();
+});
+
+/** Opens the control API's event stream and collects its raw frames: an EventSource would carry an id over to frames without one. */
+async function rawStream(h: Awaited<ReturnType<typeof harness>>, query: string, signal: AbortSignal, headers: Record<string, string> = {}) {
+	const got: Array<{ id?: string; topic: string }> = [];
+	const comments: string[] = [];
+	const res = await fetch(`http://127.0.0.1:${h.pine.http!.port}/events/stream?${query}`, { headers: { authorization: `Bearer ${h.pine.token}`, ...headers }, signal });
+	assert.equal(res.status, 200);
+	void (async () => {
+		let text = "";
+		const decoder = new TextDecoder();
+		for await (const chunk of res.body!) {
+			text += decoder.decode(chunk as Uint8Array, { stream: true });
+			for (let end = text.indexOf("\n\n"); end >= 0; end = text.indexOf("\n\n")) {
+				const frame = text.slice(0, end);
+				text = text.slice(end + 2);
+				const data = /^data: (.*)$/m.exec(frame);
+				if (data) got.push({ id: /^id: (.*)$/m.exec(frame)?.[1], topic: JSON.parse(data[1]).topic });
+				else comments.push(frame);
+			}
+		}
+	})().catch(() => {});
+	return { got, comments };
+}
+
+test("the control API's event stream without a cursor sends the frames it always did, which the TUI client reads", async () => {
+	const h = await harness({ pine: { http: { port: 0 } }, agents: { main: {} } });
+	const abort = new AbortController();
+	const raw = await rawStream(h, "topic=%23", abort.signal);
+	const seen: string[] = [];
+	const client = new Client(`http://127.0.0.1:${h.pine.http!.port}`, h.pine.token);
+	let connected = false;
+	const stop = client.subscribe((e) => void (e.topic.startsWith("old/") && seen.push(`${e.topic}:${e.id}`)), (up) => void (connected = up));
+	await until(() => connected, 4000, "the client to connect");
+	const stored = h.pine.bus.publish("old/stored", 1);
+	h.pine.bus.publish("old/typing", 2, { persist: false });
+	await until(() => seen.length === 2 && raw.got.filter((e) => e.topic.startsWith("old/")).length === 2, 4000, "both events");
+	assert.deepEqual(seen, [`old/stored:${stored.id}`, "old/typing:0"]);
+	assert.deepEqual(raw.got.filter((e) => e.topic.startsWith("old/")), [{ id: undefined, topic: "old/stored" }, { id: undefined, topic: "old/typing" }], "no id: line unless asked for");
+	stop();
+	abort.abort();
+	await h.close();
+});
+
+test("the control API's event stream resumes from an id: stored events are replayed past any noise, then the live ones, none twice", async () => {
+	const h = await harness({ pine: { http: { port: 0 } }, agents: { main: {} } });
+	const { bus } = h.pine;
+	const abort = new AbortController();
+	const open = async (query: string, headers: Record<string, string> = {}) => (await rawStream(h, `topic=%2B/door${query}`, abort.signal, headers)).got;
+	// A pattern that starts with a wildcard narrows nothing in the store: the replay reads past every other event.
+	const first = bus.publish("front/door", 1);
+	for (let i = 0; i < 30; i++) bus.publish("noise/n", i);
+	const second = bus.publish("back/door", 2);
+	const third = bus.publish("front/door", 3);
+	const bad = await fetch(`http://127.0.0.1:${h.pine.http!.port}/events/stream?after=x`, { headers: { authorization: `Bearer ${h.pine.token}` } });
+	assert.equal(bad.status, 400);
+	assert.match(((await bad.json()) as { error: string }).error, /after must be an event id/);
+
+	const after = await open(`&after=${first.id}`);
+	const header = await open("", { "last-event-id": String(first.id) });
+	const both = await open(`&after=${second.id}`, { "last-event-id": String(first.id) });
+	const ahead = await open(`&after=${third.id + 1000}`);
+	const live = await open("&ids=1");
+	const stored = await open("&persisted=true");
+	await until(() => after.length === 2 && header.length === 2 && both.length === 1, 4000, "the replay");
+	const fourth = bus.publish("side/door", 4);
+	bus.publish("side/door", "typing", { persist: false });
+	await until(() => after.length === 4 && live.length === 2 && stored.length === 1 && ahead.length === 2, 4000, "the live events");
+
+	const ids = (got: typeof after) => got.map((e) => e.id ?? "-");
+	assert.deepEqual(ids(after), [second.id, third.id, fourth.id].map(String).concat("-"));
+	assert.deepEqual(ids(header), ids(after), "Last-Event-ID resumes like after=");
+	assert.deepEqual(ids(both), [third.id, fourth.id].map(String).concat("-"), "after= wins over Last-Event-ID");
+	assert.deepEqual(ids(ahead), [String(fourth.id), "-"], "an id past the newest event still gets what comes next");
+	assert.deepEqual(ids(live), [String(fourth.id), "-"], "ids=1: a stored event has an id, a streamed one none");
+	assert.deepEqual(stored, [{ id: undefined, topic: "side/door" }], "persisted=true leaves out what is not stored");
+
+	// Trailing `#` matches the parent topic itself (`a/#` matches `a`) on replay too.
+	const parent = bus.publish("a", 1);
+	const child = bus.publish("a/b", 2);
+	const hash = await rawStream(h, `topic=a/%23&after=${fourth.id}`, abort.signal);
+	await until(() => hash.got.length === 2, 4000, "a/# replay");
+	assert.deepEqual(hash.got, [{ id: String(parent.id), topic: "a" }, { id: String(child.id), topic: "a/b" }]);
+	assert.deepEqual(hash.comments, [": connected"]);
+
+	// Events after the id were pruned: the client is told, then gets what is left.
+	bus.prune(-60_000);
+	const kept = bus.publish("a/c", 3);
+	const pruned = await rawStream(h, `topic=a/%23&after=${parent.id}`, abort.signal);
+	await until(() => pruned.got.length === 1, 4000, "the replay after a prune");
+	assert.deepEqual(pruned.comments, [": connected", ": gap"]);
+	assert.deepEqual(pruned.got, [{ id: String(kept.id), topic: "a/c" }]);
+	abort.abort();
+	await h.close();
+});
+
+test("a long replay goes out page by page as the client reads it, while new events keep coming, each once and in order", async () => {
+	const h = await harness({ pine: { http: { port: 0 } }, agents: { main: {} } });
+	const { bus } = h.pine;
+	const start = bus.publish("x/start", 0).id;
+	const want: number[] = [];
+	const big = "x".repeat(16_000);
+	// A pattern that starts with a wildcard reads every row; the long run of other events makes whole pages without a match.
+	for (let i = 0; i < 600; i++) {
+		const e = bus.publish(i % 3 === 0 ? "a/kept" : "y/other", i % 3 === 0 ? big : i);
+		if (e.topic === "a/kept") want.push(e.id);
+		if (i === 300) for (let j = 0; j < 1200; j++) bus.publish("y/other", j);
+	}
+	// The client reads nothing at first: the replay fills the socket and waits, and live events come meanwhile.
+	const frames: string[] = [];
+	const res = await new Promise<http.IncomingMessage>((resolve) =>
+		http.get(`http://127.0.0.1:${h.pine.http!.port}/events/stream?topic=%2B/kept&after=${start}`, { headers: { authorization: `Bearer ${h.pine.token}` } }, resolve),
+	);
+	res.pause();
+	for (let i = 0; i < 200; i++) {
+		want.push(bus.publish("a/kept", `live ${i}`).id);
+		bus.publish("a/kept", "typing", { persist: false });
+	}
+	await bus.drain();
+	let text = "";
+	res.setEncoding("utf8");
+	res.on("data", (chunk: string) => {
+		text += chunk;
+		for (let end = text.indexOf("\n\n"); end >= 0; end = text.indexOf("\n\n")) {
+			frames.push(text.slice(0, end));
+			text = text.slice(end + 2);
+		}
+	});
+	res.resume();
+	const ids = () => frames.flatMap((f) => /^id: (\d+)$/m.exec(f)?.[1] ?? []).map(Number);
+	await until(() => ids().length >= want.length, 8000, "every stored event");
+	assert.deepEqual(ids(), want, "every event once, oldest first");
+	await until(() => frames.filter((f) => f.startsWith("data: ")).length === 200, 4000, "the streamed text");
+	assert.ok(frames.filter((f) => f.startsWith("data: ")).every((f) => JSON.parse(f.slice(6)).payload === "typing"), "what is not stored comes too, held until the replay is done");
+	res.destroy();
 	await h.close();
 });

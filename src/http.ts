@@ -40,10 +40,13 @@ import type { SourceHost } from "./sources.ts";
 import { pineVersion } from "./service.ts";
 import { readQuotes } from "./quotes.ts";
 import type { Scheduler } from "./timers.ts";
+import type { PineEvent } from "./types.ts";
 import { errText, type Logger, matchesAny, topicMatches } from "./util.ts";
 import { inRepo } from "./worktrees.ts";
 
 const MAX_BODY = 1024 * 1024;
+/** Live events held for one event stream while it replays what its client missed. */
+const MAX_HELD = 2000;
 
 class HttpError extends Error {
 	status: number;
@@ -406,7 +409,7 @@ export class HttpServer {
 					return t ? send(200, t) : send(404, { error: "no such task" });
 				}
 				if (url.pathname === "/events") return send(200, this.bus.query({ topic: q.get("topic") ?? undefined, after: num("after"), limit: num("limit") }));
-				if (url.pathname === "/events/stream") return this.stream(req, res, q.get("topic") ?? "#");
+				if (url.pathname === "/events/stream") return this.stream(req, res, q);
 				if (url.pathname === "/state") return send(200, this.state.list(q.get("key") ?? "#"));
 				if (url.pathname === "/approvals") return send(200, this.approvals.pending());
 				const found = await this.owner.get(parts, q);
@@ -1033,16 +1036,102 @@ export class HttpServer {
 		return { id: e.id };
 	}
 
-	private stream(req: http.IncomingMessage, res: http.ServerResponse, pattern: string): void {
+	/**
+	 * Every event as it happens. A client that asks for ids (`?ids=1`) gets `id:` on each stored event; one that resumes
+	 * (`?after=` or `Last-Event-ID`) first gets the stored events it missed, a page at a time, then the live ones, nothing
+	 * twice. Without either the frames are what they always were. Streamed text and other unstored events have no id.
+	 */
+	private stream(req: http.IncomingMessage, res: http.ServerResponse, q: URLSearchParams): void {
+		const pattern = q.get("topic") ?? "#";
+		const flag = (name: string) => q.get(name) === "1" || q.get(name) === "true";
+		const persistedOnly = flag("persisted");
+		const cursor = (v: string | null | undefined) => {
+			if (!v || !/^\d+$/.test(v.trim())) return undefined;
+			const n = Number(v.trim());
+			return Number.isSafeInteger(n) ? n : undefined;
+		};
+		const header = req.headers["last-event-id"];
+		const after = q.has("after") ? cursor(q.get("after")) : cursor(Array.isArray(header) ? header[0] : header);
+		if (q.has("after") && after === undefined) throw new HttpError(400, `after must be an event id, a whole number 0 or more: got ${JSON.stringify(q.get("after"))}`);
+		const withIds = after !== undefined || flag("ids");
 		res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-store", connection: "keep-alive" });
 		res.write(": connected\n\n");
-		const off = this.bus.subscribe("#", (e) => {
-			if (topicMatches(pattern, e.topic)) res.write(`data: ${JSON.stringify(e)}\n\n`);
-		}, "http-stream");
-		const ping = setInterval(() => res.write(": ping\n\n"), 20_000);
-		req.on("close", () => {
+
+		let closed = false;
+		let wake: (() => void) | undefined;
+		const gone = () => closed || res.destroyed || res.writableEnded;
+		const cleanup = () => {
+			if (closed) return;
+			closed = true;
 			off();
 			clearInterval(ping);
+			wake?.();
+		};
+		const end = () => {
+			cleanup();
+			if (!res.writableEnded) res.end();
+		};
+		let lastId = 0;
+		/** Writes one event unless it was sent already (or is not stored and only stored ones are asked for); false when the socket is full. */
+		const send = (e: PineEvent) => {
+			if (e.id ? after !== undefined && e.id <= lastId : persistedOnly) return true;
+			if (e.id) lastId = e.id;
+			return res.write(`${withIds && e.id ? `id: ${e.id}\n` : ""}data: ${JSON.stringify(e)}\n\n`);
+		};
+		const drained = () =>
+			new Promise<void>((resolve) => {
+				if (gone()) return resolve();
+				const done = () => {
+					res.off("drain", done);
+					wake = undefined;
+					resolve();
+				};
+				wake = done;
+				res.on("drain", done);
+			});
+		const put = async (e: PineEvent) => {
+			if (!send(e)) await drained();
+		};
+
+		// Subscribed before the replay: what comes live meanwhile waits in `held`, and goes out after it, past what was replayed.
+		let replaying = after !== undefined;
+		const held: PineEvent[] = [];
+		const off = this.bus.subscribe("#", (e) => {
+			if (closed || !topicMatches(pattern, e.topic)) return;
+			if (!replaying) return void send(e);
+			// A client that cannot keep up with the replay is let go, and comes back from the last id it has.
+			if (held.length >= MAX_HELD) return end();
+			held.push(e);
+		}, "http-stream");
+		const ping = setInterval(() => res.write(": ping\n\n"), 20_000);
+		req.on("close", cleanup);
+		res.on("close", cleanup);
+		if (after === undefined) return;
+
+		void (async () => {
+			const bounds = this.bus.bounds();
+			// An id from before the log was cleared, or from another pine, would hide every event to come.
+			lastId = Math.min(after, bounds?.max ?? 0);
+			if (bounds && after < bounds.min - 1) res.write(": gap\n\n");
+			for (let at = lastId; ; ) {
+				if (gone()) return;
+				const page = this.bus.replayPage(at, pattern);
+				for (const e of page.events) {
+					if (gone()) return;
+					await put(e);
+				}
+				if (page.done) break;
+				at = page.cursor;
+				await new Promise((r) => setImmediate(r));
+			}
+			while (held.length) {
+				if (gone()) return;
+				await put(held.shift()!);
+			}
+			replaying = false;
+		})().catch((e) => {
+			this.log.warn("event stream replay failed", errText(e));
+			end();
 		});
 	}
 }

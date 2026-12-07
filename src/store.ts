@@ -210,6 +210,28 @@ export class Bus {
 		return Number(this.db.prepare("DELETE FROM events WHERE ts < ?").run(Date.now() - olderThanMs).changes);
 	}
 
+	/** The first and last id stored, or `undefined` when nothing is. */
+	bounds(): { min: number; max: number } | undefined {
+		const r = this.db.prepare("SELECT min(id) AS min, max(id) AS max FROM events").get() as { min: number | null; max: number | null } | undefined;
+		return r?.max == null || r.min == null ? undefined : { min: Number(r.min), max: Number(r.max) };
+	}
+
+	/**
+	 * One page of the stored events after `after` whose topic matches, oldest first. `cursor` is the last id looked at,
+	 * matched or not, so a pattern that matches little still moves on; `done` once nothing is left to look at.
+	 */
+	replayPage(after: number, topic: string, size = 500): { events: PineEvent[]; cursor: number; done: boolean } {
+		const filter = topicFilter(topic);
+		const rows = this.db.prepare(`SELECT id, topic FROM events WHERE id > ?${filter ? ` AND ${filter.sql}` : ""} ORDER BY id ASC LIMIT ?`).all(after, ...(filter ? [filter.arg] : []), size) as Array<{ id: number; topic: string }>;
+		const events: PineEvent[] = [];
+		for (const r of rows) {
+			if (!topicMatches(topic, r.topic)) continue;
+			const e = this.get(Number(r.id));
+			if (e) events.push(e);
+		}
+		return { events, cursor: rows.length ? Number(rows[rows.length - 1].id) : after, done: rows.length < size };
+	}
+
 	private fromRow(r: any): PineEvent {
 		return { id: r.id, ts: r.ts, topic: r.topic, source: r.source, payload: parse(r.payload) ?? null, cause: r.cause ?? undefined, hops: r.hops, reply: parse(r.reply), trust: r.trust === "owner" ? "owner" : "untrusted" };
 	}

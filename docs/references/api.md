@@ -146,7 +146,7 @@ For a UI that shows and drives the bundled browser of one of your conversations 
 | Request | Purpose |
 |---|---|
 | `GET /events?topic=&after=&limit=` | The event log; `after=<id>` pages forward |
-| `GET /events/stream?topic=` | Every event as server-sent events, including streamed text and tool calls ([events.md](events.md), "Topics") |
+| `GET /events/stream?topic=&after=&ids=&persisted=` | Every event as server-sent events, including streamed text and tool calls ([events.md](events.md), "Topics"). Without `after`, a `Last-Event-ID` header or `ids` each frame is only `data:`, as always. `after=<id>` or a `Last-Event-ID` header (`after` wins; anything but a whole number in `after` is a 400) first sends the stored events after that id, then the live ones, none twice, and gives each stored event an `id:`; `ids=1` gives the ids without a replay. An id past the newest stored event resumes from the newest; when events after the id were already pruned, a `: gap` comment comes first. A client that falls far behind during the replay is let go and resumes from its last id. `persisted=1` leaves out what is not stored (streamed text, tool progress). `ids` and `persisted` take `1` or `true` |
 | `POST /events` `{ topic, payload, trust? }` | Publishes as owner; `"trust": "untrusted"` lowers it. A topic pine itself speaks on (`agent/`, `approval/`, `question/`, `pine/`, `state/`, `timer/`, `board/`) is refused |
 | `GET /state?key=`, `POST /state` `{ key, value }` | Shared state; `null` deletes |
 | `GET /boards`, `GET /boards/<id>`, `GET /agents/<id>/boards?session=`, `POST /agents/<id>/boards/post`, `POST /boards/<id>/post`, `POST /boards/items/<n>`, `POST /boards/<id>/remove` | Boards ([boards.md](boards.md), "From the control API") |
