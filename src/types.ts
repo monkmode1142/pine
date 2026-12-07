@@ -116,6 +116,8 @@ export interface TaskMeta {
 	via?: "app";
 	/** A steered message that the work it was meant for did not read any more; it is answered as work of its own. */
 	requeued?: boolean;
+	/** The owner's answer to this one question (its id in `GET /questions`), which leaves the turn's other questions open. */
+	answers?: number;
 	/** Trust of whatever started this task. Children inherit the weaker of theirs and their parent's. */
 	trust?: Trust;
 	/** The session that created this task had already seen outside content. */

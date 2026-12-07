@@ -435,6 +435,15 @@ test("telegram: a question of a run started from outside is sent with a button f
 	assert.equal(multi.chat_id, 1001);
 	assert.equal(multi.reply_markup, undefined, "multiSelect questions have no inline buttons");
 	assert.match(multi.text, /main asks:\nWhich backups\?\n\n1\. sqlite: one file\n2\. postgres\n/);
+
+	// A question cancelled elsewhere (the control API): its buttons go here too.
+	const later = await h.pine.agents.run({ agent: "main", prompt: mockMsg([{ tools: [call("question", { question: "Which region?", options })] }, { text: "I asked." }]), kind: "event", ...owner });
+	await until(() => tg.sent().some((m) => /Which region\?/.test(m.text)), 5000, "the third question on Telegram");
+	const region = tg.calls.find((c) => c.method === "sendMessage" && /Which region\?/.test(c.body.text))!;
+	const [kept] = h.pine.tasks.questions({ task: later.id, at: 0 });
+	assert.deepEqual(h.pine.agents.settleQuestion(kept.id, undefined, "api"), { decided: true });
+	await until(() => tg.calls.some((c) => c.method === "editMessageReplyMarkup" && c.body.message_id === region.id), 5000, "the cancelled question's buttons to go");
+	assert.deepEqual(tg.calls.find((c) => c.method === "editMessageReplyMarkup" && c.body.message_id === region.id)!.body.reply_markup, { inline_keyboard: [] });
 	await h.close();
 });
 

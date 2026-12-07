@@ -12,7 +12,7 @@ errors are `{ "error": "..." }`. `session` names a conversation and defaults to 
 | Request | Purpose |
 |---|---|
 | `GET /health` | Liveness (no token) |
-| `GET /status`, `/agents`, `/approvals` | As the CLI commands; an approval has `critical` and `tainted` where its `why` warns of either; on `/agents`, `modelProblem` says why an agent's model cannot answer, `ownModel` marks a per-agent override in `agent.json`, and `onboarded` is `true` on the main agent once any agent has answered an owner prompt. `/status` has `approvals` (open approvals) and `questions` (open questions of agents: those of a conversation's latest turn, until you write again) |
+| `GET /status`, `/agents`, `/approvals` | As the CLI commands; an approval has `critical` and `tainted` where its `why` warns of either; on `/agents`, `modelProblem` says why an agent's model cannot answer, `ownModel` marks a per-agent override in `agent.json`, and `onboarded` is `true` on the main agent once any agent has answered an owner prompt. `/status` has `approvals` (open approvals) and `questions` (open questions of agents, as `GET /questions` lists them) |
 | `GET /models` | Models with credentials, as `provider/id` |
 | `POST /models/refresh` | Reads `models.json` and `.env` again |
 | `GET /acp` | The ACP programs installed: id, name, version, models, whether it runs, which agents use it, and for a local binary `sha256` and `local` (`from`, macOS `signature`) ([acp.md](acp.md)); while one is installed or asked, `progress` by its id: `step` (`download`, `unpack`, `npm`, `copy`, `ask`) and of a download the bytes `done` of `total`; while one signs in, `signIn` (`POST /acp/login`); `limit`, its usage limit as it reported it last |
@@ -98,7 +98,18 @@ errors are `{ "error": "..." }`. `session` names a conversation and defaults to 
 
 `always: true` stops the same question for the conversation. A request with `inputs` (a token, a
 password) needs `values: { <name>: "..." }`. An agent's `question` is no approval: it is answered by
-`POST /agents/<id>/prompt` in its conversation, as any message.
+your next message in its conversation, or one by one below.
+
+## Questions
+
+An agent's `question` stays open until you answer it: your next message in its conversation
+answers all that are open there, and a turn a schedule or an event starts in between does not.
+
+| Request | Purpose |
+|---|---|
+| `GET /questions?status=&agent=&session=&limit=` | Questions, newest first: `id`, `agent`, `session`, `task`, `at`, `question`, `header?`, `options?`, `multiSelect?`, `state` (`open`, `answered`, `cancelled`), `answer?`, `by?` (`message`, `api`, `source:<name>`), `created`, `decided?`. `status`: `open` (default), `answered`, `cancelled`, `all` |
+| `POST /questions/<id>/answer` `{ answer }` | Answers that question alone, as your message in its conversation (a bare number picks that option); the turn's other questions stay open. `{ decided: true, task }`, or once it was settled `{ decided: false, already: true, state, answer?, by? }` |
+| `POST /questions/<id>/cancel` | Closes it without an answer; nobody is woken. Answers as above |
 
 ## Folders, worktrees and files
 

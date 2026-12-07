@@ -168,6 +168,7 @@ export async function startPine(opts: { home?: string; config?: PineConfig; log?
 		const window = cfg.cleanup.eventDays * 86_400_000;
 		const events = bus.prune(window);
 		if (events) log.info(`removed ${events} events older than ${cfg.cleanup.eventDays} days`);
+		tasks.pruneQuestions(window);
 		const oneOff = agents.pruneOneOff(window);
 		if (oneOff) log.info(`removed ${oneOff} one-off task record${oneOff === 1 ? "" : "s"} older than ${cfg.cleanup.eventDays} days`);
 		const compacted = compact(db);

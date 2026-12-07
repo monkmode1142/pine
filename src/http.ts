@@ -11,7 +11,7 @@ import type { Notices } from "./notices.ts";
 import type { AgentManager } from "./agents.ts";
 import { mainAgentId, type PineConfig, purposeOf, RESERVED_TOPICS } from "./config.ts";
 import { type Approvals, timingSafeEqual } from "./security.ts";
-import type { Bus, State, TaskStore } from "./store.ts";
+import type { Bus, QuestionState, State, TaskStore } from "./store.ts";
 import { addServer, listServers, removeServer } from "./mcp-config.ts";
 import { changes, diffOf, DownloadError, type DownloadPlan, listDir, MAX_EDIT, prepareDownload, prepareHomeDownload, readText, findFiles, grepFiles, homeFile, homePlaces, homeTree } from "./workspace-view.ts";
 import { isDesignPreset, type DesignPreset } from "./design.ts";
@@ -423,6 +423,11 @@ export class HttpServer {
 				if (url.pathname === "/events/stream") return this.stream(req, res, q);
 				if (url.pathname === "/state") return send(200, this.state.list(q.get("key") ?? "#"));
 				if (url.pathname === "/approvals") return send(200, this.approvals.pending());
+				if (url.pathname === "/questions") {
+					const state = q.get("status") ?? "open";
+					if (!["open", "answered", "cancelled", "all"].includes(state)) throw new HttpError(400, 'status is "open" (the default), "answered", "cancelled" or "all"');
+					return send(200, this.tasks.questions({ state: state === "all" ? undefined : (state as QuestionState), agent: q.get("agent") ?? undefined, session: q.get("session") ?? undefined, limit: num("limit") }));
+				}
 				const found = await this.owner.get(parts, q);
 				if (found !== undefined) return send(200, found);
 				throw new HttpError(404, "not found");
@@ -965,6 +970,13 @@ export class HttpServer {
 			if (parts[0] === "tasks" && parts[2] === "withdraw" && parts.length === 3) {
 				const r = this.manager.withdraw(Number(parts[1]));
 				return send(200, r ? { withdrawn: true, ...r } : { withdrawn: false });
+			}
+			// An agent's question, settled once from whichever client is first: the answer goes as the owner's message.
+			if (parts[0] === "questions" && parts.length === 3 && (parts[2] === "answer" || parts[2] === "cancel")) {
+				if (parts[2] === "answer" && (typeof body.answer !== "string" || !body.answer.trim())) throw new HttpError(400, 'send { "answer": "..." }: your words, or the number of an option');
+				const id = /^\d+$/.test(parts[1]) ? Number(parts[1]) : Number.NaN;
+				const r = Number.isSafeInteger(id) ? this.manager.settleQuestion(id, parts[2] === "answer" ? body.answer : undefined, "api") : undefined;
+				return r ? send(200, r) : send(404, { error: "no such question" });
 			}
 			if (parts[0] === "approvals" && parts.length === 2) {
 				const values = body.values && typeof body.values === "object" && !Array.isArray(body.values) ? (body.values as Record<string, string>) : undefined;

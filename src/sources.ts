@@ -654,6 +654,7 @@ export class SourceHost {
 						via: `"${name}" (${what})`,
 						reply: { topic: outTopic(key), payload: reply },
 						tainted: source.trust === "owner" ? undefined : `a reply through the source "${name}"`,
+						by: `source:${name}`,
 					}) ?? false
 				);
 			},

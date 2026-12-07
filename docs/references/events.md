@@ -117,7 +117,8 @@ exactly one level (`cam/+/motion` matches `cam/front/motion`), and `#` matches t
 | `agent/<id>/tool` | A tool call started or ended (live only, not stored). A `question` call's start carries `asked`: the question's fields and `at` | untrusted |
 | `agent/<id>/goal`, `agent/<id>/swarm` | A goal or swarm changed ([agents.md](agents.md), "Goal mode"; [boards.md](boards.md), "A swarm") | untrusted |
 | `approval/requested`, `approval/decided` | pine asked you something, or you answered | untrusted |
-| `question/asked` | An agent asked you with `question` (`agent`, `session`, `task`, `at` its place in the turn, `question`, `header`, `options`, `multiSelect`, `outside`: the turn began with an event, not in a UI). Your answer is your next message | untrusted |
+| `question/asked` | An agent asked you with `question` (`id` as in `GET /questions`, `agent`, `session`, `task`, `at` its place in the turn, `question`, `header`, `options`, `multiSelect`, `outside`: the turn began with an event, not in a UI). Your answer is your next message | untrusted |
+| `question/answered`, `question/cancelled` | A question was settled (`id`, `agent`, `session`, `task`, `at`, `by`; answered: `message` the task of your answer, `choice` the option's number or `text` your words, `tainted` when it came through a source not yours). Never what the agent wrote | untrusted |
 | `pine/started` | pine has started (payload `agents`: their ids). For an agent's task at the start, a schedule with `start` is the way ("When pine starts") | untrusted |
 | `pine/route-failed` | A route failed (payload `route`, `topic`, `error`) | untrusted |
 | `out/source/<name>` | An answer going out. A running source that can send sends it | as published |

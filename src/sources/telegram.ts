@@ -388,6 +388,14 @@ export default async function telegram(source: SourceApi): Promise<void> {
 			const msg = await send(chat, `Approval needed\nAgent: ${r.agent}${r.task ? ` (task #${r.task})` : ""}\nAction: ${truncate(String(r.summary), 1200)}\nWhy you are asked: ${r.why}`, { reply_markup: { inline_keyboard: [[{ text: "Allow", callback_data: `ap:${r.id}:1` }, ...always, { text: "Deny", callback_data: `ap:${r.id}:0` }]] } });
 			if (msg?.message_id) asked.set(r.id, msg.message_id);
 		});
+		// Answered or cancelled elsewhere (in a UI, through the control API): its buttons go here too.
+		for (const topic of ["question/answered", "question/cancelled"]) {
+			source.on(topic, (e) => {
+				const a = e.payload as any;
+				const q = relayed().find((x) => x.task === a?.task && x.at === a?.at);
+				if (q) settle(q);
+			});
+		}
 		source.on("approval/decided", async (e) => {
 			const d = e.payload as any;
 			const messageId = asked.get(d.id);

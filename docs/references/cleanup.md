@@ -20,7 +20,7 @@ pine tidies in the background on its own. `pine storage tidy` does it now.
 | Other files in a workspace | When the agent released them, the main agent agreed and nothing used them for a while ("Tidying a workspace") | `cleanup.tidy`, `cleanup.idleDays`, `cleanup.reviewDays` |
 | What was tidied out of a workspace (`~/.pine/trash/<agent>`) | Some days after it was put there | `cleanup.trashDays` |
 | Files an event source received (mail attachments, Telegram pictures, FTP uploads) | After some days, even when the source is stopped. Removing a source deletes its received files at once | `cleanup.receivedDays` |
-| Events, pictures tools returned, copies of reset conversations, standalone one-off task records | When they are older than the event log reaches back | `cleanup.eventDays` |
+| Events, pictures tools returned, copies of reset conversations, standalone one-off task records, answered questions | When they are older than the event log reaches back | `cleanup.eventDays` |
 | pine's log (`data/pine.log`) | Its older half, when the file holds more than a number of megabytes | `cleanup.logMb` |
 | A worktree no conversation works in | When its work is merged. One with work that is not merged is folded after some days | `cleanup.worktreeDays` |
 | Folder states kept for `/undo` | When no message refers to them any more | Nothing to set |
