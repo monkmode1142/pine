@@ -383,8 +383,12 @@ interface Sess {
 	/** How many messages of the conversation the program has been given, and their roles and times. */
 	seen: number;
 	print: string;
+	/** Normalized system prompt text last delivered to this session, or `undefined` if resumed with a stale persisted hash. */
+	systemText?: string;
+	/** SHA-256 fingerprint of `systemText`, persisted in `SessionNote` across restarts/idle kills. */
+	systemPrint?: string;
 	/** What it had been given before the prompt that runs now: a prompt that fails is sent again on pi's retry. */
-	undo?: { seen: number; print: string };
+	undo?: { seen: number; print: string; systemText?: string; systemPrint?: string };
 	queue: Ev[];
 	wake?: () => void;
 	/** Calls of pine's tools the program waits for, by the id the step gave them. */
@@ -396,7 +400,7 @@ interface Sess {
 	/** Prompt blocks queued while a previous prompt was still settling (cancelled or finishing after a patience release). */
 	pending: any[];
 	/** Snapshot to restore if the next queued prompt fails before being heard. */
-	pendingUndo?: { seen: number; print: string };
+	pendingUndo?: { seen: number; print: string; systemText?: string; systemPrint?: string };
 	/** The number of the last prompt sent, and whether it still runs. */
 	seq: number;
 	prompting: boolean;
@@ -426,6 +430,8 @@ export interface Conversation {
 	key: string;
 	/** The folder its tools start in. Not the program's folder: the program cannot read it. */
 	cwd: string;
+	/** Whether AgentManager already delivers instruction-file updates in <pine-note>, so <project_context> is excluded from system-prompt deltas. */
+	noteFiles?: boolean;
 	/** Mark the conversation as having read outside content. */
 	taint(reason: string): void;
 }
@@ -499,6 +505,7 @@ interface SessionNote {
 	seen: number;
 	print: string;
 	at: number;
+	systemPrint?: string;
 	context?: { tokens: number; window: number };
 	cost?: AcpCost;
 }
@@ -729,6 +736,7 @@ export class AcpHost {
 		let sess = this.bySess.get(pi);
 		let resumeNote: SessionNote | undefined;
 		let carryReleased: Map<string, string> | undefined;
+		let carrySystemText: string | undefined;
 		if (sess) {
 			const rewound = sess.harness !== id || sess.proc.gone || printOf(msgs.slice(0, sess.seen)) !== sess.print;
 			const settled = !sess.prompting && !sess.held.size && !sess.pending.length && !sess.late.length;
@@ -743,10 +751,12 @@ export class AcpHost {
 					seen: sess.seen,
 					print: sess.print,
 					at: Date.now(),
+					...(sess.systemPrint ? { systemPrint: sess.systemPrint } : {}),
 					...(sess.context ? { context: sess.context } : {}),
 					...(sess.cost ? { cost: sess.cost } : {}),
 				};
 				if (sess.released.size) carryReleased = new Map(sess.released);
+				carrySystemText = sess.systemText;
 				await this.close(sess);
 				sess = undefined;
 			} else if (rewound && (!sess.prompting || sess.cancelled === sess.seq || sess.harness !== id || sess.proc.gone)) {
@@ -783,6 +793,23 @@ export class AcpHost {
 				this.early.delete(word);
 			}
 			sess = this.newSess(id, proc, created, pi, conv);
+			const sysNow = systemKey(systemText(context.messages), Boolean(conv.noteFiles));
+			const sysPrintNow = hashText(sysNow);
+			if (resumed && !promptMode(proc)) {
+				if (carrySystemText !== undefined) {
+					sess.systemText = carrySystemText;
+					sess.systemPrint = hashText(carrySystemText);
+				} else if (resumed.systemPrint !== undefined && resumed.systemPrint !== sysPrintNow) {
+					sess.systemText = undefined;
+					sess.systemPrint = resumed.systemPrint;
+				} else {
+					sess.systemText = sysNow;
+					sess.systemPrint = sysPrintNow;
+				}
+			} else {
+				sess.systemText = sysNow;
+				sess.systemPrint = sysPrintNow;
+			}
 			if (resumed) {
 				sess.seen = resumed.seen;
 				sess.print = resumed.print;
@@ -810,7 +837,7 @@ export class AcpHost {
 
 	private newSess(harness: string, proc: Proc, created: any, pi: string, conv: Conversation): Sess {
 		if (typeof created?.sessionId !== "string") throw new Error("the program opened no session");
-		const sess: Sess = { harness, proc, id: created.sessionId, pi, word: "", tools: [], toolsPrint: "", seen: 0, print: printOf([]), queue: [], held: new Map(), released: new Map(), late: [], pending: [], seq: 0, prompting: false, cancelled: 0, own: new Map(), bridged: 0, options: {}, conv };
+		const sess: Sess = { harness, proc, id: created.sessionId, pi, word: "", tools: [], toolsPrint: "", seen: 0, print: printOf([]), systemText: "", queue: [], held: new Map(), released: new Map(), late: [], pending: [], seq: 0, prompting: false, cancelled: 0, own: new Map(), bridged: 0, options: {}, conv };
 		this.takeOptions(sess, created?.configOptions);
 		proc.sessions.set(sess.id, sess);
 		clearTimeout(proc.idle);
@@ -903,12 +930,19 @@ export class AcpHost {
 		}
 		this.log.debug(`ACP ${sess.harness}: a step of ${sess.conv.key}: ${fresh.map((m) => m.role).join(", ") || "nothing new"}; ${sess.held.size} held, ${sess.prompting ? "prompting" : "idle"}`);
 		const before = first ? msgs.slice(0, Math.max(0, msgs.length - fresh.length)) : [];
-		const undo = { seen: sess.seen, print: sess.print };
+		const undo = { seen: sess.seen, print: sess.print, systemText: sess.systemText, systemPrint: sess.systemPrint };
+		const sysNow = systemKey(systemText(context.messages), Boolean(sess.conv.noteFiles));
+		const sysUpdate = !first && !sess.held.size ? systemDelta(sess.systemText, sysNow) : undefined;
+		if (!sess.held.size) {
+			sess.systemText = sysNow;
+			sess.systemPrint = hashText(sysNow);
+		}
 		sess.seen = msgs.length;
 		sess.print = printOf(msgs);
 		this.note(sess);
 		const extraBlocks = (): any[] => {
 			const blocks = [...this.systemFallback(sess.proc, context, first)];
+			if (sysUpdate) blocks.push({ type: "text", text: sysUpdate });
 			if (before.length) blocks.push({ type: "text", text: `[pine] You are taking up a conversation that began before this session. What was said, and which tools were called (their results are not repeated; call one again if you need what it returned):\n\n${transcript(before)}\n\n[pine] What follows is new.` });
 			for (const [, r] of results) blocks.push({ type: "text", text: `[pine] A result of a tool call of yours:\n${r.content.map((c) => (c.type === "text" ? c.text : "[a picture]")).join("\n")}` });
 			blocks.push(...sess.late.map((text) => ({ type: "text", text })), ...words);
@@ -1206,7 +1240,7 @@ export class AcpHost {
 		if (!sess.pi || !sess.proc.caps?.agentCapabilities?.sessionCapabilities?.resume) return;
 		try {
 			const notes = readNotes(this.cfg.home, sess.harness);
-			notes[sess.pi] = { session: sess.id, seen: sess.seen, print: sess.print, at: Date.now(), ...(sess.context ? { context: sess.context } : {}), ...(sess.cost ? { cost: sess.cost } : {}) };
+			notes[sess.pi] = { session: sess.id, seen: sess.seen, print: sess.print, at: Date.now(), ...(sess.systemPrint ? { systemPrint: sess.systemPrint } : {}), ...(sess.context ? { context: sess.context } : {}), ...(sess.cost ? { cost: sess.cost } : {}) };
 			const kept = Object.entries(notes)
 				.sort((a, b) => b[1].at - a[1].at)
 				.slice(0, NOTES_KEPT);
@@ -1711,6 +1745,34 @@ function systemText(messages: Message[]): string {
 		.map((m: any) => [typeof m.content === "string" ? m.content : (m.content ?? []).map((c: any) => c.text ?? "").join(""), ...Object.values(m.sections ?? {}).filter((s) => typeof s === "string")].join("\n\n"))
 		.join("\n\n")
 		.trim();
+}
+
+const hashText = (text: string): string => crypto.createHash("sha256").update(text).digest("base64url");
+
+/** Normalized system-prompt text for change tracking; strips `<project_context>` when `<pine-note>` already tracks instruction files. */
+function systemKey(text: string, stripProjectContext: boolean): string {
+	if (!stripProjectContext) return text;
+	return text.replace(/\n*<project_context>[\s\S]*<\/project_context>\n*/, "\n\n").trim();
+}
+
+/** Line-level delta between two system prompts for an active ACP session, or `undefined` when unchanged. */
+export function systemDelta(was: string | undefined, now: string): string | undefined {
+	if (was === now) return undefined;
+	if (!now) return "[pine] Your earlier session instructions no longer hold.";
+	if (!was) return `[pine] Updated session instructions:\n${now}`;
+	const a = was.split(/\r?\n/);
+	const b = now.split(/\r?\n/);
+	let p = 0;
+	while (p < a.length && p < b.length && a[p] === b[p]) p++;
+	let s = 0;
+	while (s < a.length - p && s < b.length - p && a[a.length - 1 - s] === b[b.length - 1 - s]) s++;
+	const removed = a.slice(p, a.length - s).join("\n").trim();
+	const added = b.slice(p, b.length - s).join("\n").trim();
+	if (!removed && !added) return undefined;
+	if (!removed) return `[pine] Updated session instructions (added):\n${added}`;
+	if (!added) return `[pine] Updated session instructions (no longer holds):\n${removed}`;
+	if (removed.length > 1500) return `[pine] Updated session instructions (replaces earlier text):\n${added}`;
+	return `[pine] Updated session instructions.\nNo longer holds:\n${removed}\nNow holds:\n${added}`;
 }
 
 function userBlocks(m: Message): any[] {

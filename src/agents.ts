@@ -1229,7 +1229,7 @@ export class AgentManager {
 	private acpConversation(piSession: string): AcpConversation | undefined {
 		for (const live of this.lives.values()) {
 			if (live.session?.sessionManager?.getSessionId?.() !== piSession) continue;
-			return { agent: live.agent.id, key: `${live.agent.id}:${live.key}`, cwd: live.folder ?? live.agent.workspace, taint: (reason) => live.taint(reason) };
+			return { agent: live.agent.id, key: `${live.agent.id}:${live.key}`, cwd: live.folder ?? live.agent.workspace, noteFiles: short(live.trust) && !live.ephemeral, taint: (reason) => live.taint(reason) };
 		}
 		return undefined;
 	}
@@ -2334,8 +2334,12 @@ export class AgentManager {
 		if (tree && !(folder && isInside(tree.path, folder))) throw new Error(`the conversation ${session} works in the worktree ${tree.branch}. Merge it or discard it first (/worktree), or branch the conversation to work elsewhere`);
 		const prev = this.kv.get<string>(`folder:${agentId}:${key}`) ?? undefined;
 		this.kv.set(`folder:${agentId}:${key}`, folder ?? null);
-		// Another folder can carry its own AGENTS.md and cwd, so steady() takes the opening instructions anew on the next turn.
-		if (prev !== folder) this.kv.set(`prefix:${agentId}:${key}`, null);
+		// Another folder can carry its own AGENTS.md and cwd: drop any cached HTTP head so steady() takes it anew,
+		// while keeping `files` so an open ACP session can report added/removed folder instructions in its note.
+		if (prev !== folder) {
+			const kept = this.kv.get<{ files?: Record<string, string> }>(`prefix:${agentId}:${key}`);
+			this.kv.set(`prefix:${agentId}:${key}`, kept?.files ? { files: kept.files } : null);
+		}
 		this.gitCache = undefined;
 		// The session is made anew with the next message: another place to start, another sandbox, other instruction files.
 		for (const live of [...this.lives.values()]) if (live.agent.id === agentId && live.perm === `${agentId}:${key}` && !live.current) await this.dispose(live);
@@ -5314,6 +5318,7 @@ export class AgentManager {
 						if (short(live.trust) && !live.ephemeral) this.kv.set(noteName, note.key);
 					} else if (said.length) prompt = `<pine-note>\n${said.join("\n")}\n</pine-note>\n\n${prompt}`;
 					if (news.length) this.toldFiles(agent, live);
+					else if (short(live.trust) && !live.ephemeral && this.isAcp(live)) this.seedFiles(agent, live);
 					live.noteKey = note.key;
 					// A stop for "send now" may end the call in either way.
 					const stoppedForNow = (e: unknown) => {
@@ -7921,6 +7926,18 @@ export class AgentManager {
 		return out;
 	}
 
+	/** Whether this live session runs on an ACP harness (where steady() never runs on before_provider_request). */
+	private isAcp(live: Live): boolean {
+		return String(live.session?.model?.provider ?? "").startsWith(ACP_PREFIX);
+	}
+
+	/** Record the instruction files an ACP conversation opened with so later turns can diff them in the note. */
+	private seedFiles(agent: AgentConfig, live: Live): void {
+		const name = `prefix:${agent.id}:${live.key}`;
+		if (this.kv.get<{ files?: Record<string, string> }>(name)?.files) return;
+		this.kv.set(name, { files: this.fileTexts(agent, live.folder) });
+	}
+
 	/** The conversation has been told what its instruction files gained: from here on, only what comes after that is news. */
 	private toldFiles(agent: AgentConfig, live: Live): void {
 		if (live.ephemeral) return;
@@ -7928,16 +7945,21 @@ export class AgentManager {
 		const kept = this.kv.get<{ files: Record<string, string> }>(name);
 		if (!kept?.files) return;
 		const now = this.fileTexts(agent, live.folder);
+		const acp = this.isAcp(live);
 		// What was told is what the conversation knows from now on: a file as it reads now, and one that is gone as gone.
-		// A file the instructions are taken anew for was not told: steady() sees to it.
-		const files = Object.fromEntries(Object.keys({ ...kept.files, ...now }).flatMap((f) => (kept.files[f] !== undefined && this.retakes(f, kept.files[f], now[f]) ? [[f, kept.files[f]]] : now[f] !== undefined ? [[f, now[f]]] : [])));
-		this.kv.set(name, { ...kept, files });
+		// A file the instructions are taken anew for was not told: steady() sees to it (on ACP steady() never runs, so all changes are told).
+		const files = Object.fromEntries(Object.keys({ ...kept.files, ...now }).flatMap((f) => (!acp && kept.files[f] !== undefined && this.retakes(f, kept.files[f], now[f]) ? [[f, kept.files[f]]] : now[f] !== undefined ? [[f, now[f]]] : [])));
+		// If a rules file or long memory was rewritten on ACP, drop any cached HTTP head so switching back to HTTP rebuilds it.
+		const dropHead = acp && Object.entries(kept.files).some(([f, was]) => this.retakes(f, was, now[f]));
+		this.kv.set(name, dropHead ? { files } : { ...kept, files });
 	}
 
 	/** What the instruction files say now that the conversation has not been told: for the note. */
 	private changedFiles(agent: AgentConfig, live: Live): string[] {
-		const kept = live.ephemeral ? undefined : this.kv.get<{ files: Record<string, string> }>(`prefix:${agent.id}:${live.key}`);
-		if (!kept?.files) return [];
+		const kept = live.ephemeral ? undefined : this.kv.get<{ head?: string; files: Record<string, string> }>(`prefix:${agent.id}:${live.key}`);
+		const acp = this.isAcp(live);
+		// On HTTP, a missing `head` (e.g. after setFolder or switching from ACP) means steady() will send fresh files anew.
+		if (!kept?.files || (!acp && typeof kept.head !== "string")) return [];
 		const now = this.fileTexts(agent, live.folder);
 		const lines: string[] = [];
 		for (const f of new Set([...Object.keys(kept.files), ...Object.keys(now)])) {
@@ -7950,7 +7972,8 @@ export class AgentManager {
 			const the = forAll ? "the" : "your";
 			const The = forAll ? "The" : "Your";
 			// The instructions are taken anew with the next request (steady), so nothing is said here.
-			if (was !== undefined && this.retakes(f, was, is)) continue;
+			// ACP sessions never run steady(), so every change goes in the note instead.
+			if (!acp && was !== undefined && this.retakes(f, was, is)) continue;
 			if (is === undefined) {
 				lines.push(`${The} ${name} is gone since this conversation began: what it said at the start no longer holds.`);
 				continue;

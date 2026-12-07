@@ -6,7 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { promisify } from "node:util";
-import { cannotRun, harnessRoots, pickEffort, promptUsageOf, readAcp, stopText, toolsPrint } from "../src/acp.ts";
+import { cannotRun, harnessRoots, pickEffort, promptUsageOf, readAcp, stopText, systemDelta, toolsPrint } from "../src/acp.ts";
 import { pineOwn } from "../src/actions.ts";
 import { bwrapArgs } from "../src/sandbox-linux.ts";
 import { checkPath, grantable, realish, rootsFor } from "../src/security.ts";
@@ -1328,4 +1328,177 @@ test("acp: pine acp add --local resolves relative paths and keeps arguments afte
 	assert.equal(entry.local?.from, realish(bin.path));
 	assert.deepEqual(entry.args, ["--home", decoyHome, "--custom-flag"]);
 	assert.ok(!fs.existsSync(path.join(decoyHome, "acp", "acp.json")), "flags after -- must not alter pine's own --home");
+});
+
+const countOf = (text: string, token: string): number => text.split(token).length - 1;
+
+test("acp: active session receives instruction-file, context-file, reload, and folder updates once without echoing self-writes", { skip }, async (t) => {
+	const projDir = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), "pine-acp-folder-"));
+	t.after(() => fs.rmSync(projDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }));
+	fs.writeFileSync(path.join(projDir, "AGENTS.md"), "# Project\n- FOLDER-RULE-99\n");
+
+	const h = await harness({
+		files: {
+			...acpFiles({}, { ACP_STANDIN_NO_SYSTEM: "1" }),
+			"shared/principles.md": "# Principles\n- Rule alpha.\n",
+		},
+		agents: {
+			main: {
+				agent: { model: "acp-standin/default", mode: "auto", context: ["../../shared/principles.md"] },
+				files: { "MEMORY.md": "# Memory\n- Likes tea.\n", "SOUL.md": "# Soul\n- Warm tone.\n" },
+			},
+		},
+	});
+	t.after(() => h.close());
+	const say = (text: string) => h.pine.agents.run({ agent: "main", session: "s", trust: "owner", prompt: text });
+	const prompts = () => record(h).filter((e) => e.kind === "prompt");
+
+	// Turn 1: initial instructions arrive once with no duplication.
+	assert.equal((await say(`ONE ${acp([{ say: "ok1" }])}`)).status, "done");
+	assert.equal(countOf(prompts()[0].text, "Likes tea."), 1);
+	assert.equal(countOf(prompts()[0].text, "Rule alpha."), 1);
+
+	// Turn 2: unchanged files send no redundant note or instruction block.
+	assert.equal((await say(`TWO ${acp([{ say: "ok2" }])}`)).status, "done");
+	assert.equal(countOf(prompts()[1].text, "Likes tea."), 0);
+	assert.equal(countOf(prompts()[1].text, "Rule alpha."), 0);
+	assert.equal(countOf(prompts()[1].text, "<pine-note>"), 0);
+
+	// Edit MEMORY.md, rewrite context file principles.md, create TOOLS.md, delete SOUL.md, and reload pi's session.
+	// Reloading refreshes <project_context> in systemText; stripping it keeps file updates from appearing twice.
+	fs.appendFileSync(path.join(h.workspace("main"), "MEMORY.md"), "- Now drinks coffee.\n");
+	fs.writeFileSync(path.join(h.home, "shared", "principles.md"), "# Principles\n- Rule beta.\n");
+	fs.writeFileSync(path.join(h.workspace("main"), "TOOLS.md"), "# Tools\n- Prefer rg.\n");
+	fs.unlinkSync(path.join(h.workspace("main"), "SOUL.md"));
+	await h.pine.agents.refreshSessions();
+
+	// Turn 3: active ACP session receives every file change exactly once without opening a new session.
+	assert.equal((await say(`THREE ${acp([{ say: "ok3" }])}`)).status, "done");
+	const p3 = prompts()[2].text;
+	assert.equal(countOf(p3, "Now drinks coffee."), 1, "MEMORY.md append delivered once");
+	assert.equal(countOf(p3, "Rule beta."), 1, "rewritten context file delivered once (not duplicated by reload)");
+	assert.equal(countOf(p3, "Prefer rg."), 1, "new file delivered once");
+	assert.equal(countOf(p3, "SOUL.md"), 1, "deleted file reported once");
+	assert.equal(countOf(p3, "Warm tone."), 0, "deleted file body not echoed");
+	assert.equal(record(h).filter((e) => e.kind === "new").length, 1, "active session stayed open");
+
+	// Turn 4: no further edits -> nothing repeated.
+	assert.equal((await say(`FOUR ${acp([{ say: "ok4" }])}`)).status, "done");
+	for (const tok of ["<pine-note>", "drinks coffee", "Rule beta", "Prefer rg", "SOUL.md"]) {
+		assert.equal(countOf(prompts()[3].text, tok), 0, `${tok} not repeated`);
+	}
+
+	// Turn 5-6: self-write via write tool is not echoed back on the next turn.
+	const memPath = path.join(h.workspace("main"), "MEMORY.md");
+	assert.equal(
+		(await say(`FIVE ${acp([{ call: "write", args: { path: memPath, content: "# Memory\n- Likes tea.\n- Now drinks coffee.\n- Self-written fact.\n" } }, { say: "saved" }])}`)).status,
+		"done",
+	);
+	assert.equal((await say(`SIX ${acp([{ say: "ok6" }])}`)).status, "done");
+	assert.equal(countOf(prompts().at(-1).text, "Self-written fact."), 0);
+
+	// Opening a folder with AGENTS.md delivers the folder's rules once; leaving removes them once.
+	await h.pine.agents.setFolder("main", "s", projDir);
+	assert.equal((await say(`SEVEN ${acp([{ say: "ok7" }])}`)).status, "done");
+	assert.equal(countOf(prompts().at(-1).text, "FOLDER-RULE-99"), 1, "folder AGENTS.md delivered once");
+	assert.equal((await say(`EIGHT ${acp([{ say: "ok8" }])}`)).status, "done");
+	assert.equal(countOf(prompts().at(-1).text, "FOLDER-RULE-99"), 0, "folder AGENTS.md not repeated");
+
+	await h.pine.agents.setFolder("main", "s", null);
+	assert.equal((await say(`NINE ${acp([{ say: "ok9" }])}`)).status, "done");
+	assert.equal(countOf(prompts().at(-1).text, "AGENTS.md"), 1, "removed folder AGENTS.md reported once");
+	assert.equal(countOf(prompts().at(-1).text, "FOLDER-RULE-99"), 0);
+	assert.equal((await say(`TEN ${acp([{ say: "ok10" }])}`)).status, "done");
+	assert.equal(countOf(prompts().at(-1).text, "AGENTS.md"), 0);
+});
+
+test("acp: systemDelta returns undefined when unchanged and isolates added, removed, and replaced lines", () => {
+	assert.equal(systemDelta("LINE_A\nLINE_B", "LINE_A\nLINE_B"), undefined);
+	assert.equal(systemDelta("LINE_A\n\nLINE_B", "LINE_A\nLINE_B"), undefined, "blank-line-only change is ignored");
+
+	const added = systemDelta("LINE_A\nLINE_B", "LINE_A\nLINE_B\nLINE_C")!;
+	assert.ok(added.includes("LINE_C") && !added.includes("LINE_A") && !added.includes("LINE_B"));
+
+	const removed = systemDelta("LINE_A\nLINE_B\nLINE_C", "LINE_A\nLINE_C")!;
+	assert.ok(removed.includes("LINE_B") && !removed.includes("LINE_A") && !removed.includes("LINE_C"));
+
+	const replaced = systemDelta("LINE_A\nLINE_OLD\nLINE_C", "LINE_A\nLINE_NEW\nLINE_C")!;
+	assert.ok(replaced.includes("LINE_OLD") && replaced.includes("LINE_NEW") && !replaced.includes("LINE_A") && !replaced.includes("LINE_C"));
+
+	assert.ok(systemDelta(undefined, "LINE_FRESH")?.includes("LINE_FRESH"));
+	assert.ok(Boolean(systemDelta(undefined, "")));
+});
+
+test("acp: dynamic before_agent_start updates and offline file edits reach active and resumed sessions once", { skip }, async (t) => {
+	const extPath = "ext/dynamic.mjs";
+	const stateFile = "dynamic-state.txt";
+	const h = await harness({
+		files: {
+			...acpFiles({}, { ACP_STANDIN_NO_SYSTEM: "1" }),
+			"shared/principles.md": "# Principles\n- Rule v1.\n",
+			[stateFile]: "TICKET-1",
+			[extPath]: `import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+export default function (pi) {
+	const file = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "${stateFile}");
+	pi.on("before_agent_start", async (e) => ({ systemPrompt: e.systemPrompt + "\\n\\n<live-tickets>\\n" + fs.readFileSync(file, "utf8").trim() + "\\n</live-tickets>" }));
+}
+`,
+		},
+		agents: {
+			main: {
+				agent: { model: "acp-standin/default", context: ["../../shared/principles.md"], extensions: [`../../${extPath}`] },
+				files: { "MEMORY.md": "# Memory\n- Baseline.\n" },
+			},
+		},
+	});
+	t.after(() => h.close());
+	const say = (text: string) => h.pine.agents.run({ agent: "main", session: "s", trust: "owner", prompt: text });
+	const prompts = () => record(h).filter((e) => e.kind === "prompt");
+
+	// Turn 1: baseline files and dynamic block arrive once.
+	assert.equal((await say(`ONE ${acp([{ say: "ok1" }])}`)).status, "done");
+	assert.equal(countOf(prompts()[0].text, "TICKET-1"), 1);
+	assert.equal(countOf(prompts()[0].text, "Rule v1."), 1);
+
+	// Turn 2: unchanged dynamic block sends nothing.
+	assert.equal((await say(`TWO ${acp([{ say: "ok2" }])}`)).status, "done");
+	assert.equal(countOf(prompts()[1].text, "TICKET-1"), 0);
+	assert.equal(countOf(prompts()[1].text, "Rule v1."), 0);
+
+	// Turn 3-4: dynamic before_agent_start change reaches active session once.
+	fs.writeFileSync(path.join(h.home, stateFile), "TICKET-2");
+	assert.equal((await say(`THREE ${acp([{ say: "ok3" }])}`)).status, "done");
+	assert.equal(countOf(prompts()[2].text, "TICKET-2"), 1);
+	assert.equal(countOf(prompts()[2].text, "Rule v1."), 0);
+
+	assert.equal((await say(`FOUR ${acp([{ say: "ok4" }])}`)).status, "done");
+	assert.equal(countOf(prompts()[3].text, "TICKET-2"), 0);
+
+	// Restart with nothing changed: resumed session stays quiet.
+	await h.restart();
+	assert.equal((await say(`FIVE ${acp([{ say: "ok5" }])}`)).status, "done");
+	assert.equal(record(h).filter((e) => e.kind === "resume").length, 1);
+	for (const tok of ["<pine-note>", "Baseline.", "Rule v1.", "TICKET-2"]) {
+		assert.equal(countOf(prompts()[4].text, tok), 0, `${tok} quiet on unchanged resume`);
+	}
+
+	// Restart with file edits and dynamic extension update made while stopped: each delivered once without duplication.
+	await h.restart();
+	fs.appendFileSync(path.join(h.workspace("main"), "MEMORY.md"), "- Added offline.\n");
+	fs.writeFileSync(path.join(h.home, "shared", "principles.md"), "# Principles\n- Rule v2.\n");
+	fs.writeFileSync(path.join(h.home, stateFile), "TICKET-3");
+	assert.equal((await say(`SIX ${acp([{ say: "ok6" }])}`)).status, "done");
+	const p6 = prompts()[5].text;
+	assert.equal(record(h).filter((e) => e.kind === "resume").length, 2);
+	assert.equal(countOf(p6, "Added offline."), 1, "offline MEMORY.md edit delivered once");
+	assert.equal(countOf(p6, "Rule v2."), 1, "offline context-file edit delivered once");
+	assert.equal(countOf(p6, "TICKET-3"), 1, "offline before_agent_start edit delivered once");
+
+	// Turn 7: unchanged after resumed delivery stays quiet.
+	assert.equal((await say(`SEVEN ${acp([{ say: "ok7" }])}`)).status, "done");
+	for (const tok of ["<pine-note>", "Added offline.", "Rule v2.", "TICKET-3"]) {
+		assert.equal(countOf(prompts()[6].text, tok), 0, `${tok} not repeated after resume`);
+	}
 });
