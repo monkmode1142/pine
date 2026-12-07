@@ -1379,7 +1379,7 @@ export class AcpHost {
 		}
 		if (method === "session/request_permission") {
 			const options: any[] = Array.isArray(params?.options) ? params.options : [];
-			// A program that asks before it calls a tool of an MCP server (Antigravity: "pine_manual") is let through when
+			// A program that asks before it calls a tool of an MCP server (Antigravity: "pine_manual", "Run mcp_pine_manual") is let through when
 			// the tool is one of pine's: the call comes to the bridge, and pine's gate decides it there.
 			if (sess && pineTool(sess, params?.toolCall?.title)) {
 				const yes = options.find((o) => o?.kind === "allow_once") ?? options.find((o) => o?.kind === "allow_always");
@@ -1662,7 +1662,7 @@ export function harnessEnv(own: string, entry: AcpEntry): NodeJS.ProcessEnv {
 /** Whether a tool call a program announced is one of pine's, by the names programs give an MCP server's tools. */
 function pineTool(sess: Sess, title: unknown): boolean {
 	if (typeof title !== "string") return false;
-	const m = title.match(/^(?:mcp__pine__|pine__|pine_|pine\.|pine\/|pine: ?)([A-Za-z0-9_-]+)$/) ?? title.match(/^([A-Za-z0-9_-]+) \(pine MCP Server\)$/);
+	const m = title.match(/^(?:Run )?(?:mcp__pine__|mcp_pine_|pine__|pine_|pine\.|pine\/|pine: ?)([A-Za-z0-9_-]+)$/) ?? title.match(/^([A-Za-z0-9_-]+) \(pine MCP Server\)$/);
 	return Boolean(m && sess.tools.some((t) => t.name === m[1]));
 }
 

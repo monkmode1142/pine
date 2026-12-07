@@ -121,10 +121,12 @@ async function turn(sess, params) {
 			const results = await Promise.all(
 				calls.map(async (c, i) => {
 					const callId = `own-${next++}-${i}`;
-					update(sess.id, { sessionUpdate: "tool_call", toolCallId: callId, title: c.asks ? `pine_${c.call}` : `mcp ${c.call}`, kind: "other", status: "pending" });
+					// What Antigravity does before it calls a tool of an MCP server: asks, under "<server>_<tool>" (1.5.2) or the
+					// title it gives (`asks: "Run mcp_pine_manual"`, 1.5.25).
+					const named = typeof c.asks === "string" ? c.asks : `pine_${c.call}`;
+					update(sess.id, { sessionUpdate: "tool_call", toolCallId: callId, title: c.asks ? named : `mcp ${c.call}`, kind: "other", status: "pending" });
 					if (c.asks) {
-						// What Antigravity does before it calls a tool of an MCP server: asks, under "<server>_<tool>".
-						const answer = await request("session/request_permission", { sessionId: sess.id, toolCall: { toolCallId: callId, title: `pine_${c.call}`, kind: "other" }, options: [{ optionId: "yes", name: "Allow", kind: "allow_once" }, { optionId: "no", name: "Reject", kind: "reject_once" }] });
+						const answer = await request("session/request_permission", { sessionId: sess.id, toolCall: { toolCallId: callId, title: named, kind: "other" }, options: [{ optionId: "yes", name: "Allow", kind: "allow_once" }, { optionId: "no", name: "Reject", kind: "reject_once" }] });
 						record({ kind: "permission", outcome: answer });
 						if (answer?.outcome?.optionId !== "yes") {
 							update(sess.id, { sessionUpdate: "tool_call_update", toolCallId: callId, status: "failed" });
