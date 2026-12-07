@@ -1475,7 +1475,7 @@ export class AgentManager {
 		const kind = o.kind ?? (o.event ? "event" : "prompt");
 		const answering = trust === "owner" && !ephemeral && !o.parent && !o.tainted && o.answers === undefined && (kind === "prompt" || (kind === "event" && o.reply)) ? this.openQuestions(agent.id, session) : [];
 		const told = (message: number) => {
-			for (const turn of answering) for (const q of turn.asked as KeptQuestion[]) this.bus.publish("question/answered", { id: q.id, agent: turn.agent, session: turn.session, task: turn.task, at: q.at, by: "message", message }, { source: "questions" });
+			for (const turn of answering) for (const q of turn.asked) this.bus.publish("question/answered", { id: q.id, agent: turn.agent, session: turn.session, task: turn.task, at: q.at, by: "message", message }, { source: "questions" });
 		};
 		const head = quotes ? withQuotes(quotes, "") : "";
 		const body = quotes ? (prompt.startsWith(head) ? prompt.slice(head.length).replace(/^\n\n/, "") : "") : (trust === "owner" || o.kind === "notify") && typeof o.shown === "string" ? truncate(o.shown, limit) : undefined;
@@ -5373,7 +5373,12 @@ export class AgentManager {
 				try {
 					live.session.clearQueue();
 				} catch {}
-				if (!this.stopping) for (const { text, answers } of live.steering.splice(0)) this.submit({ agent: agent.id, session: task.session.replace(/~u$/, ""), prompt: text, trust: live.trust, kind: "prompt", priority: 10, requeued: true, answers });
+				if (!this.stopping) {
+					for (const { id: steeredId, text, answers } of live.steering.splice(0)) {
+						const requeued = this.submit({ agent: agent.id, session: task.session.replace(/~u$/, ""), prompt: text, trust: live.trust, kind: "prompt", priority: 10, requeued: true, answers });
+						if (answers !== undefined) this.tasks.repointQuestionAnswer(steeredId, requeued.id);
+					}
+				}
 				if (live.tainted) this.taints.set(task.id, live.tainted);
 				live.current = undefined;
 				live.lastUsed = Date.now();
@@ -5462,8 +5467,8 @@ export class AgentManager {
 	 * them open. The one rule every reader goes by (`TaskStore.questions`); with `agent` and
 	 * `session`, of that conversation alone.
 	 */
-	openQuestions(agent?: string, session?: string): Array<{ agent: string; session: string; task: number; asked: AskedQuestion[] }> {
-		const turns = new Map<number, { agent: string; session: string; task: number; asked: AskedQuestion[] }>();
+	openQuestions(agent?: string, session?: string): Array<{ agent: string; session: string; task: number; asked: KeptQuestion[] }> {
+		const turns = new Map<number, { agent: string; session: string; task: number; asked: KeptQuestion[] }>();
 		for (const q of this.tasks.questions({ state: "open", agent, session, limit: 1000 }).reverse()) {
 			const turn = turns.get(q.task) ?? turns.set(q.task, { agent: q.agent, session: q.session, task: q.task, asked: [] }).get(q.task)!;
 			turn.asked.push(q);
@@ -5527,7 +5532,7 @@ export class AgentManager {
 			: this.submit({ agent: t.agent, session: t.session, prompt: `[Your owner answers your question "${truncate(asked.question, 200)}".]\n\n${answer}`, shown: answer, kind: "prompt", trust: "owner", priority: 10, label, whenBusy: "steer", answers: id });
 		// Settled after the message is in (nothing runs between the two): a swarm that waits reads the question as open when its answer comes.
 		// The event carries the owner's side only: the number of the option picked, or their own words, never what the agent wrote.
-		if (id !== undefined && this.tasks.settleQuestion(id, "answered", o.by, answer)) {
+		if (id !== undefined && this.tasks.settleQuestion(id, "answered", o.by, answer, sent.id)) {
 			this.bus.publish("question/answered", { id, agent: t.agent, session: t.session, task: t.id, at, ...(choice ? { choice } : { text: said }), by: o.by, message: sent.id, ...(o.tainted ? { tainted: o.tainted } : {}) }, { source: "questions" });
 		}
 		return sent;
