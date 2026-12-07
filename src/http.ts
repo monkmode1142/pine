@@ -974,7 +974,7 @@ export class HttpServer {
 			}
 			if (url.pathname === "/state") {
 				if (typeof body.key !== "string") throw new HttpError(400, "key required");
-				this.state.set(body.key, body.value ?? null, { source: "api" });
+				this.state.set(body.key, body.value ?? null, { source: "api", trust: "owner" });
 				return send(200, { ok: true });
 			}
 			throw new HttpError(404, "not found");

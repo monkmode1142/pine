@@ -283,6 +283,29 @@ test("trust is inherited: work handed on by an untrusted run stays untrusted", {
 	await h.close();
 });
 
+test("a state/<key> event has the trust of whoever wrote the state, never more", async () => {
+	const h = await harness({
+		pine: { http: { port: 0 }, routes: [{ on: "hook/mode", set: { "house/mode": "{{payload.v}}" } }] },
+		agents: { main: { agent: { untrusted: { tools: ["read"], stateWrite: true } } } },
+	});
+	const trustOf = (key: string) => h.pine.bus.query({ topic: `state/${key}` }).map((e) => [(e.payload as any).value, e.trust]);
+	// A route's `set` keeps the trust of the event that fired it.
+	h.pine.bus.publish("hook/mode", { v: "away" }, { source: "http" });
+	await until(() => h.pine.state.get("house/mode") === "away");
+	h.pine.bus.publish("hook/mode", { v: "home" }, { source: "api", trust: "owner" });
+	await until(() => h.pine.state.get("house/mode") === "home");
+	assert.deepEqual(trustOf("house/mode"), [["away", "untrusted"], ["home", "owner"]]);
+	// state_set keeps the trust of the run that called it.
+	const set = (value: string) => mockMsg([{ tools: [{ name: "state_set", args: { key: "agent/main/x", value } }] }]);
+	await h.pine.agents.run({ agent: "main", prompt: set("1"), trust: "untrusted" });
+	await h.pine.agents.run({ agent: "main", prompt: set("2"), ...owner });
+	// The control API is the owner.
+	const r = await fetch(`http://127.0.0.1:${h.pine.http!.port}/state`, { method: "POST", headers: { authorization: `Bearer ${h.pine.token}`, "content-type": "application/json" }, body: JSON.stringify({ key: "agent/main/x", value: 3 }) });
+	assert.equal(r.status, 200);
+	assert.deepEqual(trustOf("agent/main/x"), [[1, "untrusted"], [2, "owner"], [3, "owner"]]);
+	await h.close();
+});
+
 test("after a session has seen outside content, actions that send things out need approval", async () => {
 	const h = await harness({
 		pine: { security: { approvalTimeout: "120ms" } },

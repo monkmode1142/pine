@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import type { PineEvent, PublishOptions, Task, TaskStatus } from "./types.ts";
+import type { PineEvent, PublishOptions, Task, TaskStatus, Trust } from "./types.ts";
 import { errText, promptTopic, topicMatches, type Logger } from "./util.ts";
 
 const SCHEMA = `
@@ -263,12 +263,13 @@ export class State {
 		return row ? (parse(row.value) as T) : undefined;
 	}
 
-	set(key: string, value: unknown, opts: { source?: string; cause?: PineEvent | null } = {}): void {
+	/** The `state/<key>` event carries the writer's trust: "untrusted" unless the caller vouches for it. */
+	set(key: string, value: unknown, opts: { source?: string; cause?: PineEvent | null; trust?: Trust } = {}): void {
 		if (!key || /[+#]/.test(key)) throw new Error(`invalid state key: ${JSON.stringify(key)}`);
 		const previous = this.get(key);
 		if (value === undefined || value === null) this.db.prepare("DELETE FROM state WHERE key = ?").run(key);
 		else this.db.prepare("INSERT INTO state (key, value, ts, source) VALUES (?, ?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, ts = excluded.ts, source = excluded.source").run(key, JSON.stringify(value), Date.now(), opts.source ?? "pine");
-		if (JSON.stringify(previous) !== JSON.stringify(value ?? undefined)) this.bus.publish(`state/${key}`, { value: value ?? null, previous: previous ?? null }, { source: opts.source ?? "pine", cause: opts.cause, hop: Boolean(opts.cause) });
+		if (JSON.stringify(previous) !== JSON.stringify(value ?? undefined)) this.bus.publish(`state/${key}`, { value: value ?? null, previous: previous ?? null }, { source: opts.source ?? "pine", cause: opts.cause, hop: Boolean(opts.cause), trust: opts.trust });
 	}
 
 	list(patterns: string | string[] = "#"): Array<{ key: string; value: unknown; ts: number; source: string }> {

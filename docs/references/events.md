@@ -112,7 +112,7 @@ exactly one level (`cam/+/motion` matches `cam/front/motion`), and `#` matches t
 | `timer/<name>` (`timer/<name>@<agent>` for an agent's own) | A schedule fired | owner |
 | topics in the agent's `publish` list | An agent called `publish_event` | owner, or untrusted if the run was restricted |
 | `board/<name>/task`, `/note`, `/done`, `/failed`, `/blocked` | A named board changed ([boards.md](boards.md), "Events of a board") | owner if posted by your own conversation before outside content, else untrusted |
-| `state/<key>` | Shared state changed (payload `value`, `previous`) | untrusted |
+| `state/<key>` | Shared state changed (payload `value`, `previous`) | as the writer: owner from the control API, an owner's unrestricted run or an owner-trusted route, else untrusted |
 | `agent/<id>/started`, `agent/<id>/done`, `agent/<id>/failed` | A task started or ended | untrusted |
 | `agent/<id>/tool` | A tool call started or ended (live only, not stored). A `question` call's start carries `asked`: the question's fields and `at` | untrusted |
 | `agent/<id>/goal`, `agent/<id>/swarm` | A goal or swarm changed ([agents.md](agents.md), "Goal mode"; [boards.md](boards.md), "A swarm") | untrusted |
