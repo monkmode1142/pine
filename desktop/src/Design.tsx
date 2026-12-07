@@ -46,7 +46,7 @@ import {
 	ZoomInIcon,
 	ZoomOutIcon,
 } from "lucide-react";
-import { memo, type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { type CSSProperties, memo, type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { HoverTooltip } from "@/components/hover-tooltip";
 import { ScrollContent } from "@/components/scroll-content";
@@ -65,6 +65,14 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import { Input } from "@/components/ui/input";
+import {
+	InputGroup,
+	InputGroupAddon,
+	InputGroupButton,
+	InputGroupInput,
+	InputGroupText,
+	InputGroupTextarea,
+} from "@/components/ui/input-group";
 import { Label } from "@/components/ui/label";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@/components/ui/resizable";
@@ -76,6 +84,7 @@ import { Slider } from "@/components/ui/slider";
 import { Spinner } from "@/components/ui/spinner";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
+import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { type Layout, usePanelRef } from "react-resizable-panels";
 import { attachPanZoomGestures, clampZoom, fitCameraToRect, panCamera, resolveWheelGesture, zoomCameraAt, type WheelInput } from "@/lib/pan-zoom";
@@ -340,40 +349,105 @@ function arrayBufferToBase64(buf: ArrayBuffer): string {
 	return btoa(binary);
 }
 
+const CHECKER_TILE = "color-mix(in srgb, var(--muted-foreground) 28%, transparent)";
+const CHECKERBOARD_STYLE: CSSProperties = {
+	backgroundColor: "var(--background)",
+	backgroundImage: `linear-gradient(45deg, ${CHECKER_TILE} 25%, transparent 25%), linear-gradient(-45deg, ${CHECKER_TILE} 25%, transparent 25%), linear-gradient(45deg, transparent 75%, ${CHECKER_TILE} 75%), linear-gradient(-45deg, transparent 75%, ${CHECKER_TILE} 75%)`,
+	backgroundSize: "6px 6px",
+	backgroundPosition: "0 0, 0 3px, 3px -3px, -3px 0",
+};
+
+const MASONRY_ROW_PX = 2;
+const MASONRY_SECTION_CLASS =
+	"py-2.5 first:pt-0 last:pb-0 @xl/inspector:py-0 @xl/inspector:[grid-row-end:span_var(--masonry-span,1)]";
+const SECTION_CARD_CLASS =
+	"@xl/inspector:rounded-lg @xl/inspector:border @xl/inspector:border-line-soft @xl/inspector:bg-card @xl/inspector:p-2.5";
+
+function MasonryItem({
+	gap,
+	className,
+	children,
+}: {
+	gap: number;
+	className?: string;
+	children: ReactNode;
+}) {
+	const outerRef = useRef<HTMLDivElement>(null);
+	const innerRef = useRef<HTMLDivElement>(null);
+
+	useLayoutEffect(() => {
+		const outer = outerRef.current;
+		const inner = innerRef.current;
+		if (!outer || !inner) return;
+		let prev = 0;
+		const sync = () => {
+			const h = inner.getBoundingClientRect().height;
+			const span = h > 0 ? Math.max(1, Math.ceil((h + gap) / MASONRY_ROW_PX)) : 1;
+			if (span !== prev) {
+				prev = span;
+				outer.style.setProperty("--masonry-span", String(span));
+			}
+		};
+		sync();
+		if (typeof ResizeObserver === "undefined") return;
+		const ro = new ResizeObserver(sync);
+		ro.observe(inner);
+		return () => ro.disconnect();
+	}, [gap]);
+
+	return (
+		<div ref={outerRef} className={cn("min-w-0", className)}>
+			<div ref={innerRef} className="min-w-0">
+				{children}
+			</div>
+		</div>
+	);
+}
+
 function ColorInput({
 	label,
 	value,
 	clearable,
 	onLive,
 	onCommit,
+	className,
 }: {
 	label: string;
 	value: string;
 	clearable?: boolean;
 	onLive?: (v: string) => void;
 	onCommit: (v: string) => void;
+	className?: string;
 }) {
 	const [draft, setDraft] = useState(value);
+	const pickerRef = useRef<HTMLInputElement>(null);
 	useEffect(() => setDraft(value), [value]);
+	const trimmed = draft.trim();
+	const isTransparent = !trimmed || trimmed.toLowerCase() === "transparent";
 	return (
-		<div className="flex min-w-0 flex-col gap-1">
-			<Label className="text-[11px] font-normal text-muted-foreground">{label}</Label>
-			<div className="flex items-center gap-1.5">
-				<input
-					type="color"
+		<div className={cn("relative flex min-w-0 flex-col gap-1", className)}>
+			<Label className="truncate text-[11px] leading-none font-normal text-muted-foreground" title={label}>
+				{label}
+			</Label>
+			<InputGroup className="h-7 rounded-md">
+				<InputGroupAddon align="inline-start" className="py-0 pr-0 pl-1.5 has-[>button]:ml-0">
+					<button
+						type="button"
+						aria-label={`Pick ${label.toLowerCase()}`}
+						onClick={() => pickerRef.current?.click()}
+						className="size-4 shrink-0 cursor-pointer overflow-hidden rounded-[4px] border border-border/80 outline-none focus-visible:ring-1 focus-visible:ring-ring"
+						style={CHECKERBOARD_STYLE}
+					>
+						{!isTransparent ? (
+							<span aria-hidden className="block size-full" style={{ backgroundColor: trimmed }} />
+						) : null}
+					</button>
+				</InputGroupAddon>
+				<InputGroupInput
 					aria-label={label}
-					className="size-7 shrink-0 cursor-pointer rounded-md border border-input bg-transparent p-0.5"
-					value={isHexColor(draft) ? normalizeHex(draft) : "#000000"}
-					onChange={(e) => {
-						setDraft(e.target.value);
-						onLive?.(e.target.value);
-						onCommit(e.target.value);
-					}}
-				/>
-				<Input
 					value={draft}
 					placeholder="#000000"
-					className="h-7 min-w-0 flex-1 rounded-md font-mono text-xs md:text-xs"
+					className="h-full min-w-0 px-1.5 font-mono text-xs md:text-xs"
 					onChange={(e) => {
 						setDraft(e.target.value);
 						onLive?.(e.target.value.trim());
@@ -381,30 +455,83 @@ function ColorInput({
 					onBlur={() => draft !== value && onCommit(draft.trim())}
 					onKeyDown={(e) => e.key === "Enter" && (e.currentTarget.blur(), onCommit(draft.trim()))}
 				/>
-				{clearable && draft && draft !== "transparent" ? (
-					<HoverTooltip>
-						<TooltipTrigger
-							render={
-								<Button
-									variant="ghost"
-									size="icon-xs"
-									className="size-7 shrink-0"
-									aria-label={`Clear ${label.toLowerCase()}`}
-									onClick={() => {
-										setDraft("transparent");
-										onLive?.("transparent");
-										onCommit("transparent");
-									}}
-								/>
-							}
-						>
-							<XIcon />
-						</TooltipTrigger>
-						<TooltipContent>Set transparent</TooltipContent>
-					</HoverTooltip>
+				{clearable && !isTransparent ? (
+					<InputGroupAddon align="inline-end" className="py-0 pr-0.5 pl-0 has-[>button]:mr-0">
+						<HoverTooltip>
+							<TooltipTrigger
+								render={
+									<InputGroupButton
+										size="icon-xs"
+										aria-label={`Clear ${label.toLowerCase()}`}
+										onClick={() => {
+											setDraft("transparent");
+											onLive?.("transparent");
+											onCommit("transparent");
+										}}
+									/>
+								}
+							>
+								<XIcon />
+							</TooltipTrigger>
+							<TooltipContent>Set transparent</TooltipContent>
+						</HoverTooltip>
+					</InputGroupAddon>
 				) : null}
-			</div>
+			</InputGroup>
+			<input
+				ref={pickerRef}
+				type="color"
+				tabIndex={-1}
+				aria-hidden="true"
+				className="pointer-events-none absolute bottom-1.5 left-1.5 size-4 opacity-0"
+				value={isHexColor(draft) ? normalizeHex(draft) : "#000000"}
+				onChange={(e) => {
+					setDraft(e.target.value);
+					onLive?.(e.target.value);
+					onCommit(e.target.value);
+				}}
+			/>
 		</div>
+	);
+}
+
+function AffixInput({
+	prefix,
+	label,
+	value,
+	placeholder,
+	onLive,
+	onCommit,
+	className,
+}: {
+	prefix: string;
+	label: string;
+	value: string;
+	placeholder?: string;
+	onLive?: (v: string) => void;
+	onCommit: (v: string) => void;
+	className?: string;
+}) {
+	const [draft, setDraft] = useState(value);
+	useEffect(() => setDraft(value), [value]);
+	return (
+		<InputGroup className={cn("h-7 rounded-md", className)} title={label}>
+			<InputGroupAddon align="inline-start" className="py-0 pr-0 pl-2">
+				<InputGroupText className="font-mono text-[11px] font-normal text-muted-foreground">{prefix}</InputGroupText>
+			</InputGroupAddon>
+			<InputGroupInput
+				aria-label={label}
+				value={draft}
+				placeholder={placeholder}
+				className="h-full min-w-0 px-1.5 font-mono text-xs md:text-xs"
+				onChange={(e) => {
+					setDraft(e.target.value);
+					onLive?.(e.target.value.trim());
+				}}
+				onBlur={() => draft !== value && onCommit(draft.trim())}
+				onKeyDown={(e) => e.key === "Enter" && (e.currentTarget.blur(), onCommit(draft.trim()))}
+			/>
+		</InputGroup>
 	);
 }
 
@@ -414,19 +541,24 @@ function PropInput({
 	placeholder,
 	onLive,
 	onCommit,
+	className,
 }: {
 	label: string;
 	value: string;
 	placeholder?: string;
 	onLive?: (v: string) => void;
 	onCommit: (v: string) => void;
+	className?: string;
 }) {
 	const [draft, setDraft] = useState(value);
 	useEffect(() => setDraft(value), [value]);
 	return (
-		<div className="flex min-w-0 flex-col gap-1">
-			<Label className="text-[11px] font-normal text-muted-foreground">{label}</Label>
+		<div className={cn("flex min-w-0 flex-col gap-1", className)}>
+			<Label className="truncate text-[11px] leading-none font-normal text-muted-foreground" title={label}>
+				{label}
+			</Label>
 			<Input
+				aria-label={label}
 				value={draft}
 				placeholder={placeholder}
 				className="h-7 w-full rounded-md font-mono text-xs md:text-xs"
@@ -447,17 +579,21 @@ function SelectField({
 	value,
 	minWidth = "min-w-44",
 	onChange,
+	className,
 }: {
 	label: string;
 	items: ReadonlyArray<{ label: string; value: string }>;
 	value: string;
 	minWidth?: string;
 	onChange: (value: string) => void;
+	className?: string;
 }) {
 	const matched = items.some((it) => it.value === value) ? value : (items[0]?.value ?? "");
 	return (
-		<div className="flex min-w-0 flex-col gap-1">
-			<Label className="text-[11px] font-normal text-muted-foreground">{label}</Label>
+		<div className={cn("flex min-w-0 flex-col gap-1", className)}>
+			<Label className="truncate text-[11px] leading-none font-normal text-muted-foreground" title={label}>
+				{label}
+			</Label>
 			<Select
 				items={items as Array<{ label: string; value: string }>}
 				value={matched}
@@ -486,6 +622,7 @@ function InspectorSection({
 	defaultOpen = true,
 	open: controlledOpen,
 	onOpenChange,
+	className,
 	children,
 }: {
 	title: string;
@@ -495,6 +632,7 @@ function InspectorSection({
 	defaultOpen?: boolean;
 	open?: boolean;
 	onOpenChange?: (open: boolean) => void;
+	className?: string;
 	children: ReactNode;
 }) {
 	const [uncontrolled, setUncontrolled] = useState(defaultOpen);
@@ -504,8 +642,8 @@ function InspectorSection({
 		else setUncontrolled(next);
 	};
 	return (
-		<Collapsible open={isOpen} onOpenChange={setIsOpen} className="flex flex-col gap-2">
-			<CollapsibleTrigger className="flex w-full items-center gap-1.5 py-0.5 text-left text-xs font-medium text-foreground transition-colors hover:text-foreground/80">
+		<Collapsible open={isOpen} onOpenChange={setIsOpen} className={cn("flex min-w-0 flex-col gap-2", className)}>
+			<CollapsibleTrigger className="flex w-full items-center gap-1.5 rounded-sm py-0.5 text-left text-xs font-medium text-foreground outline-none transition-colors hover:text-foreground/80 focus-visible:ring-1 focus-visible:ring-ring">
 				<ChevronRightIcon className={cn("size-3.5 shrink-0 text-muted-foreground transition-transform", isOpen && "rotate-90")} />
 				<span className="shrink-0">{title}</span>
 				{active ? <span className="size-1.5 shrink-0 rounded-full bg-primary" aria-hidden /> : null}
@@ -516,7 +654,7 @@ function InspectorSection({
 					<span className="min-w-0 flex-1 truncate text-right font-mono text-[11px] font-normal text-muted-foreground">{summary}</span>
 				) : null}
 			</CollapsibleTrigger>
-			<CollapsibleContent className="flex flex-col gap-2">
+			<CollapsibleContent className="@container/sec flex w-full min-w-0 flex-col gap-2">
 				{children}
 			</CollapsibleContent>
 		</Collapsible>
@@ -527,10 +665,12 @@ function OpacityInput({
 	value,
 	onLive,
 	onCommit,
+	className,
 }: {
 	value: string;
 	onLive: (v: string) => void;
 	onCommit: (v: string) => void;
+	className?: string;
 }) {
 	const parsed = Number.parseFloat(value);
 	const pct = Number.isFinite(parsed) ? Math.round(Math.max(0, Math.min(1, parsed)) * 100) : 100;
@@ -538,26 +678,29 @@ function OpacityInput({
 	useEffect(() => setDraftPct(pct), [pct]);
 	const toCss = (p: number) => String(Math.round(Math.max(0, Math.min(100, p))) / 100);
 	return (
-		<div className="flex min-w-0 flex-col gap-1.5">
-			<div className="flex items-center justify-between">
-				<Label className="text-[11px] font-normal text-muted-foreground">Opacity</Label>
-				<span className="font-mono text-[11px] text-muted-foreground">{draftPct}%</span>
+		<div className={cn("flex min-w-0 flex-col gap-1", className)}>
+			<div className="flex items-center justify-between gap-1">
+				<Label className="text-[11px] leading-none font-normal text-muted-foreground">Opacity</Label>
+				<span className="font-mono text-[11px] leading-none text-muted-foreground">{draftPct}%</span>
 			</div>
-			<Slider
-				min={0}
-				max={100}
-				step={1}
-				value={draftPct}
-				onValueChange={(v) => {
-					const n = Array.isArray(v) ? v[0] : v;
-					setDraftPct(n);
-					onLive(toCss(n));
-				}}
-				onValueCommitted={(v) => {
-					const n = Array.isArray(v) ? v[0] : v;
-					onCommit(toCss(n));
-				}}
-			/>
+			<div className="flex h-7 items-center px-0.5">
+				<Slider
+					aria-label="Opacity"
+					min={0}
+					max={100}
+					step={1}
+					value={draftPct}
+					onValueChange={(v) => {
+						const n = Array.isArray(v) ? v[0] : v;
+						setDraftPct(n);
+						onLive(toCss(n));
+					}}
+					onValueCommitted={(v) => {
+						const n = Array.isArray(v) ? v[0] : v;
+						onCommit(toCss(n));
+					}}
+				/>
+			</div>
 		</div>
 	);
 }
@@ -569,32 +712,35 @@ function FourSideInput({
 	placeholder,
 	onLive,
 	onCommit,
+	className,
 }: {
 	label: string;
 	shorthand: string;
-	sides: ReadonlyArray<{ key: string; short: string; value: string }>;
+	sides: ReadonlyArray<{ key: string; prefix: string; short: string; value: string }>;
 	placeholder: string;
 	onLive: (prop: string, v: string) => void;
 	onCommit: (styles: Record<string, string | null>) => void;
+	className?: string;
 }) {
 	const [expanded, setExpanded] = useState(false);
 	const propName = label.toLowerCase() === "radius" ? "border-radius" : label.toLowerCase();
 	const [draft, setDraft] = useState(shorthand);
 	useEffect(() => setDraft(shorthand), [shorthand]);
 	return (
-		<div className="flex min-w-0 flex-col gap-1">
+		<div className={cn("flex min-w-0 flex-col gap-1", expanded && "col-span-full", className)}>
 			<div className="flex items-center justify-between gap-1">
-				<Label className="text-[11px] font-normal text-muted-foreground">{label}</Label>
+				<Label className="text-[11px] leading-none font-normal text-muted-foreground">{label}</Label>
 				<button
 					type="button"
 					onClick={() => setExpanded((e) => !e)}
-					className="text-[10px] text-muted-foreground transition-colors hover:text-foreground"
+					className="text-[10px] leading-none text-muted-foreground transition-colors hover:text-foreground"
 				>
 					{expanded ? "All" : "4 sides"}
 				</button>
 			</div>
 			{!expanded ? (
 				<Input
+					aria-label={label}
 					value={draft}
 					placeholder={placeholder}
 					className="h-7 w-full rounded-md font-mono text-xs md:text-xs"
@@ -606,11 +752,12 @@ function FourSideInput({
 					onKeyDown={(e) => e.key === "Enter" && (e.currentTarget.blur(), onCommit({ [propName]: draft.trim() || null }))}
 				/>
 			) : (
-				<div className="grid grid-cols-2 gap-1.5">
+				<div className="grid grid-cols-2 gap-1.5 @xs/sec:grid-cols-4">
 					{sides.map((s) => (
-						<PropInput
+						<AffixInput
 							key={s.key}
-							label={s.short}
+							prefix={s.prefix}
+							label={`${label} ${s.short}`}
 							value={s.value}
 							placeholder={placeholder}
 							onLive={(v) => onLive(s.key, v)}
@@ -620,6 +767,184 @@ function FourSideInput({
 				</div>
 			)}
 		</div>
+	);
+}
+
+function SizeBlock({
+	width,
+	height,
+	minWidth,
+	maxWidth,
+	minHeight,
+	maxHeight,
+	aspectRatio,
+	onLive,
+	onCommit,
+}: {
+	width: string;
+	height: string;
+	minWidth: string;
+	maxWidth: string;
+	minHeight: string;
+	maxHeight: string;
+	aspectRatio: string;
+	onLive: (prop: string, v: string) => void;
+	onCommit: (styles: Record<string, string | null>) => void;
+}) {
+	const hasConstraints = Boolean(minWidth || maxWidth || minHeight || maxHeight || aspectRatio);
+	const [showConstraints, setShowConstraints] = useState(hasConstraints);
+	useEffect(() => {
+		if (hasConstraints) setShowConstraints(true);
+	}, [hasConstraints]);
+	return (
+		<div className="flex min-w-0 flex-col gap-1.5">
+			<div className="flex items-center justify-between gap-1">
+				<Label className="text-[11px] leading-none font-normal text-muted-foreground">Size</Label>
+				<button
+					type="button"
+					onClick={() => setShowConstraints((v) => !v)}
+					className="text-[10px] leading-none text-muted-foreground transition-colors hover:text-foreground"
+				>
+					{showConstraints ? "Hide min / max" : "Min / Max"}
+				</button>
+			</div>
+			<div className="grid grid-cols-2 gap-1.5">
+				<AffixInput
+					prefix="W"
+					label="Width"
+					value={width}
+					placeholder="auto"
+					onLive={(v) => onLive("width", v)}
+					onCommit={(v) => onCommit({ width: v || null })}
+				/>
+				<AffixInput
+					prefix="H"
+					label="Height"
+					value={height}
+					placeholder="auto"
+					onLive={(v) => onLive("height", v)}
+					onCommit={(v) => onCommit({ height: v || null })}
+				/>
+			</div>
+			{showConstraints ? (
+				<div className="flex flex-col gap-1.5">
+					<div className="grid grid-cols-2 gap-1.5 @sm/sec:grid-cols-4">
+						<AffixInput
+							prefix="Min W"
+							label="Min width"
+							value={minWidth}
+							placeholder="auto"
+							onLive={(v) => onLive("min-width", v)}
+							onCommit={(v) => onCommit({ "min-width": v || null })}
+						/>
+						<AffixInput
+							prefix="Max W"
+							label="Max width"
+							value={maxWidth}
+							placeholder="none"
+							onLive={(v) => onLive("max-width", v)}
+							onCommit={(v) => onCommit({ "max-width": v || null })}
+						/>
+						<AffixInput
+							prefix="Min H"
+							label="Min height"
+							value={minHeight}
+							placeholder="auto"
+							onLive={(v) => onLive("min-height", v)}
+							onCommit={(v) => onCommit({ "min-height": v || null })}
+						/>
+						<AffixInput
+							prefix="Max H"
+							label="Max height"
+							value={maxHeight}
+							placeholder="none"
+							onLive={(v) => onLive("max-height", v)}
+							onCommit={(v) => onCommit({ "max-height": v || null })}
+						/>
+					</div>
+					<div className="grid grid-cols-1 gap-1.5 @[240px]/sec:grid-cols-2">
+						<AffixInput
+							prefix="Ratio"
+							label="Aspect ratio"
+							value={aspectRatio}
+							placeholder="16 / 9"
+							onLive={(v) => onLive("aspect-ratio", v)}
+							onCommit={(v) => onCommit({ "aspect-ratio": v || null })}
+						/>
+					</div>
+				</div>
+			) : null}
+		</div>
+	);
+}
+
+function QuickNoteBar({
+	value,
+	placeholder,
+	onChange,
+	onPin,
+	onSend,
+}: {
+	value: string;
+	placeholder: string;
+	onChange: (value: string) => void;
+	onPin: () => void;
+	onSend: () => void;
+}) {
+	const empty = !value.trim();
+	return (
+		<InputGroup className="max-w-2xl items-end">
+			<InputGroupTextarea
+				rows={1}
+				aria-label="Point out to agent"
+				value={value}
+				onChange={(e) => onChange(e.target.value)}
+				placeholder={placeholder}
+				className="min-h-8 max-h-24 py-2 text-xs leading-4 md:text-xs"
+				onKeyDown={(e) => {
+					if ((e.metaKey || e.ctrlKey) && e.key === "Enter" && !empty) {
+						e.preventDefault();
+						onSend();
+					}
+				}}
+			/>
+			<InputGroupAddon align="inline-end" className="gap-1 py-1 pr-1.5 pl-0 has-[>button]:mr-0">
+				<HoverTooltip>
+					<TooltipTrigger
+						render={
+							<InputGroupButton
+								size="xs"
+								variant="outline"
+								aria-label="Pin note"
+								disabled={empty}
+								onClick={onPin}
+							/>
+						}
+					>
+						<MessageSquarePlusIcon data-icon="inline-start" />
+						<span className="hidden @xs/inspector:inline">Pin</span>
+					</TooltipTrigger>
+					<TooltipContent>Pin note to this selection</TooltipContent>
+				</HoverTooltip>
+				<HoverTooltip>
+					<TooltipTrigger
+						render={
+							<InputGroupButton
+								size="xs"
+								variant="default"
+								aria-label="Send note to agent"
+								disabled={empty}
+								onClick={onSend}
+							/>
+						}
+					>
+						<SendIcon data-icon="inline-start" />
+						<span className="hidden @xs/inspector:inline">Send</span>
+					</TooltipTrigger>
+					<TooltipContent>Pin &amp; send to agent</TooltipContent>
+				</HoverTooltip>
+			</InputGroupAddon>
+		</InputGroup>
 	);
 }
 
@@ -3573,20 +3898,20 @@ export function DesignPanel({ tab }: { tab: Tab }) {
 							groupResizeBehavior="preserve-pixel-size"
 							className="flex min-h-0 min-w-0 flex-col bg-background text-sm"
 						>
-					<div data-slot="design-inspector" className="flex min-h-0 flex-1 flex-col bg-background text-sm">
+					<div data-slot="design-inspector" className="@container/inspector flex min-h-0 flex-1 flex-col bg-background text-sm">
 						<div className="flex flex-none items-center border-b border-line-soft px-2 pt-1.5 pb-1">
 							<Tabs value={inspectorTab} onValueChange={(v) => setInspectorTab(v as InspectorTab)} className="w-full">
-								<TabsList variant="line" className="w-full">
+								<TabsList variant="line" className="w-full @sm/inspector:w-fit">
 									<TabsTrigger value="style" className="text-xs">
-										<SlidersHorizontalIcon className="size-3.5" />
+										<SlidersHorizontalIcon className="hidden size-3.5 @3xs/inspector:block" />
 										Style
 									</TabsTrigger>
 									<TabsTrigger value="layers" className="text-xs">
-										<LayersIcon className="size-3.5" />
+										<LayersIcon className="hidden size-3.5 @3xs/inspector:block" />
 										Layers
 									</TabsTrigger>
 									<TabsTrigger value="tokens" className="text-xs">
-										<PaletteIcon className="size-3.5" />
+										<PaletteIcon className="hidden size-3.5 @3xs/inspector:block" />
 										Tokens
 									</TabsTrigger>
 									<TabsTrigger value="notes" className="text-xs">
@@ -3598,7 +3923,7 @@ export function DesignPanel({ tab }: { tab: Tab }) {
 						</div>
 
 						<ScrollArea className="flex min-h-0 flex-1 flex-col">
-							<ScrollContent className="flex flex-col gap-3 p-3">
+							<ScrollContent className="flex flex-col gap-2.5 p-2.5 @sm/inspector:p-3">
 								{inspectorTab === "style" ? (
 									<>
 										{/* Focused Frame Properties (collapses to 1-line summary when an element is selected) */}
@@ -3608,6 +3933,7 @@ export function DesignPanel({ tab }: { tab: Tab }) {
 												title="Frame"
 												summary={`${activeFrame.label || activeFrame.file} · ${Math.round(activeFrame.width)}×${Math.round(activeFrame.height)}`}
 												defaultOpen={!selection}
+												className="border-b border-line-soft pb-2"
 											>
 												<div className="flex items-center justify-between gap-1.5">
 													<span className="truncate font-mono text-[11px] text-muted-foreground" title={activeFrame.file}>
@@ -3615,24 +3941,26 @@ export function DesignPanel({ tab }: { tab: Tab }) {
 													</span>
 													<Badge variant="outline" className="shrink-0 text-[10px] uppercase">{activeFrame.kind}</Badge>
 												</div>
-												<PropInput
-													label="Label"
-													value={activeFrame.label ?? ""}
-													placeholder={activeFrame.file}
-													onCommit={(v) => updateFrameMeta(activeFrame.file, { label: v || undefined })}
-												/>
-												{activeFrame.kind === "html" ? (
-													<SelectField
-														label="Size preset"
-														items={PRESET_ITEMS}
-														value={activeFrame.preset ?? "auto"}
-														minWidth="min-w-52"
-														onChange={(v) => v && applyFramePreset(activeFrame.file, v as DesignPreset)}
-													/>
-												) : null}
-												<div className="grid grid-cols-2 items-end gap-2">
+												<div className="grid grid-cols-1 items-end gap-2 @[240px]/sec:grid-cols-2 @md/sec:grid-cols-4">
 													<PropInput
-														label="Width"
+														label="Label"
+														value={activeFrame.label ?? ""}
+														placeholder={activeFrame.file}
+														className={activeFrame.kind !== "html" ? "@[240px]/sec:col-span-2" : undefined}
+														onCommit={(v) => updateFrameMeta(activeFrame.file, { label: v || undefined })}
+													/>
+													{activeFrame.kind === "html" ? (
+														<SelectField
+															label="Size preset"
+															items={PRESET_ITEMS}
+															value={activeFrame.preset ?? "auto"}
+															minWidth="min-w-52"
+															onChange={(v) => v && applyFramePreset(activeFrame.file, v as DesignPreset)}
+														/>
+													) : null}
+													<AffixInput
+														prefix="W"
+														label="Frame width"
 														value={String(Math.round(activeFrame.width))}
 														placeholder="794"
 														onCommit={(v) => {
@@ -3640,8 +3968,9 @@ export function DesignPanel({ tab }: { tab: Tab }) {
 															if (Number.isFinite(n) && n >= 40) updateFrameMeta(activeFrame.file, { width: Math.min(8000, n) });
 														}}
 													/>
-													<PropInput
-														label="Height"
+													<AffixInput
+														prefix="H"
+														label="Frame height"
 														value={String(Math.round(activeFrame.height))}
 														placeholder="1123"
 														onCommit={(v) => {
@@ -3653,46 +3982,25 @@ export function DesignPanel({ tab }: { tab: Tab }) {
 											</InspectorSection>
 										) : null}
 
-										{activeFrame ? <Separator /> : null}
-
 										{/* Selection Inspector: HTML element OR image frame */}
 										{selection && isImageSelection ? (
-											<div className="flex flex-col gap-2.5">
+											<div className="flex flex-col gap-2">
 												<div className="flex items-center justify-between gap-2">
-													<div className="flex items-center gap-1.5">
-														<Badge variant="secondary" className="font-mono text-xs">image</Badge>
+													<div className="flex min-w-0 items-center gap-1.5">
+														<Badge variant="secondary" className="shrink-0 font-mono text-xs">image</Badge>
 														<span className="truncate font-mono text-xs text-muted-foreground">{selection.file}</span>
 													</div>
 													<Button variant="ghost" size="icon-xs" aria-label="Clear selection" onClick={clearSelection}>
 														<XIcon />
 													</Button>
 												</div>
-												<div className="flex flex-col gap-1.5 rounded-lg border border-line-soft bg-muted/40 p-2.5">
-													<Label className="text-xs font-medium">Point out to agent</Label>
-													<Textarea
-														value={quickNote}
-														onChange={(e) => setQuickNote(e.target.value)}
-														placeholder="Reference note about this image…"
-														rows={2}
-														className="min-h-14 resize-none text-xs"
-														onKeyDown={(e) => {
-															if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
-																e.preventDefault();
-																void addQuickNoteForSelection(true);
-															}
-														}}
-													/>
-													<div className="flex items-center gap-1.5">
-														<Button size="xs" variant="outline" className="flex-1" disabled={!quickNote.trim()} onClick={() => void addQuickNoteForSelection(false)}>
-															<MessageSquarePlusIcon data-icon="inline-start" />
-															Pin note
-														</Button>
-														<Button size="xs" className="flex-1" disabled={!quickNote.trim()} onClick={() => void addQuickNoteForSelection(true)}>
-															<SendIcon data-icon="inline-start" />
-															Send
-														</Button>
-													</div>
-												</div>
+												<QuickNoteBar
+													value={quickNote}
+													placeholder="Reference note about this image…"
+													onChange={setQuickNote}
+													onPin={() => void addQuickNoteForSelection(false)}
+													onSend={() => void addQuickNoteForSelection(true)}
+												/>
 											</div>
 										) : selection && selection.nodeId ? (
 											(() => {
@@ -3704,18 +4012,10 @@ export function DesignPanel({ tab }: { tab: Tab }) {
 												const isItalic = st.fontStyle === "italic" || st.fontStyle === "oblique";
 												const hasUnderline = Boolean(st.textDecoration?.includes("underline"));
 												const hasStrike = Boolean(st.textDecoration?.includes("line-through"));
-												const toggleDecoration = (token: "underline" | "line-through") => {
-													const parts = new Set(
-														(st.textDecoration ?? "")
-															.split(/\s+/)
-															.filter((p) => p === "underline" || p === "line-through"),
-													);
-													if (parts.has(token)) parts.delete(token);
-													else parts.add(token);
-													const next = parts.size ? [...parts].join(" ") : "none";
-													liveStyle("text-decoration", next);
-													commitStyles({ "text-decoration": next });
-												};
+												const textStyleValues: string[] = [];
+												if (isItalic) textStyleValues.push("italic");
+												if (hasUnderline) textStyleValues.push("underline");
+												if (hasStrike) textStyleValues.push("line-through");
 												const alignVal = ["left", "center", "right", "justify"].includes(st.textAlign ?? "")
 													? st.textAlign!
 													: st.textAlign === "start"
@@ -3726,62 +4026,69 @@ export function DesignPanel({ tab }: { tab: Tab }) {
 												const flexDirVal = ["row", "column", "row-reverse", "column-reverse"].includes(st.flexDirection ?? "")
 													? st.flexDirection!
 													: "row";
+												const matchedShadow = !st.boxShadow
+													? "none"
+													: (SHADOW_PRESETS.find((p) => p.value === st.boxShadow)?.value ?? "");
 												return (
 													<>
-														<div className="flex items-start justify-between gap-2">
-															<div className="min-w-0 flex-1">
-																<div className="flex items-center gap-1.5">
-																	<Badge variant="secondary" className="font-mono text-xs">&lt;{selection.tag}&gt;</Badge>
-																	{selectedDynamic ? <Badge variant="outline" className="text-[10px]">JS</Badge> : null}
-																	{selection.lines ? <span className="font-mono text-xs text-muted-foreground">L{selection.lines.start}–{selection.lines.end}</span> : null}
+														<div className="flex flex-col gap-2 border-b border-line-soft pb-2.5">
+															<div className="flex flex-col gap-1">
+																<div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
+																	<div className="flex min-w-0 items-center gap-1.5">
+																		<Badge variant="secondary" className="shrink-0 font-mono text-xs">&lt;{selection.tag}&gt;</Badge>
+																		{selectedDynamic ? <Badge variant="outline" className="shrink-0 text-[10px]">JS</Badge> : null}
+																		{selection.lines ? <span className="shrink-0 font-mono text-xs text-muted-foreground">L{selection.lines.start}–{selection.lines.end}</span> : null}
+																	</div>
+																	<div className="ml-auto flex shrink-0 items-center gap-0.5">
+																		{!selectedDynamic ? (
+																			<>
+																				<HoverTooltip>
+																					<TooltipTrigger render={<Button variant="ghost" size="icon-xs" aria-label="Move element up" onClick={() => applyPatch(selection.file, { op: "move", nodeId: selection.nodeId!, direction: "up" })} />}><ArrowUpIcon /></TooltipTrigger>
+																					<TooltipContent>Move earlier</TooltipContent>
+																				</HoverTooltip>
+																				<HoverTooltip>
+																					<TooltipTrigger render={<Button variant="ghost" size="icon-xs" aria-label="Move element down" onClick={() => applyPatch(selection.file, { op: "move", nodeId: selection.nodeId!, direction: "down" })} />}><ArrowDownIcon /></TooltipTrigger>
+																					<TooltipContent>Move later</TooltipContent>
+																				</HoverTooltip>
+																				<HoverTooltip>
+																					<TooltipTrigger render={<Button variant="ghost" size="icon-xs" aria-label="Duplicate element" onClick={() => applyPatch(selection.file, { op: "duplicate", nodeId: selection.nodeId! })} />}><CopyIcon /></TooltipTrigger>
+																					<TooltipContent>Duplicate</TooltipContent>
+																				</HoverTooltip>
+																				<HoverTooltip>
+																					<TooltipTrigger render={<Button variant="ghost" size="icon-xs" aria-label="Delete element" className="text-destructive" onClick={() => applyPatch(selection.file, { op: "delete", nodeId: selection.nodeId! })} />}><Trash2Icon /></TooltipTrigger>
+																					<TooltipContent>Delete element</TooltipContent>
+																				</HoverTooltip>
+																			</>
+																		) : null}
+																		<HoverTooltip>
+																			<TooltipTrigger render={<Button variant="ghost" size="icon-xs" aria-label="Clear selection" onClick={clearSelection} />}><XIcon /></TooltipTrigger>
+																			<TooltipContent>Clear selection</TooltipContent>
+																		</HoverTooltip>
+																	</div>
 																</div>
-																<p className="mt-1 truncate font-mono text-[11px] text-muted-foreground" title={selection.selector}>
+																<p className="truncate font-mono text-[11px] text-muted-foreground" title={selection.selector}>
 																	{selection.selector}
 																</p>
 															</div>
-															<Button variant="ghost" size="icon-xs" aria-label="Clear selection" onClick={clearSelection}>
-																<XIcon />
-															</Button>
-														</div>
 
-														{/* Point out to agent */}
-														<div className="flex flex-col gap-1.5 rounded-lg border border-line-soft bg-muted/40 p-2.5">
-															<Label className="text-xs font-medium">Point out to agent</Label>
-															<Textarea
+															<QuickNoteBar
 																value={quickNote}
-																onChange={(e) => setQuickNote(e.target.value)}
 																placeholder="Describe what to change on this element…"
-																rows={2}
-																className="min-h-14 resize-none text-xs"
-																onKeyDown={(e) => {
-																	if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
-																		e.preventDefault();
-																		void addQuickNoteForSelection(true);
-																	}
-																}}
+																onChange={setQuickNote}
+																onPin={() => void addQuickNoteForSelection(false)}
+																onSend={() => void addQuickNoteForSelection(true)}
 															/>
-															<div className="flex items-center gap-1.5">
-																<Button size="xs" variant="outline" className="flex-1" disabled={!quickNote.trim()} onClick={() => void addQuickNoteForSelection(false)}>
-																	<MessageSquarePlusIcon data-icon="inline-start" />
-																	Pin note
-																</Button>
-																<Button size="xs" className="flex-1" disabled={!quickNote.trim()} onClick={() => void addQuickNoteForSelection(true)}>
-																	<SendIcon data-icon="inline-start" />
-																	Send
-																</Button>
-															</div>
 														</div>
-
-														<Separator />
 
 														{selectedDynamic ? (
 															<p className="text-xs leading-relaxed text-muted-foreground">
 																This element is rendered by JavaScript. Pin a note above or ask the agent in chat to change it in source.
 															</p>
 														) : (
-															<>
+															<div className="grid grid-cols-1 items-start divide-y divide-line-soft @xl/inspector:-mb-2.5 @xl/inspector:auto-rows-[2px] @xl/inspector:grid-cols-2 @xl/inspector:gap-x-2.5 @xl/inspector:gap-y-0 @xl/inspector:divide-y-0 @4xl/inspector:grid-cols-3">
 																{/* Content & Attributes */}
-																<InspectorSection title="Content & Attributes" defaultOpen>
+																<MasonryItem gap={10} className={MASONRY_SECTION_CLASS}>
+																	<InspectorSection title="Content & Attributes" defaultOpen className={SECTION_CARD_CLASS}>
 																	{selectedNode && !selectedNode.void && !selectedNode.selfClosing && selectedNode.children.length === 0 ? (
 																		<LiveTextInput
 																			nodeId={`${selection.file}:${selection.nodeId}`}
@@ -3791,14 +4098,16 @@ export function DesignPanel({ tab }: { tab: Tab }) {
 																		/>
 																	) : null}
 
-																	<div className="grid grid-cols-2 items-end gap-2">
-																		<PropInput
+																	<div className="grid grid-cols-2 gap-1.5">
+																		<AffixInput
+																			prefix="#"
 																			label="ID"
 																			value={selectedIdAttr}
 																			placeholder="hero"
 																			onCommit={(v) => applyPatch(selection.file, { op: "setAttr", nodeId: selection.nodeId!, name: "id", value: v || null })}
 																		/>
-																		<PropInput
+																		<AffixInput
+																			prefix="."
 																			label="Classes"
 																			value={selectedClass}
 																			placeholder="title bold"
@@ -3814,7 +4123,7 @@ export function DesignPanel({ tab }: { tab: Tab }) {
 																				placeholder="./photo.png"
 																				onCommit={(v) => applyPatch(selection.file, { op: "setAttr", nodeId: selection.nodeId!, name: "src", value: v || null })}
 																			/>
-																			<div className="grid grid-cols-2 items-end gap-2">
+																			<div className="grid grid-cols-1 items-end gap-2 @[240px]/sec:grid-cols-2">
 																				<PropInput
 																					label="Alt text"
 																					value={selectedAlt}
@@ -3832,7 +4141,7 @@ export function DesignPanel({ tab }: { tab: Tab }) {
 																	) : null}
 
 																	{selection.tag === "a" ? (
-																		<div className="grid grid-cols-2 items-end gap-2">
+																		<div className="grid grid-cols-1 items-end gap-2 @[240px]/sec:grid-cols-2">
 																			<PropInput
 																				label="Link href"
 																				value={selectedHref}
@@ -3849,7 +4158,7 @@ export function DesignPanel({ tab }: { tab: Tab }) {
 																	) : null}
 
 																	{selection.tag === "input" || selection.tag === "textarea" ? (
-																		<div className="grid grid-cols-2 items-end gap-2">
+																		<div className="grid grid-cols-1 items-end gap-2 @[240px]/sec:grid-cols-2">
 																			<PropInput
 																				label="Placeholder"
 																				value={selectedPlaceholder}
@@ -3866,12 +4175,12 @@ export function DesignPanel({ tab }: { tab: Tab }) {
 																			) : null}
 																		</div>
 																	) : null}
-																</InspectorSection>
-
-																<Separator />
+																	</InspectorSection>
+																</MasonryItem>
 
 																{/* Layout & Spacing */}
-																<InspectorSection title="Layout & Spacing" defaultOpen>
+																<MasonryItem gap={10} className={MASONRY_SECTION_CLASS}>
+																	<InspectorSection title="Layout & Spacing" defaultOpen className={SECTION_CARD_CLASS}>
 																	<div className="grid grid-cols-2 items-end gap-2">
 																		<SelectField
 																			label="Display"
@@ -3890,24 +4199,28 @@ export function DesignPanel({ tab }: { tab: Tab }) {
 																	{isFlex ? (
 																		<div className="flex flex-col gap-2 rounded-md border border-line-soft bg-muted/25 p-2">
 																			<div className="flex flex-col gap-1">
-																				<Label className="text-[11px] font-normal text-muted-foreground">Direction</Label>
-																				<Tabs
-																					value={flexDirVal}
-																					onValueChange={(v) => {
-																						liveStyle("flex-direction", v);
-																						commitStyles({ "flex-direction": v });
-																					}}
+																				<Label className="text-[11px] leading-none font-normal text-muted-foreground">Direction</Label>
+																				<ToggleGroup
+																					variant="outline"
+																					size="sm"
+																					spacing={0}
+																					aria-label="Flex direction"
 																					className="w-full"
+																					value={[flexDirVal]}
+																					onValueChange={(v) => {
+																						const next = v[0];
+																						if (!next) return;
+																						liveStyle("flex-direction", next);
+																						commitStyles({ "flex-direction": next });
+																					}}
 																				>
-																					<TabsList className="h-7 w-full">
-																						<TabsTrigger value="row" className="px-1 text-[11px]">Row</TabsTrigger>
-																						<TabsTrigger value="column" className="px-1 text-[11px]">Col</TabsTrigger>
-																						<TabsTrigger value="row-reverse" className="px-1 text-[11px]">Row ←</TabsTrigger>
-																						<TabsTrigger value="column-reverse" className="px-1 text-[11px]">Col ↑</TabsTrigger>
-																					</TabsList>
-																				</Tabs>
+																					<ToggleGroupItem value="row" className="min-w-0 flex-1 text-xs group-data-[spacing=0]/toggle-group:px-1">Row</ToggleGroupItem>
+																					<ToggleGroupItem value="column" className="min-w-0 flex-1 text-xs group-data-[spacing=0]/toggle-group:px-1">Col</ToggleGroupItem>
+																					<ToggleGroupItem value="row-reverse" className="min-w-0 flex-1 text-xs group-data-[spacing=0]/toggle-group:px-1">Row ←</ToggleGroupItem>
+																					<ToggleGroupItem value="column-reverse" className="min-w-0 flex-1 text-xs group-data-[spacing=0]/toggle-group:px-1">Col ↑</ToggleGroupItem>
+																				</ToggleGroup>
 																			</div>
-																			<div className="grid grid-cols-2 items-end gap-2">
+																			<div className="grid grid-cols-2 items-end gap-2 @sm/sec:grid-cols-4">
 																				<SelectField
 																					label="Justify"
 																					items={JUSTIFY_ITEMS}
@@ -3939,20 +4252,22 @@ export function DesignPanel({ tab }: { tab: Tab }) {
 
 																	{isGrid ? (
 																		<div className="flex flex-col gap-2 rounded-md border border-line-soft bg-muted/25 p-2">
-																			<PropInput
-																				label="Grid columns"
-																				value={st.gridTemplateColumns ?? ""}
-																				placeholder="repeat(3, 1fr)"
-																				onLive={(v) => liveStyle("grid-template-columns", v)}
-																				onCommit={(v) => commitStyles({ "grid-template-columns": v || null })}
-																			/>
-																			<PropInput
-																				label="Grid rows"
-																				value={st.gridTemplateRows ?? ""}
-																				placeholder="auto"
-																				onLive={(v) => liveStyle("grid-template-rows", v)}
-																				onCommit={(v) => commitStyles({ "grid-template-rows": v || null })}
-																			/>
+																			<div className="grid grid-cols-1 gap-2 @[240px]/sec:grid-cols-2">
+																				<PropInput
+																					label="Grid columns"
+																					value={st.gridTemplateColumns ?? ""}
+																					placeholder="repeat(3, 1fr)"
+																					onLive={(v) => liveStyle("grid-template-columns", v)}
+																					onCommit={(v) => commitStyles({ "grid-template-columns": v || null })}
+																				/>
+																				<PropInput
+																					label="Grid rows"
+																					value={st.gridTemplateRows ?? ""}
+																					placeholder="auto"
+																					onLive={(v) => liveStyle("grid-template-rows", v)}
+																					onCommit={(v) => commitStyles({ "grid-template-rows": v || null })}
+																				/>
+																			</div>
 																			<div className="grid grid-cols-2 items-end gap-2">
 																				<PropInput
 																					label="Gap"
@@ -3971,110 +4286,83 @@ export function DesignPanel({ tab }: { tab: Tab }) {
 																		</div>
 																	) : null}
 
-																	<div className="grid grid-cols-2 items-end gap-2">
-																		<PropInput
-																			label="Width"
-																			value={st.width ?? ""}
-																			placeholder="auto"
-																			onLive={(v) => liveStyle("width", v)}
-																			onCommit={(v) => commitStyles({ width: v || null })}
+																	<SizeBlock
+																		key={`size:${selection.file}:${selection.nodeId}`}
+																		width={st.width ?? ""}
+																		height={st.height ?? ""}
+																		minWidth={st.minWidth === "0px" || st.minWidth === "auto" ? "" : (st.minWidth ?? "")}
+																		maxWidth={st.maxWidth === "none" ? "" : (st.maxWidth ?? "")}
+																		minHeight={st.minHeight === "0px" || st.minHeight === "auto" ? "" : (st.minHeight ?? "")}
+																		maxHeight={st.maxHeight === "none" ? "" : (st.maxHeight ?? "")}
+																		aspectRatio={st.aspectRatio === "auto" ? "" : (st.aspectRatio ?? "")}
+																		onLive={liveStyle}
+																		onCommit={commitStyles}
+																	/>
+
+																	<div className="grid grid-cols-1 gap-2 @[240px]/sec:grid-cols-2">
+																		<FourSideInput
+																			label="Padding"
+																			shorthand={st.padding ?? ""}
+																			placeholder="0px"
+																			sides={[
+																				{ key: "padding-top", prefix: "T", short: "Top", value: st.paddingTop ?? "" },
+																				{ key: "padding-right", prefix: "R", short: "Right", value: st.paddingRight ?? "" },
+																				{ key: "padding-bottom", prefix: "B", short: "Bottom", value: st.paddingBottom ?? "" },
+																				{ key: "padding-left", prefix: "L", short: "Left", value: st.paddingLeft ?? "" },
+																			]}
+																			onLive={liveStyle}
+																			onCommit={commitStyles}
 																		/>
-																		<PropInput
-																			label="Height"
-																			value={st.height ?? ""}
-																			placeholder="auto"
-																			onLive={(v) => liveStyle("height", v)}
-																			onCommit={(v) => commitStyles({ height: v || null })}
-																		/>
-																		<PropInput
-																			label="Min width"
-																			value={st.minWidth === "0px" || st.minWidth === "auto" ? "" : (st.minWidth ?? "")}
-																			placeholder="auto"
-																			onLive={(v) => liveStyle("min-width", v)}
-																			onCommit={(v) => commitStyles({ "min-width": v || null })}
-																		/>
-																		<PropInput
-																			label="Max width"
-																			value={st.maxWidth === "none" ? "" : (st.maxWidth ?? "")}
-																			placeholder="none"
-																			onLive={(v) => liveStyle("max-width", v)}
-																			onCommit={(v) => commitStyles({ "max-width": v || null })}
-																		/>
-																		<PropInput
-																			label="Min height"
-																			value={st.minHeight === "0px" || st.minHeight === "auto" ? "" : (st.minHeight ?? "")}
-																			placeholder="auto"
-																			onLive={(v) => liveStyle("min-height", v)}
-																			onCommit={(v) => commitStyles({ "min-height": v || null })}
-																		/>
-																		<PropInput
-																			label="Max height"
-																			value={st.maxHeight === "none" ? "" : (st.maxHeight ?? "")}
-																			placeholder="none"
-																			onLive={(v) => liveStyle("max-height", v)}
-																			onCommit={(v) => commitStyles({ "max-height": v || null })}
+
+																		<FourSideInput
+																			label="Margin"
+																			shorthand={st.margin ?? ""}
+																			placeholder="0px"
+																			sides={[
+																				{ key: "margin-top", prefix: "T", short: "Top", value: st.marginTop ?? "" },
+																				{ key: "margin-right", prefix: "R", short: "Right", value: st.marginRight ?? "" },
+																				{ key: "margin-bottom", prefix: "B", short: "Bottom", value: st.marginBottom ?? "" },
+																				{ key: "margin-left", prefix: "L", short: "Left", value: st.marginLeft ?? "" },
+																			]}
+																			onLive={liveStyle}
+																			onCommit={commitStyles}
 																		/>
 																	</div>
 
-																	<PropInput
-																		label="Aspect ratio"
-																		value={st.aspectRatio === "auto" ? "" : (st.aspectRatio ?? "")}
-																		placeholder="16 / 9"
-																		onLive={(v) => liveStyle("aspect-ratio", v)}
-																		onCommit={(v) => commitStyles({ "aspect-ratio": v || null })}
-																	/>
-
-																	<FourSideInput
-																		label="Padding"
-																		shorthand={st.padding ?? ""}
-																		placeholder="0px"
-																		sides={[
-																			{ key: "padding-top", short: "Top", value: st.paddingTop ?? "" },
-																			{ key: "padding-right", short: "Right", value: st.paddingRight ?? "" },
-																			{ key: "padding-bottom", short: "Bottom", value: st.paddingBottom ?? "" },
-																			{ key: "padding-left", short: "Left", value: st.paddingLeft ?? "" },
-																		]}
-																		onLive={liveStyle}
-																		onCommit={commitStyles}
-																	/>
-
-																	<FourSideInput
-																		label="Margin"
-																		shorthand={st.margin ?? ""}
-																		placeholder="0px"
-																		sides={[
-																			{ key: "margin-top", short: "Top", value: st.marginTop ?? "" },
-																			{ key: "margin-right", short: "Right", value: st.marginRight ?? "" },
-																			{ key: "margin-bottom", short: "Bottom", value: st.marginBottom ?? "" },
-																			{ key: "margin-left", short: "Left", value: st.marginLeft ?? "" },
-																		]}
-																		onLive={liveStyle}
-																		onCommit={commitStyles}
-																	/>
-
 																	{!isFlex && !isGrid ? (
-																		<PropInput
-																			label="Gap"
-																			value={st.gap === "normal" ? "" : (st.gap ?? "")}
-																			placeholder="0px"
-																			onLive={(v) => liveStyle("gap", v)}
-																			onCommit={(v) => commitStyles({ gap: v || null })}
-																		/>
+																		<div className="grid grid-cols-1 gap-2 @[240px]/sec:grid-cols-2">
+																			<AffixInput
+																				prefix="Gap"
+																				label="Gap"
+																				value={st.gap === "normal" ? "" : (st.gap ?? "")}
+																				placeholder="0px"
+																				onLive={(v) => liveStyle("gap", v)}
+																				onCommit={(v) => commitStyles({ gap: v || null })}
+																			/>
+																		</div>
 																	) : null}
-																</InspectorSection>
-
-																<Separator />
+																	</InspectorSection>
+																</MasonryItem>
 
 																{/* Typography */}
-																<InspectorSection title="Typography" defaultOpen>
-																	<PropInput
-																		label="Font family"
-																		value={st.fontFamily ?? ""}
-																		placeholder="Inter, system-ui, sans-serif"
-																		onLive={(v) => liveStyle("font-family", v)}
-																		onCommit={(v) => commitStyles({ "font-family": v || null })}
-																	/>
-																	<div className="grid grid-cols-2 items-end gap-2">
+																<MasonryItem gap={10} className={MASONRY_SECTION_CLASS}>
+																	<InspectorSection title="Typography" defaultOpen className={SECTION_CARD_CLASS}>
+																	<div className="grid grid-cols-1 items-end gap-2 @xs/sec:grid-cols-2">
+																		<PropInput
+																			label="Font family"
+																			value={st.fontFamily ?? ""}
+																			placeholder="Inter, system-ui, sans-serif"
+																			onLive={(v) => liveStyle("font-family", v)}
+																			onCommit={(v) => commitStyles({ "font-family": v || null })}
+																		/>
+																		<ColorInput
+																			label="Text color"
+																			value={st.color ?? ""}
+																			onLive={(v) => liveStyle("color", v)}
+																			onCommit={(v) => commitStyles({ color: v || null })}
+																		/>
+																	</div>
+																	<div className="grid grid-cols-2 items-end gap-2 @sm/sec:grid-cols-4">
 																		<PropInput
 																			label="Size"
 																			value={st.fontSize ?? ""}
@@ -4089,86 +4377,76 @@ export function DesignPanel({ tab }: { tab: Tab }) {
 																			onChange={(v) => commitStyles({ "font-weight": v || null })}
 																		/>
 																		<PropInput
-																			label="Line height"
+																			label="Line"
 																			value={st.lineHeight ?? ""}
 																			placeholder="1.4"
 																			onLive={(v) => liveStyle("line-height", v)}
 																			onCommit={(v) => commitStyles({ "line-height": v || null })}
 																		/>
 																		<PropInput
-																			label="Letter spacing"
+																			label="Tracking"
 																			value={st.letterSpacing === "normal" ? "" : (st.letterSpacing ?? "")}
 																			placeholder="0px"
 																			onLive={(v) => liveStyle("letter-spacing", v)}
 																			onCommit={(v) => commitStyles({ "letter-spacing": v || null })}
 																		/>
 																	</div>
-																	<ColorInput
-																		label="Text color"
-																		value={st.color ?? ""}
-																		onLive={(v) => liveStyle("color", v)}
-																		onCommit={(v) => commitStyles({ color: v || null })}
-																	/>
-																	<div className="grid grid-cols-2 items-end gap-2">
+																	<div className="grid grid-cols-1 items-end gap-2 @[240px]/sec:grid-cols-2 @sm/sec:grid-cols-4">
 																		<div className="flex min-w-0 flex-col gap-1">
-																			<Label className="text-[11px] font-normal text-muted-foreground">Align</Label>
-																			<Tabs
-																				value={alignVal}
-																				onValueChange={(v) => {
-																					liveStyle("text-align", v);
-																					commitStyles({ "text-align": v });
-																				}}
+																			<Label className="text-[11px] leading-none font-normal text-muted-foreground">Align</Label>
+																			<ToggleGroup
+																				variant="outline"
+																				size="sm"
+																				spacing={0}
+																				aria-label="Text align"
 																				className="w-full"
+																				value={[alignVal]}
+																				onValueChange={(v) => {
+																					const next = v[0];
+																					if (!next) return;
+																					liveStyle("text-align", next);
+																					commitStyles({ "text-align": next });
+																				}}
 																			>
-																				<TabsList className="h-7 w-full">
-																					<TabsTrigger value="left" aria-label="Align left" className="min-w-0 px-0 [&_svg:not([class*='size-'])]:size-3.5"><AlignLeftIcon /></TabsTrigger>
-																					<TabsTrigger value="center" aria-label="Align center" className="min-w-0 px-0 [&_svg:not([class*='size-'])]:size-3.5"><AlignCenterIcon /></TabsTrigger>
-																					<TabsTrigger value="right" aria-label="Align right" className="min-w-0 px-0 [&_svg:not([class*='size-'])]:size-3.5"><AlignRightIcon /></TabsTrigger>
-																					<TabsTrigger value="justify" aria-label="Justify" className="min-w-0 px-0 [&_svg:not([class*='size-'])]:size-3.5"><AlignJustifyIcon /></TabsTrigger>
-																				</TabsList>
-																			</Tabs>
+																				<ToggleGroupItem value="left" aria-label="Align left" className="min-w-0 flex-1 group-data-[spacing=0]/toggle-group:px-0"><AlignLeftIcon /></ToggleGroupItem>
+																				<ToggleGroupItem value="center" aria-label="Align center" className="min-w-0 flex-1 group-data-[spacing=0]/toggle-group:px-0"><AlignCenterIcon /></ToggleGroupItem>
+																				<ToggleGroupItem value="right" aria-label="Align right" className="min-w-0 flex-1 group-data-[spacing=0]/toggle-group:px-0"><AlignRightIcon /></ToggleGroupItem>
+																				<ToggleGroupItem value="justify" aria-label="Justify" className="min-w-0 flex-1 group-data-[spacing=0]/toggle-group:px-0"><AlignJustifyIcon /></ToggleGroupItem>
+																			</ToggleGroup>
 																		</div>
 																		<div className="flex min-w-0 flex-col gap-1">
-																			<Label className="text-[11px] font-normal text-muted-foreground">Style</Label>
-																			<div className="grid h-7 grid-cols-3 gap-1">
-																				<Button
-																					type="button"
-																					size="icon-xs"
-																					variant={isItalic ? "secondary" : "outline"}
-																					className={cn("h-7 w-full", isItalic && "border border-input")}
-																					aria-label="Italic"
-																					aria-pressed={isItalic}
-																					onClick={() => {
-																						const next = isItalic ? "normal" : "italic";
-																						liveStyle("font-style", next);
-																						commitStyles({ "font-style": next });
-																					}}
-																				>
-																					<ItalicIcon />
-																				</Button>
-																				<Button
-																					type="button"
-																					size="icon-xs"
-																					variant={hasUnderline ? "secondary" : "outline"}
-																					className={cn("h-7 w-full", hasUnderline && "border border-input")}
-																					aria-label="Underline"
-																					aria-pressed={hasUnderline}
-																					onClick={() => toggleDecoration("underline")}
-																				>
-																					<UnderlineIcon />
-																				</Button>
-																				<Button
-																					type="button"
-																					size="icon-xs"
-																					variant={hasStrike ? "secondary" : "outline"}
-																					className={cn("h-7 w-full", hasStrike && "border border-input")}
-																					aria-label="Strikethrough"
-																					aria-pressed={hasStrike}
-																					onClick={() => toggleDecoration("line-through")}
-																				>
-																					<StrikethroughIcon />
-																				</Button>
-																			</div>
+																			<Label className="text-[11px] leading-none font-normal text-muted-foreground">Style</Label>
+																			<ToggleGroup
+																				multiple
+																				variant="outline"
+																				size="sm"
+																				spacing={0}
+																				aria-label="Text style"
+																				className="w-full"
+																				value={textStyleValues}
+																				onValueChange={(next) => {
+																					const set = new Set(next);
+																					const nextItalic = set.has("italic");
+																					const nextUnder = set.has("underline");
+																					const nextStrike = set.has("line-through");
+																					const patch: Record<string, string | null> = {};
+																					if (nextItalic !== isItalic) {
+																						const v = nextItalic ? "italic" : "normal";
+																						liveStyle("font-style", v);
+																						patch["font-style"] = v;
+																					}
+																					if (nextUnder !== hasUnderline || nextStrike !== hasStrike) {
+																						const dec = [nextUnder && "underline", nextStrike && "line-through"].filter(Boolean).join(" ") || "none";
+																						liveStyle("text-decoration", dec);
+																						patch["text-decoration"] = dec;
+																					}
+																					if (Object.keys(patch).length) commitStyles(patch);
+																				}}
+																			>
+																				<ToggleGroupItem value="italic" aria-label="Italic" className="min-w-0 flex-1 group-data-[spacing=0]/toggle-group:px-0"><ItalicIcon /></ToggleGroupItem>
+																				<ToggleGroupItem value="underline" aria-label="Underline" className="min-w-0 flex-1 group-data-[spacing=0]/toggle-group:px-0"><UnderlineIcon /></ToggleGroupItem>
+																				<ToggleGroupItem value="line-through" aria-label="Strikethrough" className="min-w-0 flex-1 group-data-[spacing=0]/toggle-group:px-0"><StrikethroughIcon /></ToggleGroupItem>
+																			</ToggleGroup>
 																		</div>
 																		<SelectField
 																			label="Transform"
@@ -4183,19 +4461,32 @@ export function DesignPanel({ tab }: { tab: Tab }) {
 																			onChange={(v) => commitStyles({ "white-space": v || null })}
 																		/>
 																	</div>
-																</InspectorSection>
-
-																<Separator />
+																	</InspectorSection>
+																</MasonryItem>
 
 																{/* Fill & Background */}
-																<InspectorSection title="Fill & Background" defaultOpen>
-																	<ColorInput
-																		label="Background"
-																		value={st.backgroundColor ?? ""}
-																		clearable
-																		onLive={(v) => liveStyle("background-color", v)}
-																		onCommit={(v) => commitStyles({ "background-color": v || null })}
-																	/>
+																<MasonryItem gap={10} className={MASONRY_SECTION_CLASS}>
+																	<InspectorSection title="Fill & Background" defaultOpen className={SECTION_CARD_CLASS}>
+																	<div className="grid grid-cols-1 items-end gap-2 @[240px]/sec:grid-cols-2 @sm/sec:grid-cols-3">
+																		<ColorInput
+																			label="Background"
+																			value={st.backgroundColor ?? ""}
+																			clearable
+																			onLive={(v) => liveStyle("background-color", v)}
+																			onCommit={(v) => commitStyles({ "background-color": v || null })}
+																		/>
+																		<OpacityInput
+																			value={st.opacity ?? "1"}
+																			onLive={(v) => liveStyle("opacity", v)}
+																			onCommit={(v) => commitStyles({ opacity: v === "1" ? null : v })}
+																		/>
+																		<SelectField
+																			label="Blend mode"
+																			items={BLEND_MODE_ITEMS}
+																			value={st.mixBlendMode ?? "normal"}
+																			onChange={(v) => commitStyles({ "mix-blend-mode": v === "normal" ? null : v })}
+																		/>
+																	</div>
 																	<PropInput
 																		label="Gradient / Image"
 																		value={st.backgroundImage ?? ""}
@@ -4203,26 +4494,15 @@ export function DesignPanel({ tab }: { tab: Tab }) {
 																		onLive={(v) => liveStyle("background-image", v)}
 																		onCommit={(v) => commitStyles({ "background-image": v || null })}
 																	/>
-																	<OpacityInput
-																		value={st.opacity ?? "1"}
-																		onLive={(v) => liveStyle("opacity", v)}
-																		onCommit={(v) => commitStyles({ opacity: v === "1" ? null : v })}
-																	/>
-																	<SelectField
-																		label="Blend mode"
-																		items={BLEND_MODE_ITEMS}
-																		value={st.mixBlendMode ?? "normal"}
-																		onChange={(v) => commitStyles({ "mix-blend-mode": v === "normal" ? null : v })}
-																	/>
-																</InspectorSection>
-
-																<Separator />
+																	</InspectorSection>
+																</MasonryItem>
 
 																{/* Border & Radius */}
-																<InspectorSection title="Border & Radius" defaultOpen>
-																	<div className="grid grid-cols-2 items-end gap-2">
+																<MasonryItem gap={10} className={MASONRY_SECTION_CLASS}>
+																	<InspectorSection title="Border & Radius" defaultOpen className={SECTION_CARD_CLASS}>
+																	<div className="grid grid-cols-2 items-end gap-2 @sm/sec:grid-cols-4">
 																		<PropInput
-																			label="Border width"
+																			label="Width"
 																			value={st.borderWidth ?? "0px"}
 																			placeholder="1px"
 																			onLive={(v) => {
@@ -4240,7 +4520,7 @@ export function DesignPanel({ tab }: { tab: Tab }) {
 																			}}
 																		/>
 																		<SelectField
-																			label="Border style"
+																			label="Style"
 																			items={BORDER_STYLE_ITEMS}
 																			value={st.borderStyle ?? "none"}
 																			onChange={(v) => {
@@ -4251,75 +4531,81 @@ export function DesignPanel({ tab }: { tab: Tab }) {
 																				commitStyles(patch);
 																			}}
 																		/>
+																		<ColorInput
+																			label="Color"
+																			value={st.borderColor ?? ""}
+																			onLive={(v) => liveStyle("border-color", v)}
+																			onCommit={(v) => commitStyles({ "border-color": v || null })}
+																		/>
+																		<FourSideInput
+																			label="Radius"
+																			shorthand={st.borderRadius ?? ""}
+																			placeholder="8px"
+																			sides={[
+																				{ key: "border-top-left-radius", prefix: "TL", short: "Top-Left", value: st.borderTopLeftRadius ?? "" },
+																				{ key: "border-top-right-radius", prefix: "TR", short: "Top-Right", value: st.borderTopRightRadius ?? "" },
+																				{ key: "border-bottom-right-radius", prefix: "BR", short: "Bottom-Right", value: st.borderBottomRightRadius ?? "" },
+																				{ key: "border-bottom-left-radius", prefix: "BL", short: "Bottom-Left", value: st.borderBottomLeftRadius ?? "" },
+																			]}
+																			onLive={liveStyle}
+																			onCommit={commitStyles}
+																		/>
 																	</div>
-																	<ColorInput
-																		label="Border color"
-																		value={st.borderColor ?? ""}
-																		onLive={(v) => liveStyle("border-color", v)}
-																		onCommit={(v) => commitStyles({ "border-color": v || null })}
-																	/>
-																	<FourSideInput
-																		label="Radius"
-																		shorthand={st.borderRadius ?? ""}
-																		placeholder="8px"
-																		sides={[
-																			{ key: "border-top-left-radius", short: "Top-Left", value: st.borderTopLeftRadius ?? "" },
-																			{ key: "border-top-right-radius", short: "Top-Right", value: st.borderTopRightRadius ?? "" },
-																			{ key: "border-bottom-right-radius", short: "Bottom-Right", value: st.borderBottomRightRadius ?? "" },
-																			{ key: "border-bottom-left-radius", short: "Bottom-Left", value: st.borderBottomLeftRadius ?? "" },
-																		]}
-																		onLive={liveStyle}
-																		onCommit={commitStyles}
-																	/>
-																</InspectorSection>
-
-																<Separator />
+																	</InspectorSection>
+																</MasonryItem>
 
 																{/* Effects & Transform */}
-																<InspectorSection
-																	key={`fx:${selection.file}:${selection.nodeId}`}
-																	title="Effects & Transform"
-																	active={hasEffects}
-																	defaultOpen={hasEffects}
-																>
-																	<div className="flex flex-col gap-1.5">
-																		<Label className="text-[11px] font-normal text-muted-foreground">Shadow presets</Label>
-																		<div className="grid grid-cols-4 gap-1">
+																<MasonryItem gap={10} className={MASONRY_SECTION_CLASS}>
+																	<InspectorSection
+																		key={`fx:${selection.file}:${selection.nodeId}`}
+																		title="Effects & Transform"
+																		active={hasEffects}
+																		defaultOpen={hasEffects}
+																		className={SECTION_CARD_CLASS}
+																	>
+																	<div className="flex flex-col gap-1">
+																		<Label className="text-[11px] leading-none font-normal text-muted-foreground">Shadow presets</Label>
+																		<ToggleGroup
+																			variant="outline"
+																			size="sm"
+																			spacing={0}
+																			aria-label="Shadow presets"
+																			className="w-full"
+																			value={matchedShadow ? [matchedShadow] : []}
+																			onValueChange={(v) => {
+																				const next = v[0];
+																				if (!next) return;
+																				liveStyle("box-shadow", next);
+																				commitStyles({ "box-shadow": next === "none" ? null : next });
+																			}}
+																		>
 																			{SHADOW_PRESETS.map((preset) => (
-																				<Button
+																				<ToggleGroupItem
 																					key={preset.label}
-																					type="button"
-																					size="xs"
-																					variant={
-																						(preset.value === "none" && !st.boxShadow) || st.boxShadow === preset.value
-																							? "secondary"
-																							: "outline"
-																					}
-																					className="h-6 px-1 text-[11px]"
-																					onClick={() => {
-																						liveStyle("box-shadow", preset.value);
-																						commitStyles({ "box-shadow": preset.value === "none" ? null : preset.value });
-																					}}
+																					value={preset.value}
+																					className="min-w-0 flex-1 text-xs group-data-[spacing=0]/toggle-group:px-1"
 																				>
 																					{preset.label}
-																				</Button>
+																				</ToggleGroupItem>
 																			))}
-																		</div>
+																		</ToggleGroup>
 																	</div>
-																	<PropInput
-																		label="Box shadow"
-																		value={st.boxShadow ?? ""}
-																		placeholder="0 8px 24px rgba(0,0,0,0.12)"
-																		onLive={(v) => liveStyle("box-shadow", v)}
-																		onCommit={(v) => commitStyles({ "box-shadow": v || null })}
-																	/>
-																	<PropInput
-																		label="Text shadow"
-																		value={st.textShadow ?? ""}
-																		placeholder="0 2px 6px rgba(0,0,0,0.2)"
-																		onLive={(v) => liveStyle("text-shadow", v)}
-																		onCommit={(v) => commitStyles({ "text-shadow": v || null })}
-																	/>
+																	<div className="grid grid-cols-1 gap-2 @xs/sec:grid-cols-2">
+																		<PropInput
+																			label="Box shadow"
+																			value={st.boxShadow ?? ""}
+																			placeholder="0 8px 24px rgba(0,0,0,0.12)"
+																			onLive={(v) => liveStyle("box-shadow", v)}
+																			onCommit={(v) => commitStyles({ "box-shadow": v || null })}
+																		/>
+																		<PropInput
+																			label="Text shadow"
+																			value={st.textShadow ?? ""}
+																			placeholder="0 2px 6px rgba(0,0,0,0.2)"
+																			onLive={(v) => liveStyle("text-shadow", v)}
+																			onCommit={(v) => commitStyles({ "text-shadow": v || null })}
+																		/>
+																	</div>
 																	<div className="grid grid-cols-2 items-end gap-2">
 																		<PropInput
 																			label="Filter"
@@ -4343,17 +4629,18 @@ export function DesignPanel({ tab }: { tab: Tab }) {
 																		onLive={(v) => liveStyle("transform", v)}
 																		onCommit={(v) => commitStyles({ transform: v || null })}
 																	/>
-																</InspectorSection>
-
-																<Separator />
+																	</InspectorSection>
+																</MasonryItem>
 
 																{/* Position */}
-																<InspectorSection
-																	key={`pos:${selection.file}:${selection.nodeId}`}
-																	title="Position"
-																	active={isPositioned}
-																	defaultOpen={isPositioned}
-																>
+																<MasonryItem gap={10} className={MASONRY_SECTION_CLASS}>
+																	<InspectorSection
+																		key={`pos:${selection.file}:${selection.nodeId}`}
+																		title="Position"
+																		active={isPositioned}
+																		defaultOpen={isPositioned}
+																		className={SECTION_CARD_CLASS}
+																	>
 																	<div className="grid grid-cols-2 items-end gap-2">
 																		<SelectField
 																			label="Position"
@@ -4361,35 +4648,42 @@ export function DesignPanel({ tab }: { tab: Tab }) {
 																			value={st.position ?? "static"}
 																			onChange={(v) => commitStyles({ position: v === "static" ? null : v })}
 																		/>
-																		<PropInput
+																		<AffixInput
+																			prefix="Z"
 																			label="Z-index"
 																			value={st.zIndex === "auto" ? "" : (st.zIndex ?? "")}
 																			placeholder="auto"
 																			onLive={(v) => liveStyle("z-index", v)}
 																			onCommit={(v) => commitStyles({ "z-index": v || null })}
 																		/>
-																		<PropInput
+																	</div>
+																	<div className="grid grid-cols-2 gap-1.5 @xs/sec:grid-cols-4">
+																		<AffixInput
+																			prefix="T"
 																			label="Top"
 																			value={st.top === "auto" ? "" : (st.top ?? "")}
 																			placeholder="auto"
 																			onLive={(v) => liveStyle("top", v)}
 																			onCommit={(v) => commitStyles({ top: v || null })}
 																		/>
-																		<PropInput
+																		<AffixInput
+																			prefix="R"
 																			label="Right"
 																			value={st.right === "auto" ? "" : (st.right ?? "")}
 																			placeholder="auto"
 																			onLive={(v) => liveStyle("right", v)}
 																			onCommit={(v) => commitStyles({ right: v || null })}
 																		/>
-																		<PropInput
+																		<AffixInput
+																			prefix="B"
 																			label="Bottom"
 																			value={st.bottom === "auto" ? "" : (st.bottom ?? "")}
 																			placeholder="auto"
 																			onLive={(v) => liveStyle("bottom", v)}
 																			onCommit={(v) => commitStyles({ bottom: v || null })}
 																		/>
-																		<PropInput
+																		<AffixInput
+																			prefix="L"
 																			label="Left"
 																			value={st.left === "auto" ? "" : (st.left ?? "")}
 																			placeholder="auto"
@@ -4397,54 +4691,33 @@ export function DesignPanel({ tab }: { tab: Tab }) {
 																			onCommit={(v) => commitStyles({ left: v || null })}
 																		/>
 																	</div>
-																</InspectorSection>
-
-																<Separator />
+																	</InspectorSection>
+																</MasonryItem>
 
 																{/* Custom Inline CSS (any arbitrary CSS property) */}
-																<InspectorSection
-																	title="Custom CSS"
-																	badge={inlineStyleEntries.length || undefined}
-																	defaultOpen={false}
-																>
-																	<InlineStylesEditor
-																		entries={inlineStyleEntries}
-																		onLive={liveStyle}
-																		onCommit={commitStyles}
-																		onClearAll={() => {
-																			const clearMap: Record<string, string | null> = {};
-																			for (const [k] of inlineStyleEntries) {
-																				liveStyle(k, "");
-																				clearMap[k] = null;
-																			}
-																			commitStyles(clearMap);
-																		}}
-																	/>
-																</InspectorSection>
-
-																<Separator />
-
-																{/* Structural Actions */}
-																<div className="flex items-center gap-1">
-																	<HoverTooltip>
-																		<TooltipTrigger render={<Button variant="outline" size="icon-xs" aria-label="Move element up" onClick={() => applyPatch(selection.file, { op: "move", nodeId: selection.nodeId!, direction: "up" })} />}><ArrowUpIcon /></TooltipTrigger>
-																		<TooltipContent>Move earlier</TooltipContent>
-																	</HoverTooltip>
-																	<HoverTooltip>
-																		<TooltipTrigger render={<Button variant="outline" size="icon-xs" aria-label="Move element down" onClick={() => applyPatch(selection.file, { op: "move", nodeId: selection.nodeId!, direction: "down" })} />}><ArrowDownIcon /></TooltipTrigger>
-																		<TooltipContent>Move later</TooltipContent>
-																	</HoverTooltip>
-																	<HoverTooltip>
-																		<TooltipTrigger render={<Button variant="outline" size="icon-xs" aria-label="Duplicate element" onClick={() => applyPatch(selection.file, { op: "duplicate", nodeId: selection.nodeId! })} />}><CopyIcon /></TooltipTrigger>
-																		<TooltipContent>Duplicate</TooltipContent>
-																	</HoverTooltip>
-																	<span className="flex-1" />
-																	<HoverTooltip>
-																		<TooltipTrigger render={<Button variant="outline" size="icon-xs" aria-label="Delete element" className="text-destructive" onClick={() => applyPatch(selection.file, { op: "delete", nodeId: selection.nodeId! })} />}><Trash2Icon /></TooltipTrigger>
-																		<TooltipContent>Delete element</TooltipContent>
-																	</HoverTooltip>
-																</div>
-															</>
+																<MasonryItem gap={10} className={MASONRY_SECTION_CLASS}>
+																	<InspectorSection
+																		title="Custom CSS"
+																		badge={inlineStyleEntries.length || undefined}
+																		defaultOpen={false}
+																		className={SECTION_CARD_CLASS}
+																	>
+																		<InlineStylesEditor
+																			entries={inlineStyleEntries}
+																			onLive={liveStyle}
+																			onCommit={commitStyles}
+																			onClearAll={() => {
+																				const clearMap: Record<string, string | null> = {};
+																				for (const [k] of inlineStyleEntries) {
+																					liveStyle(k, "");
+																					clearMap[k] = null;
+																				}
+																				commitStyles(clearMap);
+																			}}
+																		/>
+																	</InspectorSection>
+																</MasonryItem>
+															</div>
 														)}
 													</>
 												);
@@ -4461,7 +4734,7 @@ export function DesignPanel({ tab }: { tab: Tab }) {
 									</>
 								) : inspectorTab === "layers" ? (
 									activeParsed?.roots.length ? (
-										<div className="flex flex-col gap-0.5">
+										<div className="flex max-w-xl flex-col gap-0.5">
 											<span className="mb-1 truncate font-mono text-[11px] text-muted-foreground">{activeFile}</span>
 											<LayerRows
 												nodes={activeParsed.roots}
@@ -4481,28 +4754,52 @@ export function DesignPanel({ tab }: { tab: Tab }) {
 									)
 								) : inspectorTab === "tokens" ? (
 									activeTokens.length && activeFile ? (
-										<div className="flex flex-col gap-2.5">
-											<p className="text-xs text-muted-foreground">
-												Theme variables in <code className="font-mono">:root</code> of <code className="font-mono">{activeFile}</code>.
-											</p>
-											{activeTokens.map((tok) =>
-												isHexColor(tok.value) ? (
-													<ColorInput
-														key={tok.name}
-														label={tok.name}
-														value={tok.value}
-														onCommit={(v) => v && applyPatch(activeFile, { op: "setToken", name: tok.name, value: v })}
-													/>
-												) : (
-													<PropInput
-														key={tok.name}
-														label={tok.name}
-														value={tok.value}
-														onCommit={(v) => v && applyPatch(activeFile, { op: "setToken", name: tok.name, value: v })}
-													/>
-												),
-											)}
-										</div>
+										(() => {
+											const colorTokens = activeTokens.filter((t) => isHexColor(t.value));
+											const otherTokens = activeTokens.filter((t) => !isHexColor(t.value));
+											const showGroupLabels = colorTokens.length > 0 && otherTokens.length > 0;
+											return (
+												<div className="flex flex-col gap-3">
+													<p className="text-xs text-muted-foreground">
+														Theme variables in <code className="font-mono">:root</code> of <code className="font-mono">{activeFile}</code>.
+													</p>
+													{colorTokens.length ? (
+														<div className="flex flex-col gap-1.5">
+															{showGroupLabels ? (
+																<span className="text-[11px] font-medium text-muted-foreground">Colors</span>
+															) : null}
+															<div className="grid grid-cols-1 gap-2 @[250px]/inspector:grid-cols-2 @md/inspector:grid-cols-3 @2xl/inspector:grid-cols-4">
+																{colorTokens.map((tok) => (
+																	<ColorInput
+																		key={tok.name}
+																		label={tok.name}
+																		value={tok.value}
+																		onCommit={(v) => v && applyPatch(activeFile, { op: "setToken", name: tok.name, value: v })}
+																	/>
+																))}
+															</div>
+														</div>
+													) : null}
+													{otherTokens.length ? (
+														<div className="flex flex-col gap-1.5">
+															{showGroupLabels ? (
+																<span className="text-[11px] font-medium text-muted-foreground">Values</span>
+															) : null}
+															<div className="grid grid-cols-1 gap-2 @sm/inspector:grid-cols-2 @xl/inspector:grid-cols-3">
+																{otherTokens.map((tok) => (
+																	<PropInput
+																		key={tok.name}
+																		label={tok.name}
+																		value={tok.value}
+																		onCommit={(v) => v && applyPatch(activeFile, { op: "setToken", name: tok.name, value: v })}
+																	/>
+																))}
+															</div>
+														</div>
+													) : null}
+												</div>
+											);
+										})()
 									) : (
 										<Empty className="py-10">
 											<EmptyHeader>
@@ -4514,48 +4811,53 @@ export function DesignPanel({ tab }: { tab: Tab }) {
 									)
 								) : workspacePins.length ? (
 									<div className="flex flex-col gap-2.5">
-										<div className="flex items-center gap-1.5">
-											<Button
-												size="xs"
-												className="flex-1"
-												onClick={() => void store.submit(tab, "Apply these design annotations.")}
-											>
-												<SendIcon data-icon="inline-start" />
-												Send all ({workspacePins.length})
-											</Button>
-											<Button size="xs" variant="outline" onClick={() => void store.clearDesignPins(tab)}>
-												Clear
-											</Button>
-										</div>
-										{workspacePins.map((pin: DesignPin, idx: number) => (
-											<div
-												key={pin.id}
-												className="flex flex-col gap-1 rounded-lg border border-line-soft bg-muted/30 p-2.5"
-											>
-												<div className="flex items-center justify-between gap-1.5">
-													<button
-														type="button"
-														className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
-														onClick={() => store.focusDesignElement(tab, pin.file, pin.nodeId)}
-													>
-														<Badge variant="secondary" className="shrink-0 px-1.5 py-0 text-[10px]">#{idx + 1}</Badge>
-														<span className="truncate font-mono text-xs">&lt;{pin.tag}&gt; {pin.selector}</span>
-													</button>
-													<Button
-														variant="ghost"
-														size="icon-xs"
-														aria-label="Remove pin"
-														onClick={() => void store.removeDesignPin(tab, pin.id)}
-													>
-														<XIcon />
-													</Button>
-												</div>
-												<p className="text-xs text-foreground">{pin.note}</p>
-												<span className="font-mono text-[10px] text-muted-foreground">
-													{pin.file}{pin.lines ? ` · L${pin.lines.start}–${pin.lines.end}` : ""}
-												</span>
+										<div className="flex flex-wrap items-center justify-between gap-2">
+											<span className="text-xs text-muted-foreground">
+												{workspacePins.length} {workspacePins.length === 1 ? "annotation" : "annotations"}
+											</span>
+											<div className="flex items-center gap-1.5">
+												<Button size="xs" variant="outline" onClick={() => void store.clearDesignPins(tab)}>
+													Clear
+												</Button>
+												<Button
+													size="xs"
+													onClick={() => void store.submit(tab, "Apply these design annotations.")}
+												>
+													<SendIcon data-icon="inline-start" />
+													Send all ({workspacePins.length})
+												</Button>
 											</div>
-										))}
+										</div>
+										<div className="grid grid-cols-1 items-start gap-y-2 @md/inspector:-mb-2 @md/inspector:auto-rows-[2px] @md/inspector:grid-cols-2 @md/inspector:gap-x-2 @md/inspector:gap-y-0 @2xl/inspector:grid-cols-3">
+											{workspacePins.map((pin: DesignPin, idx: number) => (
+												<MasonryItem key={pin.id} gap={8} className="@md/inspector:[grid-row-end:span_var(--masonry-span,1)]">
+													<div className="flex min-w-0 flex-col gap-1 rounded-lg border border-line-soft bg-muted/30 p-2.5">
+														<div className="flex items-center justify-between gap-1.5">
+															<button
+																type="button"
+																className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
+																onClick={() => store.focusDesignElement(tab, pin.file, pin.nodeId)}
+															>
+																<Badge variant="secondary" className="shrink-0 px-1.5 py-0 text-[10px]">#{idx + 1}</Badge>
+																<span className="truncate font-mono text-xs">&lt;{pin.tag}&gt; {pin.selector}</span>
+															</button>
+															<Button
+																variant="ghost"
+																size="icon-xs"
+																aria-label="Remove pin"
+																onClick={() => void store.removeDesignPin(tab, pin.id)}
+															>
+																<XIcon />
+															</Button>
+														</div>
+														<p className="text-xs text-foreground">{pin.note}</p>
+														<span className="truncate font-mono text-[10px] text-muted-foreground">
+															{pin.file}{pin.lines ? ` · L${pin.lines.start}–${pin.lines.end}` : ""}
+														</span>
+													</div>
+												</MasonryItem>
+											))}
+										</div>
 									</div>
 								) : (
 									<Empty className="py-10">

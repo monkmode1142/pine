@@ -165,8 +165,10 @@ badge does not raise the line it sits on, a button that loses its label stays a 
 text keeps the form's font, items in a row stay apart enough to read as several.
 
 **Quiet over busy.** Nothing draws attention it has not earned: no focus ring where focus is
-always, no thick 3px translucent glow rings on focus (keyboard focus uses a crisp 1px border or
-ring in `--ring`, enforced in `src/index.css` so stock `components/ui/` stays untouched), no
+always, no glow rings or background-colored cutout halos (keyboard focus uses a crisp 1px border or
+ring in `--ring`, invalid fields use `border-destructive`, and avatars keep their crisp 1px border
+without `ring-background` / `ring-card` halos, all enforced in `src/index.css` so stock
+`components/ui/` stays untouched), no
 solid accent-filled badges shouting beside titles or log lines (badges sit on `--secondary` with
 `--primary` or `--muted-foreground` text like the sidebar's `merged` pill, keeping `StatusMark`'s
 unread dot solid), and what runs all the time costs nearly nothing to draw

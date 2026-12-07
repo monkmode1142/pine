@@ -272,6 +272,10 @@ export const Colored: Story = {
 		await expect(style.borderTopWidth).toBe("0px");
 		await expect(style.borderLeftWidth).toBe("0px");
 		await expect(style.paddingLeft).toBe("0px");
+		// Leading folder icon inherits the same tinted ink as the folder label (data-slot is overridden by CollapsibleTrigger/project-line).
+		const nameColor = getComputedStyle(pine.querySelector("[data-slot=project-name]")!).color;
+		const iconColor = getComputedStyle(pine.querySelector("[data-sidebar=menu-button] > svg")!).color;
+		await expect(iconColor).toBe(nameColor);
 		const notes = canvasElement.querySelector<HTMLElement>(`[data-folder="${CSS.escape(NOTES)}"]`)!;
 		await expect(notes.hasAttribute("data-section-tinted")).toBe(false);
 	},

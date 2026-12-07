@@ -34,13 +34,29 @@ test("bundled themes resolve into every role as valid colors across dark and lig
 		kinds.add(t.kind);
 	}
 	assert.deepEqual([...kinds].sort(), ["dark", "light"]);
-	const pmndre = resolveTheme(parseJsonc(fs.readFileSync(path.join(BUNDLED, "pmndre.json"), "utf8")), "pmndre");
+	const pmndreRaw = parseJsonc(fs.readFileSync(path.join(BUNDLED, "pmndre.json"), "utf8")) as Record<string, any>;
+	const pmndre = resolveTheme(pmndreRaw, "pmndre");
 	assert.equal(pmndre.name, "pmndre");
 	assert.equal(pmndre.kind, "dark");
 	assert.equal(pmndre.colors["code-inserted"], pmndre.colors.add, "pmndre code-inserted matches add (green)");
 	assert.notEqual(pmndre.colors.merged, pmndre.colors.add, "pmndre merged is distinct from add");
 	assert.notEqual(pmndre.colors.merged, pmndre.colors.del, "pmndre merged is distinct from del");
 	assert.ok(isResolved(pmndre));
+
+	// Existing homes may hold an older pmndre.json without `pine.merged`: reject pink charts.purple (#f087bd)
+	// that shares a hue with `del` (#d0679d), and fall back to lavender rather than looking closed/rejected.
+	const { merged: _dropped, ...oldPine } = pmndreRaw.pine;
+	const oldPmndre = resolveTheme({ ...pmndreRaw, pine: oldPine }, "pmndre");
+	assert.equal(oldPmndre.colors.merged, "#b794f4", "older pmndre without pine.merged falls back to lavender, not pink");
+
+	// Themes whose ansiMagenta is pink/red pick their real violet/purple instead (Dracula purple, Solarized violet).
+	const dracula = resolveTheme(parseJsonc(fs.readFileSync(path.join(BUNDLED, "dracula.json"), "utf8")), "dracula");
+	assert.equal(dracula.colors.merged, "#bd93f9");
+	const solarized = resolveTheme(parseJsonc(fs.readFileSync(path.join(BUNDLED, "solarized-light.json"), "utf8")), "solarized-light");
+	assert.equal(solarized.colors.merged, "#6c71c4");
+	// Explicit PR-merged keys (like Gruvbox's gitlens.mergedPullRequestIconColor) stay respected.
+	const gruvbox = resolveTheme(parseJsonc(fs.readFileSync(path.join(BUNDLED, "gruvbox-dark.json"), "utf8")), "gruvbox-dark");
+	assert.equal(gruvbox.colors.merged, "#b16286");
 });
 
 test("minimal VS Code JSONC resolves all roles; pine overrides reject non-colors and unknown keys", () => {

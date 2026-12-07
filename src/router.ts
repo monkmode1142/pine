@@ -173,7 +173,7 @@ export class Router {
 			let ctx = context();
 			// With typed questions or a command, state is written after them, so that it can hold what they gave ({{answers.<name>}}, {{output}}).
 			const setState = () => {
-				for (const [k, v] of Object.entries(route.set ?? {})) this.state.set(render(k, ctx), renderDeep(v, ctx), { source, cause: e });
+				for (const [k, v] of Object.entries(route.set ?? {})) this.state.set(render(k, ctx), renderDeep(v, ctx), { source, cause: e, trust });
 			};
 			if (!route.ask && !route.run) setState();
 

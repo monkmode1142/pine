@@ -486,10 +486,19 @@ button[data-slot="badge"][data-variant="outline"]:hover {
 	color: var(--primary-foreground);
 }
 
-/* No thick 3px translucent glow halos on focus: bordered controls already show keyboard focus with
-   a crisp 1px `border-ring`, and borderless controls get a crisp 1px `--ring` line instead of a
-   3px halo. Outside any layer so it wins over stock shadcn utilities in `components/ui/`. */
+/* No glow rings or background-colored cutout halos: bordered controls already show keyboard focus
+   with a crisp 1px `border-ring` and invalid state with `border-destructive`, borderless controls
+   get a crisp 1px `--ring` line on keyboard focus instead of a 3px halo, and avatars, avatar
+   badges, and bubble reactions drop their `ring-background` / `ring-card` cutout rings. Match
+   `group/*` and `ring-3` utilities in addition to `data-slot` so buttons and fields whose
+   `data-slot` is replaced by a Base UI trigger or caller never leak a halo. Outside any layer so
+   it wins over stock shadcn utilities in `components/ui/` without modifying `ui/`. */
 :is(
+	.group\/button,
+	.group\/badge,
+	.group\/switch,
+	.group\/item,
+	.group\/toast,
 	[data-slot="button"],
 	[data-slot="input"],
 	[data-slot="textarea"],
@@ -502,25 +511,54 @@ button[data-slot="badge"][data-variant="outline"]:hover {
 	[data-slot="toast"],
 	[data-slot="bubble-content"],
 	[data-slot="questionnaire-input"],
-	[data-slot="slider-thumb"]
+	[data-slot="slider-thumb"],
+	[class*="focus-visible:ring-3"]
 ):focus-visible,
+:is(
+	.group\/button,
+	.group\/badge,
+	.group\/switch,
+	.group\/toggle,
+	[data-slot="input"],
+	[data-slot="textarea"],
+	[data-slot="select-trigger"],
+	[data-slot="checkbox"],
+	[data-slot="questionnaire-input"],
+	[data-slot="input-otp-slot"],
+	[class*="aria-invalid:ring-3"]
+)[aria-invalid="true"],
 [data-slot="slider-thumb"]:hover,
 [data-slot="slider-thumb"]:active,
 [data-slot="input-otp-slot"][data-active="true"],
 [data-slot="combobox-chips"]:focus-within,
+[data-slot="attachment"]:focus-within,
 :is(
 	[data-slot="input-group"],
 	[data-slot="questionnaire-choice"],
 	[data-slot="code-block"],
 	[data-slot="field-label"]
-):has(:focus-visible) {
+):has(:focus-visible),
+:is(
+	[data-slot="input-group"],
+	[data-slot="combobox-chips"],
+	[data-slot="input-otp-group"]
+):has([aria-invalid="true"]),
+[data-slot="avatar-group"] > [data-slot="avatar"],
+[data-slot="avatar-group-count"],
+[data-slot="avatar-badge"],
+[data-slot="bubble-reactions"] {
 	--tw-ring-shadow: 0 0 #0000;
+}
+[data-slot="avatar-group-count"] {
+	border: 1px solid var(--border);
 }
 [data-slot="tabs-trigger"]:focus-visible {
 	outline-style: none;
 }
 :is(
+	.group\/toggle,
 	[data-slot="toggle"],
+	[data-slot="toggle-group-item"],
 	[data-slot="sidebar-menu-button"],
 	[data-slot="sidebar-menu-action"],
 	[data-slot="sidebar-group-label"],
@@ -553,7 +591,7 @@ button[data-slot="badge"][data-variant="outline"]:hover {
 [data-section-tinted] > [data-slot="sidebar-menu"] [data-slot="project-name"],
 [data-section-tinted] > [data-slot="sidebar-menu"] [data-slot="group-label"],
 [data-section-tinted] > [data-slot="sidebar-menu"] [data-slot="agent-name"],
-[data-section-tinted] > [data-slot="sidebar-menu"] [data-slot="sidebar-menu-button"] > svg,
+[data-section-tinted] > [data-slot="sidebar-menu"] [data-sidebar="menu-button"] > svg,
 [data-section-tinted] > [data-slot="sidebar-menu"] [data-slot="agent-label"] > svg {
 	color: var(--section-ink);
 }

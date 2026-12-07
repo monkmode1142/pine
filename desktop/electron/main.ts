@@ -191,11 +191,11 @@ function isWindowTranslucent(transparent?: boolean): boolean {
 }
 
 /**
- * How tall the bar along the top of the page is in the page's pixels (h-11: 2.75rem at the stock 16px root): off a
+ * How tall the bar along the top of the page is in the page's pixels (h-12: 3rem at the stock 16px root): off a
  * Mac the system draws its window controls over the page at its top right (titleBarOverlay), as tall as it. The
  * window counts in its own pixels, which are the page's times its zoom.
  */
-const TITLE_BAR = 44;
+const TITLE_BAR = 48;
 
 /** The system's window controls off a Mac, in the theme's colors: transparent over a backdrop material, else on the bar's `sunk`. */
 function windowControls(zoom = 1, look?: Look, transparent?: boolean): { color: string; symbolColor: string; height: number } {
@@ -983,7 +983,7 @@ function createWindow(opts: CreateWindowOptions = {}): ManagedWindow {
 		// (in the theme's colors, refreshBackground). Its menus are then not shown: their keys still work, and the
 		// page's menu button opens them (pine:app-menu).
 		titleBarStyle: isMac ? "hiddenInset" : "hidden",
-		trafficLightPosition: { x: 16, y: 16 },
+		trafficLightPosition: { x: 16, y: 20 },
 		// Gives the page where the window buttons are (env(titlebar-area-x) and -width, 0 in full screen), so the bars make room for them by themselves.
 		titleBarOverlay: isMac ? true : windowControls(1, undefined, winTransparent),
 		...initAppearance,

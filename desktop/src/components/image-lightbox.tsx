@@ -1171,7 +1171,7 @@ export function LightboxDialog({
 																	? "border-dashed border-destructive/30 bg-destructive/10 text-destructive"
 																	: "border-border",
 																isActive
-																	? "border-primary opacity-100 ring-1 ring-primary"
+																	? "border-primary opacity-100"
 																	: "opacity-60 hover:opacity-100",
 															)}
 														/>
@@ -1192,7 +1192,7 @@ export function LightboxDialog({
 														<span
 															aria-hidden
 															data-slot="lightbox-thumb-annotated"
-															className="absolute top-1 right-1 size-1.5 rounded-full bg-primary ring-1 ring-background"
+															className="absolute top-1 right-1 size-1.5 rounded-full bg-primary"
 														/>
 													) : null}
 												</TooltipTrigger>
@@ -1289,10 +1289,7 @@ export function LightboxDialog({
 										<HoverTooltip key={c.id}>
 											<TooltipTrigger render={<ToggleGroupItem value={c.value} aria-label={c.label} className="px-0" />}>
 												<span
-													className={cn(
-														"size-3.5 rounded-full border border-foreground/20",
-														color === c.value && "ring-1 ring-ring ring-offset-1 ring-offset-background",
-													)}
+													className="size-3.5 rounded-full border border-foreground/20"
 													style={{ backgroundColor: c.value }}
 												/>
 											</TooltipTrigger>

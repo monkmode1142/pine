@@ -67,15 +67,30 @@ export const contrast = (a: Rgba, b: Rgba) => {
 	const [x, y] = [luminance(a), luminance(b)].sort((p, q) => q - p);
 	return (x + 0.05) / (y + 0.05);
 };
-/** How colorful a color is: OKLCH's chroma (grey 0, a vivid color 0.1 to 0.3). */
-export function chroma([r, g, b]: Rgba): number {
+function okab([r, g, b]: Rgba): [number, number] {
 	const [lr, lg, lb] = [linear(r), linear(g), linear(b)];
 	const l = Math.cbrt(0.4122214708 * lr + 0.5363325363 * lg + 0.0514459929 * lb);
 	const m = Math.cbrt(0.2119034982 * lr + 0.6806995451 * lg + 0.1073969566 * lb);
 	const s = Math.cbrt(0.0883024619 * lr + 0.2817188376 * lg + 0.6299787005 * lb);
-	const A = 1.9779984951 * l - 2.428592205 * m + 0.4505937099 * s;
-	const B = 0.0259040371 * l + 0.7827717662 * m - 0.808675766 * s;
+	return [
+		1.9779984951 * l - 2.428592205 * m + 0.4505937099 * s,
+		0.0259040371 * l + 0.7827717662 * m - 0.808675766 * s,
+	];
+}
+/** How colorful a color is: OKLCH's chroma (grey 0, a vivid color 0.1 to 0.3). */
+export function chroma(c: Rgba): number {
+	const [A, B] = okab(c);
 	return Math.hypot(A, B);
+}
+/** OKLCH hue in degrees [0, 360). */
+function hue(c: Rgba): number {
+	const [A, B] = okab(c);
+	const h = (Math.atan2(B, A) * 180) / Math.PI;
+	return h < 0 ? h + 360 : h;
+}
+function hueDist(a: number, b: number): number {
+	const d = Math.abs(a - b) % 360;
+	return d > 180 ? 360 - d : d;
 }
 
 // ---- code: TextMate scopes ----------------------------------------------------------------------------
@@ -227,10 +242,24 @@ export function resolveTheme(raw: unknown, fallbackName: string): ResolvedTheme 
 	};
 	const add = diffColor([solid(read("gitDecoration.addedResourceForeground")), ansi("Green"), tokenColor("markup.inserted"), solid(read("editorGutter.addedBackground"))], brand);
 	const del = diffColor([solid(read("gitDecoration.deletedResourceForeground")), ansi("Red"), solid(read("editorGutter.deletedBackground")), tokenColor("markup.deleted")], bad);
-	const merged = diffColor(
-		[solid(read("pullRequests.merged")), solid(read("gitlens.mergedPullRequestIconColor")), solid(read("charts.purple")), ansi("Magenta")],
-		dark ? ([188, 140, 255, 1] as Rgba) : ([130, 80, 223, 1] as Rgba),
-	);
+	// Merged PRs need a purple clearly distinct from closed/deleted red: themes like Poimandres,
+	// Dracula, and Solarized map charts.purple / ansiMagenta to pink or magenta-red, so generic
+	// candidates are accepted only when they sit in the purple band and stay away from `del`/`bad`.
+	const distinctFrom = (h: number, other: Rgba) => chroma(other) < 0.05 || hueDist(h, hue(other)) >= 40;
+	const isPurple = (c: Rgba) => {
+		const h = hue(c);
+		return h >= 275 && h <= 335 && distinctFrom(h, del) && distinctFrom(h, bad);
+	};
+	const mergedFallback: Rgba = dark ? [183, 148, 244, 1] : [130, 80, 223, 1];
+	const minContrast = dark ? 3 : 2.6;
+	const explicitMerged = [solid(read("pullRequests.merged")), solid(read("gitlens.mergedPullRequestIconColor"))].filter((c): c is Rgba => Boolean(c));
+	const purpleCands = [solid(read("charts.purple")), ansi("Magenta"), ansi("BrightMagenta"), ansi("Blue")].filter((c): c is Rgba => c !== undefined && isPurple(c));
+	const merged =
+		explicitMerged.find((c) => chroma(c) >= 0.05 && contrast(c, bg) >= minContrast) ??
+		purpleCands.find((c) => chroma(c) >= 0.05 && contrast(c, bg) >= minContrast) ??
+		explicitMerged.find((c) => chroma(c) >= 0.05) ??
+		purpleCands.find((c) => chroma(c) >= 0.05) ??
+		mergedFallback;
 
 	// The surfaces: the page, cards a touch towards the text, and what lies below (the side bar) darker.
 	const surface = dark ? mix(text, bg, 0.025) : mix([255, 255, 255, 1], bg, 0.6);

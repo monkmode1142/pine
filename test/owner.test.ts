@@ -1043,6 +1043,46 @@ test("agent publish patterns update live through the control API, appear in deta
 	}
 });
 
+test("agent context files update live through the control API, appear in detail, and reject missing files and folders without writing", async () => {
+	const h = await harness({ pine: { http: { port: 0 } }, agents: { main: {}, helper: {} } });
+	const a = api(h);
+	const agentJson = path.join(h.home, "agents", "helper", "agent.json");
+	const notes = path.join(h.home, "agents", "helper", "house.md");
+	// Longer than the 1500-char note truncation cap so this also proves steady() rebuilds the opening prefix in full.
+	fs.writeFileSync(notes, `MARKER-HOUSE-NOTES\n${"x".repeat(1600)}\nMARKER-HOUSE-TAIL\n`);
+	const turn = async () => {
+		await h.pine.agents.run({ agent: "helper", prompt: "ping", trust: "owner" });
+		return h.mock.state.requests.at(-1);
+	};
+	try {
+		assert.deepEqual((await a.get("/agents/helper/detail")).body.context, []);
+		assert.ok(!h.system(await turn()).includes("MARKER-HOUSE-NOTES"), "the open conversation has no context file yet");
+
+		const before = fs.readFileSync(agentJson, "utf8");
+		for (const bad of ["house.md", ["missing.md"], ["."], [""], [1]]) assert.equal((await a.post("/agents/helper/update", { context: bad })).status, 400, `context=${JSON.stringify(bad)}`);
+		assert.equal(fs.readFileSync(agentJson, "utf8"), before);
+
+		// Relative to the agent's folder, deduplicated by resolved path while keeping the first raw entry;
+		// the already-open conversation picks up the full file in its prompt prefix on the next turn.
+		assert.equal((await a.post("/agents/helper/update", { context: ["house.md", "./house.md"] })).status, 200);
+		assert.deepEqual(json(agentJson).context, ["house.md"]);
+		assert.deepEqual((await a.get("/agents/helper/detail")).body.context, [notes]);
+		const added = await turn();
+		assert.ok(h.system(added).includes("MARKER-HOUSE-NOTES"), "added context file appears in prompt prefix");
+		assert.ok(h.system(added).includes("MARKER-HOUSE-TAIL"), "long added context file appears in full in prompt prefix");
+
+		// Removing the context entry drops it from the open conversation's prompt prefix even though the file stays on disk.
+		assert.equal((await a.post("/agents/helper/update", { context: [] })).status, 200);
+		assert.equal(json(agentJson).context, undefined);
+		assert.deepEqual((await a.get("/agents/helper/detail")).body.context, []);
+		const removed = await turn();
+		assert.ok(!h.system(removed).includes("MARKER-HOUSE-NOTES"), "removed context file is dropped from prompt prefix");
+		assert.ok(!JSON.stringify(removed.wire.messages).includes("MARKER-HOUSE-NOTES"), "removed context file is absent from the request");
+	} finally {
+		await h.close();
+	}
+});
+
 test("routes expose whenBusy and reply through the control API and validate inputs", async () => {
 	const h = await harness({ pine: { http: { port: 0 } }, agents: { main: {}, worker: {} } });
 	const a = api(h);

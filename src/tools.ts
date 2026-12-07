@@ -3417,7 +3417,7 @@ ${found.description}`, `this takes away something ${found.scope === "global" ? "
 				parameters: Type.Object({ key: Type.String(), value: Type.String({ description: "JSON or plain text" }) }),
 				execute: async (_id, p) => {
 					if (!matchesAny(agent.state.write, p.key)) throw new Error(`not allowed to write "${p.key}". Allowed: ${agent.state.write.join(", ")}${agent.state.write[0]?.endsWith("/#") ? `, for example ${agent.state.write[0].slice(0, -1)}${p.key.split("/").pop()}` : ""}`);
-					state.set(p.key, parseLoose(p.value) ?? null, { source: `agent:${agent.id}`, cause: causeOf() });
+					state.set(p.key, parseLoose(p.value) ?? null, { source: `agent:${agent.id}`, cause: causeOf(), trust: live.restricted() ? "untrusted" : "owner" });
 					return ok(`stored ${p.key}`);
 				},
 			}),

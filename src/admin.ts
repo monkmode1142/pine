@@ -20,7 +20,7 @@ import { placeOf } from "./snapshots.ts";
 import type { Kv, TaskStore } from "./store.ts";
 import type { Boards } from "./boards.ts";
 import type { ReplyTarget } from "./types.ts";
-import { errText, type Logger, matchesAny, onPath, parseDuration } from "./util.ts";
+import { errText, type Logger, matchesAny, onPath, parseDuration, resolvePath } from "./util.ts";
 import { addedModels, addProviderModel, addServerModel, changeServerModel, checkContext, checkModelChange, checkServerModelRemoval, isModelId, isModelServer, listModelServers, lookAt, type ModelChange, piDefaults, type ProviderModel, removeServerModel, serverKey, serverModel, suggestModel } from "./models.ts";
 import type { AgentManager } from "./agents.ts";
 
@@ -61,6 +61,8 @@ export interface AgentChange {
 	listen?: string[];
 	/** Topic patterns the agent's `publish_event` tool may publish on: the whole new list; an empty list takes them away. */
 	publish?: string[];
+	/** More instruction files read into its prompt (agent.json `context`): the whole new list, each from the root or from the agent's folder; an empty list takes them away. */
+	context?: string[];
 	subagentWait?: string;
 	/**
 	 * What pine removes by itself for this agent, where that is to differ from pine's settings: any of
@@ -198,6 +200,32 @@ export function checkAgentChange(cfg: PineConfig, agent: AgentConfig, change: Ag
 		steps.push((raw) => {
 			if (topics.length) raw.publish = topics;
 			else delete raw.publish;
+		});
+	}
+	if (change.context !== undefined) {
+		if (!Array.isArray(change.context) || change.context.some((p) => typeof p !== "string" || !p.trim())) throw new Error('"context" is a list of instruction files, for example ["~/notes/house.md"]; an empty list takes them away');
+		// Deduplicate by resolved path (keeping the first raw entry) and refuse anything the loader would skip before writing.
+		const seen = new Set<string>();
+		const files: string[] = [];
+		const resolved: string[] = [];
+		for (const entry of change.context) {
+			const p = entry.trim();
+			const file = resolvePath(p, agent.dir);
+			const key = path.resolve(file);
+			if (seen.has(key)) continue;
+			let isFile = false;
+			try {
+				isFile = fs.statSync(file).isFile();
+			} catch {}
+			if (!isFile) throw new Error(`${file} is not a file. Give a file that is there`);
+			seen.add(key);
+			files.push(p);
+			resolved.push(file);
+		}
+		lines.push(`more instruction files: ${agent.context.join(", ") || "none"} -> ${resolved.join(", ") || "none"}`);
+		steps.push((raw) => {
+			if (files.length) raw.context = files;
+			else delete raw.context;
 		});
 	}
 	if (change.subagentWait !== undefined) {
@@ -356,7 +384,7 @@ export function checkAgentChange(cfg: PineConfig, agent: AgentConfig, change: Ag
 	// Its own tooling can be empty: then only what holds for all agents holds for it.
 	const tooling = change.tooling?.trim();
 	if (tooling !== undefined) lines.push(tooling ? `the agent's own defaults and preferences for tools (the agent's TOOLS.md) replaced by:\n${tooling.length > 1200 ? `${tooling.slice(0, 1200)}...` : tooling}` : "the agent's own defaults and preferences for tools (the agent's TOOLS.md) taken back: the file is emptied");
-	if (!lines.length) throw new Error("nothing to change: give at least one of description, color, initials, scroll, instructions, soul, tooling, model, thinking, mode, tools, delegates, network, read, write, forget, listen, subagentWait, cleanup");
+	if (!lines.length) throw new Error("nothing to change: give at least one of description, color, initials, scroll, instructions, soul, tooling, model, thinking, mode, tools, delegates, network, read, write, forget, listen, context, subagentWait, cleanup");
 	return { lines, warnings, json: (raw) => steps.forEach((s) => s(raw)), instructions, soul, tooling };
 }
 
