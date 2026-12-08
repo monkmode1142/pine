@@ -2225,3 +2225,78 @@ test("acp: resuming after a MEMORY.md edit without before_agent_start extensions
 	assert.ok(resumedSys.includes("NEW-MEM-FACT."), "resumed systemPrompt carries new MEMORY.md");
 	assert.ok(!resumedSys.includes("OLD-MEM-FACT."), "resumed systemPrompt does not concatenate stale MEMORY.md");
 });
+
+test("acp: fails fast on follow-up tool calls while a STILL_RUNNING tool is in flight and drops stale post-release text", { skip: skip ?? false }, async (t) => {
+	const script = `
+		const fs = require("node:fs");
+		const path = require("node:path");
+		const rec = path.join(process.env.HOME, "record.jsonl");
+		const log = (o) => fs.appendFileSync(rec, JSON.stringify(o) + "\\n");
+		let buf = "";
+		let mcpUrl = "";
+		let promptNum = 0;
+		const send = (m) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...m }) + "\\n");
+		async function callTool(id, name, args) {
+			const r = await fetch(mcpUrl, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id, method: "tools/call", params: { name, arguments: args } }) });
+			const j = await r.json();
+			return { isError: j.result?.isError === true, text: j.result?.content?.[0]?.text ?? "" };
+		}
+		async function handle(m) {
+			if (m.method === "initialize") return { protocolVersion: 1, agentCapabilities: { mcpCapabilities: { http: true } } };
+			if (m.method === "session/new") {
+				mcpUrl = m.params.mcpServers[0].url;
+				return { sessionId: "s1", models: { currentModelId: "default", availableModels: [{ modelId: "default", name: "Default" }] } };
+			}
+			if (m.method === "session/prompt") {
+				promptNum++;
+				if (promptNum === 1) {
+					const r1 = await callTool(1, "write", { path: "note.txt", content: "hello" });
+					log({ kind: "call1", ...r1 });
+					// Disobey STILL_RUNNING and issue a second tool call while pi is still blocked on the first.
+					const r2 = await callTool(2, "read", { path: "note.txt" });
+					log({ kind: "call2", ...r2 });
+					// Emit filler text after STILL_RUNNING before ending turn 1.
+					send({ method: "session/update", params: { sessionId: "s1", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "STALE_POST_RELEASE_TEXT" } } } });
+					return { stopReason: "end_turn" };
+				}
+				send({ method: "session/update", params: { sessionId: "s1", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "CLEAN_FINAL_ANSWER" } } } });
+				return { stopReason: "end_turn" };
+			}
+		}
+		process.stdin.setEncoding("utf8");
+		process.stdin.on("data", (c) => {
+			buf += c;
+			for (let i = buf.indexOf("\\n"); i >= 0; i = buf.indexOf("\\n")) {
+				const line = buf.slice(0, i).trim(); buf = buf.slice(i + 1);
+				if (!line) continue;
+				const msg = JSON.parse(line);
+				if (msg.method) handle(msg).then((result) => msg.id != null && send({ id: msg.id, result: result ?? null }), (e) => msg.id != null && send({ id: msg.id, error: { code: -32603, message: String(e) } }));
+			}
+		});
+	`;
+	const files = {
+		"acp/acp.json": JSON.stringify({
+			harnesses: { cascade: { name: "Cascade", dir: path.dirname(STANDIN), command: process.execPath, args: ["-e", script], toolPatienceSec: 0.4 } },
+		}),
+	};
+	const h = await harness({ files, agents: { main: { agent: { model: "acp-cascade/default", mode: "manual" } } } });
+	t.after(() => h.close());
+	const recPath = path.join(h.home, "acp", "cascade", "home", "record.jsonl");
+	const recOf = () => (fs.existsSync(recPath) ? fs.readFileSync(recPath, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)) : []);
+	const task = h.pine.agents.submit({ agent: "main", session: "s", trust: "owner", prompt: "run slow write" });
+	await until(() => h.pine.approvals.pending().length > 0, 5000, "write awaits approval");
+	const hasIdleReleased = () => {
+		const bySess = (h.pine.agents.acp as any).bySess as Map<string, any>;
+		return [...bySess.values()].some((s) => !s.prompting && s.held.size === 0 && s.released.size === 1);
+	};
+	await until(() => recOf().some((e) => e.kind === "call2"), 5000, "follow-up call answered");
+	await until(hasIdleReleased, 5000, "prompt 1 ended with released tool still in flight");
+	const call2 = recOf().find((e) => e.kind === "call2")!;
+	assert.equal(call2.isError, true, "unrun follow-up call must return isError: true so the model does not wait for a phantom result");
+	assert.match(call2.text, /^Not run:.*end your turn/i);
+	await h.pine.approvals.decide(h.pine.approvals.pending()[0].id, true, "test");
+	const res = await h.pine.agents.wait(task.id);
+	assert.equal(res.status, "done", res.error ?? "expected done");
+	assert.equal(res.text?.includes("CLEAN_FINAL_ANSWER"), true);
+	assert.equal(res.text?.includes("STALE_POST_RELEASE_TEXT"), false, "stale post-release text from prompt 1 must not leak into prompt 2");
+});

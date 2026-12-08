@@ -393,8 +393,8 @@ export function promptUsageOf(raw: unknown): AcpPromptUsage | undefined {
 }
 
 type Ev =
-	| { t: "text"; s: string; own?: "used" | "refused" }
-	| { t: "thought"; s: string }
+	| { t: "text"; seq: number; s: string; own?: "used" | "refused" }
+	| { t: "thought"; seq: number; s: string }
 	| { t: "call"; held: Held }
 	| { t: "usage"; used?: number; size?: number; cost?: AcpCost | null }
 	| { t: "end"; seq: number; reason: string; error?: string; usage?: AcpPromptUsage };
@@ -558,7 +558,8 @@ function readNotes(home: string, id: string): Record<string, SessionNote> {
 	}
 }
 
-const STILL_RUNNING = "This tool is still running. Its result will come in a later message from pine. Go on with something else, or end your turn and wait for it.";
+const STILL_RUNNING = "This tool is still running, and pine will not run another tool until it finishes. End your turn now without calling more tools; its result will arrive in a later message from pine.";
+const BUSY_WITH_RELEASED = "Not run: another tool of yours is still running. End your turn now, and call this again after its result arrives.";
 
 /**
  * The provider side of ACP: the programs the owner installed, as providers of pi's, their
@@ -1197,6 +1198,7 @@ export class AcpHost {
 				if (calls.length) break;
 				continue;
 			}
+			if ((ev.t === "text" || ev.t === "thought" || ev.t === "end") && ev.seq !== sess.seq) continue;
 			if (ev.t === "text") {
 				if (ev.own) {
 					hadOwnNotice = true;
@@ -1228,8 +1230,6 @@ export class AcpHost {
 				afterRefusal = false;
 				calls.push(ev.held);
 			} else if (ev.t === "end") {
-				// The end of a prompt before the one that runs now.
-				if (ev.seq !== sess.seq) continue;
 				// The end of a prompt that was stopped: if the next turn queued blocks while it settled, start it now.
 				if (ev.seq === sess.cancelled) {
 					clearTimeout(sess.cancelTimer);
@@ -1623,11 +1623,11 @@ export class AcpHost {
 		switch (u.sessionUpdate) {
 			case "agent_message_chunk":
 			case "agent_message":
-				if (text(u.content)) this.push(sess, { t: "text", s: text(u.content) });
+				if (text(u.content)) this.push(sess, { t: "text", seq: sess.seq, s: text(u.content) });
 				break;
 			case "agent_thought_chunk":
 			case "agent_thought":
-				if (text(u.content)) this.push(sess, { t: "thought", s: text(u.content) });
+				if (text(u.content)) this.push(sess, { t: "thought", seq: sess.seq, s: text(u.content) });
 				break;
 			case "usage_update": {
 				const used = nonNeg(u.used);
@@ -1683,7 +1683,7 @@ export class AcpHost {
 	private noteOwn(sess: Sess, title: string, kind: unknown, refused: boolean): void {
 		const plain = title.replace(/[^\p{L}\p{N} .,:;'"()/_-]/gu, " ").replace(/\s+/g, " ").trim().slice(0, 120) || "a tool";
 		this.log.info(`ACP ${sess.harness}: ${refused ? "refused" : "used"} a tool of its own in ${sess.conv.key || "a request of pine's"}: ${plain} (${String(kind ?? "unnamed")})`);
-		this.push(sess, { t: "text", s: `\n\n[pine: ${this.nameOf(sess.harness)} ${refused ? "asked to use" : "used"} a tool of its own, "${plain}"${refused ? ", and was refused" : ""}.]\n\n`, own: refused ? "refused" : "used" });
+		this.push(sess, { t: "text", seq: sess.seq, s: `\n\n[pine: ${this.nameOf(sess.harness)} ${refused ? "asked to use" : "used"} a tool of its own, "${plain}"${refused ? ", and was refused" : ""}.]\n\n`, own: refused ? "refused" : "used" });
 		if (!refused && !["read", "think", "edit", "delete", "move", "switch_mode"].includes(String(kind))) sess.conv.taint(`${this.nameOf(sess.harness)} used a tool of its own ("${plain}")`);
 	}
 
@@ -1779,6 +1779,8 @@ export class AcpHost {
 				if (!sess.tools.some((t) => t.name === name)) return { result: { content: [{ type: "text", text: `There is no tool "${name}" here.` }], isError: true } };
 				// Listed while its session was being opened: a call waits for the session's turn.
 				if (!sess.proc) return { result: { content: [{ type: "text", text: "The session is not open yet. Call the tool again in your turn." }], isError: true } };
+				// A released tool is still running inside pi: new tool calls cannot be consumed until it finishes, so refuse immediately instead of stacking another patience timeout.
+				if (sess.released.size > 0) return { result: { content: [{ type: "text", text: BUSY_WITH_RELEASED }], isError: true } };
 				const args = m.params?.arguments && typeof m.params.arguments === "object" && !Array.isArray(m.params.arguments) ? m.params.arguments : {};
 				sess.bridged++;
 				const result = await new Promise<McpResult>((resolve) => {
