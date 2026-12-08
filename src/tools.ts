@@ -721,7 +721,10 @@ export function pineTools(manager: AgentManager, agent: AgentConfig, live: Live,
 						label: truncate(p.task, 80),
 					});
 					if (board && posted) boards.claim(board, { id: posted.id, holder: String(p.agent), run: child.id, cause: causeOf() });
-					if (p.wait === false) return ok(`Task #${child.id} handed to ${p.agent}${sent ? `, with ${sent.files.length} file${sent.files.length === 1 ? "" : "s"}` : ""}. The answer will arrive as a separate message later; do not wait for it now.`);
+					if (p.wait === false) {
+						r.handedOff = true;
+						return ok(`Task #${child.id} handed to ${p.agent}${sent ? `, with ${sent.files.length} file${sent.files.length === 1 ? "" : "s"}` : ""}. The answer will arrive as a separate message later; do not wait for it now.`);
+					}
 					const waited = await manager.awaitChildren(r, [child.id], signal).then((x) => ({ res: x }), (error) => ({ res: undefined, error }));
 					// Settle its worktree without auto-committing: untouched new ones are removed, changed ones stay open.
 					const left = opened.length ? await settleTrees(opened) : [];
@@ -1069,6 +1072,7 @@ export function pineTools(manager: AgentManager, agent: AgentConfig, live: Live,
 					const children = p.tasks.map((t: string, i: number) => manager.submit({ agent: agent.id, prompt: t, session: "new", kind: "subagent", parent: r.task, tainted: live.tainted, leaf: true, tools: agent.subagents.tools, model, thinking, label: truncate(t, 80), worktree: opened[i]?.tree }));
 					const ids: number[] = children.map((c: { id: number }) => c.id);
 					if (p.wait === false) {
+						r.handedOff = true;
 						manager.batch(children);
 						return ok(`Started ${ids.length} sub-agent${ids.length === 1 ? "" : "s"} (task${ids.length === 1 ? "" : "s"} ${ids.map((id) => `#${id}`).join(", ")}). Their answers will arrive together as a separate message later; do not wait for them now, and do not do their tasks yourself.${asked === false ? "" : " (Your owner set that you never wait for sub-agents.)"}`);
 					}
@@ -3204,6 +3208,7 @@ ${found.description}`, `this takes away something ${found.scope === "global" ? "
 						label: truncate(`${a.id === agent.id ? targetLabel : `${a.id}/${targetLabel}`}: ${msg}`, 80),
 					});
 					if (p.wait === false) {
+						r.handedOff = true;
 						return ok(`Message #${child.id} sent to conversation "${targetLabel}" ${of(a)}${sent ? `, with ${sent.files.length} file${sent.files.length === 1 ? "" : "s"}` : ""}. Its answer will arrive as a separate message later; do not wait for it now.`);
 					}
 					const res = await manager.awaitChildren(r, [child.id], signal);

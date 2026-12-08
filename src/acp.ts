@@ -365,7 +365,7 @@ export function promptUsageOf(raw: unknown): AcpPromptUsage | undefined {
 }
 
 type Ev =
-	| { t: "text"; s: string }
+	| { t: "text"; s: string; own?: "used" | "refused" }
 	| { t: "thought"; s: string }
 	| { t: "call"; held: Held }
 	| { t: "usage"; used?: number; size?: number; cost?: AcpCost | null }
@@ -1082,6 +1082,9 @@ export class AcpHost {
 			else block.thinking += s;
 			out.push({ type: kind === "text" ? "text_delta" : "thinking_delta", contentIndex: open.index, delta: s, partial: { ...msg } });
 		};
+		let hadModelText = false;
+		let hadOwnNotice = false;
+		let afterRefusal = false;
 		const finish = (reason: "stop" | "length" | "toolUse") => {
 			close();
 			msg.stopReason = reason;
@@ -1132,7 +1135,16 @@ export class AcpHost {
 				if (calls.length) break;
 				continue;
 			}
-			if (ev.t === "text") add("text", ev.s);
+			if (ev.t === "text") {
+				if (ev.own) {
+					hadOwnNotice = true;
+					if (ev.own === "refused") afterRefusal = true;
+				} else if (ev.s.trim()) {
+					hadModelText = true;
+					afterRefusal = false;
+				}
+				add("text", ev.s);
+			}
 			else if (ev.t === "thought") add("thinking", ev.s);
 			else if (ev.t === "usage") {
 				if (ev.used !== undefined && ev.size !== undefined) sess.context = { tokens: ev.used, window: ev.size };
@@ -1145,8 +1157,10 @@ export class AcpHost {
 					sess.cost = ev.cost;
 					if (delta > 0) msg.usage = { ...msg.usage, cost: { ...msg.usage.cost, total: msg.usage.cost.total + delta, totalFromProvider: true } };
 				}
-			} else if (ev.t === "call") calls.push(ev.held);
-			else if (ev.t === "end") {
+			} else if (ev.t === "call") {
+				afterRefusal = false;
+				calls.push(ev.held);
+			} else if (ev.t === "end") {
 				// The end of a prompt before the one that runs now.
 				if (ev.seq !== sess.seq) continue;
 				// The end of a prompt that was stopped: if the next turn queued blocks while it settled, start it now.
@@ -1171,6 +1185,19 @@ export class AcpHost {
 				sess.prompting = false;
 				applyPromptUsage(ev.usage);
 				if (sess.cost || sess.context) this.note(sess);
+				if (ev.reason === "end_turn" && !hadModelText && hadOwnNotice) {
+					close();
+					msg.stopReason = "error";
+					msg.errorMessage = stopText(
+						sess.harness,
+						this.nameOf(sess.harness),
+						"error",
+						afterRefusal ? "it gave no answer after its own tool call was refused." : "it gave no answer.",
+					);
+					out.push({ type: "error", reason: "error", error: { ...msg } });
+					out.end({ ...msg });
+					return;
+				}
 				if (ev.reason === "end_turn") return finish("stop");
 				if (ev.reason === "max_tokens" || ev.reason === "max_turn_requests") return finish("length");
 				if (ev.reason === "cancelled") return abort();
@@ -1559,7 +1586,7 @@ export class AcpHost {
 	private noteOwn(sess: Sess, title: string, kind: unknown, refused: boolean): void {
 		const plain = title.replace(/[^\p{L}\p{N} .,:;'"()/_-]/gu, " ").replace(/\s+/g, " ").trim().slice(0, 120) || "a tool";
 		this.log.info(`ACP ${sess.harness}: ${refused ? "refused" : "used"} a tool of its own in ${sess.conv.key || "a request of pine's"}: ${plain} (${String(kind ?? "unnamed")})`);
-		this.push(sess, { t: "text", s: `\n\n[pine: ${this.nameOf(sess.harness)} ${refused ? "asked to use" : "used"} a tool of its own, "${plain}"${refused ? ", and was refused" : ""}.]\n\n` });
+		this.push(sess, { t: "text", s: `\n\n[pine: ${this.nameOf(sess.harness)} ${refused ? "asked to use" : "used"} a tool of its own, "${plain}"${refused ? ", and was refused" : ""}.]\n\n`, own: refused ? "refused" : "used" });
 		if (!refused && !["read", "think", "edit", "delete", "move", "switch_mode"].includes(String(kind))) sess.conv.taint(`${this.nameOf(sess.harness)} used a tool of its own ("${plain}")`);
 	}
 

@@ -92,6 +92,10 @@ export const THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhig
 
 const piSessionId = (session: any): string | undefined => session?.sessionManager?.getSessionId?.() ?? session?.sessionId;
 
+/** Whether a task owes its caller a non-empty answer (empty zero-tool prompts, delegated work, thread asks, or reply/notify callbacks). */
+export const owesAnswer = (task: Pick<Task, "kind" | "reply" | "meta">, toolsRan = 0): boolean =>
+	(task.kind === "prompt" && toolsRan === 0) || task.kind === "delegate" || task.kind === "subagent" || task.kind === "thread" || Boolean(task.reply) || Boolean(task.meta.notify);
+
 const contextOf = (session: any, acp?: AcpHost): ContextUse | undefined => {
 	if (String(session?.model?.provider ?? "").startsWith(ACP_PREFIX)) {
 		const id = piSessionId(session);
@@ -523,6 +527,8 @@ export interface RunContext {
 	refused?: Set<string>;
 	/** The owner said no to changing the agent's own memory, instructions or skills in this run; cleared when the run ends or the owner steers in. */
 	ownRefused?: boolean;
+	/** The run handed work off asynchronously (`wait: false` on delegate, subagent, or ask_conversation). */
+	handedOff?: boolean;
 }
 
 /** What goes in front of a message of the owner's that is given to running work. */
@@ -5538,6 +5544,12 @@ export class AgentManager {
 			else if (!last) (status = "failed"), (error = "the model returned nothing");
 			else if (last.stopReason === "error" || last.stopReason === "aborted") (status = "failed"), (error = last.errorMessage ?? last.stopReason);
 			else text = live.session.getLastAssistantText() ?? "";
+			const settledBoard = task.meta.boardTask !== undefined && !this.boards.heldBy(task.id).some((item) => item.id === task.meta.boardTask);
+			if (status === "done" && !compacted && !task.meta.asked?.length && !ctx.handedOff && !settledBoard && owesAnswer(task, stats.tools.length) && !text.trim()) {
+				status = "failed";
+				error = "gave no answer";
+				text = "";
+			}
 		} catch (e) {
 			status = ctx.cancelled ? "cancelled" : "failed";
 			error = ctx.cancelled ? "cancelled" : ctx.timedOut ? `timed out after ${agent.taskTimeoutSec} s` : (streamStalled ?? errText(e));

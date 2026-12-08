@@ -139,7 +139,7 @@ test("acp: the bridge lists only what pi declared, and refuses any other name", 
 	assert.match(r.text, /There is no tool "sandbox_escape" here/);
 	assert.ok(!record(h).find((e) => e.kind === "tools").names.includes("sandbox_escape"));
 	// A run started from outside gets the tools of its profile and no more: the bridge mirrors that.
-	const u = await h.pine.agents.run({ agent: "main", session: "u", trust: "untrusted", prompt: `y ${acp([{ list: true }])}` });
+	const u = await h.pine.agents.run({ agent: "main", session: "u", trust: "untrusted", prompt: `y ${acp([{ list: true }, { say: "ok" }])}` });
 	assert.equal(u.status, "done", u.error ?? "");
 	const lists = record(h).filter((e) => e.kind === "tools");
 	assert.ok(lists.at(-1).names.length < lists[0].names.length, `${lists.at(-1).names.join(" ")} vs ${lists[0].names.join(" ")}`);
@@ -303,7 +303,7 @@ test("acp: a refusal is a used-up quota where the program means that (Antigravit
 test("acp: the program runs in a sandbox of its own: no workspace, no pine.json, its home is its own", { skip }, async () => {
 	const h = await harness({ files: acpFiles(), agents: { main: { agent: { model: "acp-standin/default" }, files: { "notes.txt": "WS" } } } });
 	const ws = h.workspace("main");
-	const r = await h.pine.agents.run({ agent: "main", session: "s", trust: "owner", prompt: `probe ${acp([{ probe: { read: [path.join(h.home, "pine.json"), path.join(ws, "notes.txt")], write: [path.join(ws, "planted.txt"), path.join(h.home, "acp", "standin", "home", "mine.txt")] } }])}` });
+	const r = await h.pine.agents.run({ agent: "main", session: "s", trust: "owner", prompt: `probe ${acp([{ probe: { read: [path.join(h.home, "pine.json"), path.join(ws, "notes.txt")], write: [path.join(ws, "planted.txt"), path.join(h.home, "acp", "standin", "home", "mine.txt")] } }, { say: "ok" }])}` });
 	assert.equal(r.status, "done", r.error ?? "");
 	const probe = record(h).find((e) => e.kind === "probe");
 	assert.deepEqual(probe.read.map((x: any) => x.ok), [false, false], JSON.stringify(probe));
