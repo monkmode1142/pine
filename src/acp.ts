@@ -415,6 +415,8 @@ interface Sess {
 	cancelTimer?: NodeJS.Timeout;
 	/** Tool calls of the program's own it announced, with how many of pine's had been made by then. */
 	own: Map<string, { title: string; kind?: string; bridged: number }>;
+	/** Tool call ids refused via `session/request_permission`, so their `failed` updates are not re-noted or tainted. */
+	refusedOwn: Set<string>;
 	bridged: number;
 	model?: string;
 	effort?: string;
@@ -854,7 +856,7 @@ export class AcpHost {
 
 	private newSess(harness: string, proc: Proc, created: any, pi: string, conv: Conversation): Sess {
 		if (typeof created?.sessionId !== "string") throw new Error("the program opened no session");
-		const sess: Sess = { harness, proc, id: created.sessionId, pi, word: "", tools: [], toolsPrint: "", seen: 0, print: printOf([]), systemText: "", queue: [], held: new Map(), released: new Map(), late: [], pending: [], seq: 0, prompting: false, cancelled: 0, own: new Map(), bridged: 0, options: {}, conv };
+		const sess: Sess = { harness, proc, id: created.sessionId, pi, word: "", tools: [], toolsPrint: "", seen: 0, print: printOf([]), systemText: "", queue: [], held: new Map(), released: new Map(), late: [], pending: [], seq: 0, prompting: false, cancelled: 0, own: new Map(), refusedOwn: new Set(), bridged: 0, options: {}, conv };
 		this.takeOptions(sess, created?.configOptions);
 		proc.sessions.set(sess.id, sess);
 		clearTimeout(proc.idle);
@@ -1481,7 +1483,10 @@ export class AcpHost {
 			}
 			// Its own tools are off: whatever it asks to do itself, the answer is no.
 			const no = options.find((o) => o?.kind === "reject_once") ?? options.find((o) => o?.kind === "reject_always");
-			if (sess) this.noteOwn(sess, String(params?.toolCall?.title ?? "a tool of its own"), params?.toolCall?.kind, true);
+			if (sess) {
+				if (typeof params?.toolCall?.toolCallId === "string") sess.refusedOwn.add(params.toolCall.toolCallId);
+				this.noteOwn(sess, String(params?.toolCall?.title ?? "a tool of its own"), params?.toolCall?.kind, true);
+			}
 			return { outcome: no ? { outcome: "selected", optionId: no.optionId } : { outcome: "cancelled" } };
 		}
 		if (method.startsWith("fs/")) throw notOffered("file system");
@@ -1514,10 +1519,10 @@ export class AcpHost {
 				break;
 			case "tool_call":
 				if (typeof u.toolCallId === "string") sess.own.set(u.toolCallId, { title: String(u.title ?? "a tool"), kind: u.kind, bridged: sess.bridged });
-				if (u.status === "completed" || u.status === "failed") this.toolDone(sess, u.toolCallId);
+				if (u.status === "completed" || u.status === "failed") this.toolDone(sess, u.toolCallId, u.status);
 				break;
 			case "tool_call_update":
-				if (u.status === "completed" || u.status === "failed") this.toolDone(sess, u.toolCallId);
+				if (u.status === "completed" || u.status === "failed") this.toolDone(sess, u.toolCallId, u.status);
 				break;
 			case "notice": {
 				// What the program says about itself, not to the owner: the log has it, the answer does not.
@@ -1529,10 +1534,14 @@ export class AcpHost {
 	}
 
 	/** A tool call it announced has ended: one during which no call of pine's tools came was its own. */
-	private toolDone(sess: Sess, toolCallId: unknown): void {
-		const t = typeof toolCallId === "string" ? sess.own.get(toolCallId) : undefined;
+	private toolDone(sess: Sess, toolCallId: unknown, status?: string): void {
+		if (typeof toolCallId !== "string") return;
+		const refused = sess.refusedOwn.delete(toolCallId);
+		const t = sess.own.get(toolCallId);
 		if (!t) return;
-		sess.own.delete(toolCallId as string);
+		sess.own.delete(toolCallId);
+		// Only a refused call that actually failed ran nothing; if a harness ignored the refusal and completed it, still note and taint.
+		if (refused && status === "failed") return;
 		// One of pine's tools that never reached the bridge (the step ended at another call, the program failed it on
 		// its side) ran nothing: it is no tool of its own. Built-in exec/fetch kinds cannot bypass tainting by title.
 		const riskyKind = ["execute", "fetch"].includes(String(t.kind));

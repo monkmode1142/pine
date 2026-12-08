@@ -148,13 +148,15 @@ async function turn(sess, params) {
 		}
 		if (step.native) {
 			const callId = `native-${next++}`;
-			update(sess.id, { sessionUpdate: "tool_call", toolCallId: callId, title: step.native.title, kind: step.native.kind, status: "in_progress" });
-			update(sess.id, { sessionUpdate: "tool_call_update", toolCallId: callId, status: "completed" });
+			update(sess.id, { sessionUpdate: "tool_call", toolCallId: callId, title: step.native.title, kind: step.native.kind, status: step.native.startStatus ?? "in_progress" });
+			update(sess.id, { sessionUpdate: "tool_call_update", toolCallId: callId, status: step.native.status ?? "completed" });
 		}
 		if (step.ask) {
+			const callId = `ask-${next++}`;
+			if (step.ask.fail || step.ask.complete) update(sess.id, { sessionUpdate: "tool_call", toolCallId: callId, title: step.ask.title, kind: step.ask.kind, status: "pending" });
 			const outcome = await request("session/request_permission", {
 				sessionId: sess.id,
-				toolCall: { toolCallId: `ask-${next++}`, title: step.ask.title, kind: step.ask.kind },
+				toolCall: { toolCallId: callId, title: step.ask.title, kind: step.ask.kind },
 				options: [
 					{ optionId: "yes", name: "Allow", kind: "allow_once" },
 					{ optionId: "always", name: "Always", kind: "allow_always" },
@@ -162,6 +164,8 @@ async function turn(sess, params) {
 				],
 			});
 			record({ kind: "permission", outcome });
+			if (step.ask.fail) update(sess.id, { sessionUpdate: "tool_call_update", toolCallId: callId, status: "failed" });
+			if (step.ask.complete) update(sess.id, { sessionUpdate: "tool_call_update", toolCallId: callId, status: "completed" });
 		}
 		if (step.fs) {
 			try {

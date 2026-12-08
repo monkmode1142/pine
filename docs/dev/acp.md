@@ -125,6 +125,9 @@ Found on Google Antigravity 1.5.2 (`agy_acp_server.par`):
   else: `REFUSAL_MEANS` in `src/acp.ts` says so in the error, with "quota exceeded", which pi does not retry.
 - It announces a call of one of pine's tools (`pine_bash`) that may never reach the bridge (a call beside the one
   that ended the step). `toolDone` takes a title that names one of pine's tools for pine's, not one of its own.
+- After pine refuses `session/request_permission` for one of its own tools, it sends `tool_call_update` with
+  `status: "failed"` for the same `toolCallId`. `toolDone` skips `refusedOwn` ids so the refused call is not
+  re-noted as used or tainted.
 
 Found on OpenCode 2.2.5 / 2.4.4 (`opencode acp`):
 
