@@ -128,6 +128,9 @@ Found on Google Antigravity 1.5.2 (`agy_acp_server.par`):
 - After pine refuses `session/request_permission` for one of its own tools, it sends `tool_call_update` with
   `status: "failed"` for the same `toolCallId`. `toolDone` skips an announced call marked `refused` (unless it
   later entered `in_progress` or `completed`) so the refused call is not re-noted as used or tainted.
+- Its Go toolbox builder validates every MCP tool's JSON Schema with RE2 and rejects the entire toolbox if any tool
+  advertises an ECMAScript-only regex `pattern` or `patternProperties`. `sanitizeAcpSchema()` strips both on
+  `tools/list` while pi still validates `tool.parameters` against the full original schema when a tool is called.
 
 Found on OpenCode 2.2.5 / 2.4.4 (`opencode acp`):
 

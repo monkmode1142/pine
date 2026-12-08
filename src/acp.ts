@@ -1648,7 +1648,7 @@ export class AcpHost {
 			case "ping":
 				return { result: {} };
 			case "tools/list":
-				return { result: { tools: sess.tools.map((t) => ({ name: t.name, description: t.description, inputSchema: { type: "object", ...(t.parameters as object) } })) } };
+				return { result: { tools: sess.tools.map((t) => ({ name: t.name, description: t.description, inputSchema: sanitizeAcpSchema({ type: "object", ...(t.parameters as object) }) })) } };
 			case "tools/call": {
 				const name = String(m.params?.name ?? "");
 				// Only what pi declared for this conversation: a session's tools are its registration (rule 4).
@@ -1799,6 +1799,44 @@ const REFUSAL_MEANS: Record<string, string> = {
 export function stopText(harness: string, name: string, reason: string, error?: string): string {
 	if (reason === "refusal") return REFUSAL_MEANS[harness] ? `${name} stopped: ${REFUSAL_MEANS[harness]}` : `${name} refused to go on.`;
 	return `${name} stopped: ${error ?? reason}`;
+}
+
+const SCHEMA_MAP_KEYS = new Set(["properties", "$defs", "definitions", "dependentSchemas"]);
+const SCHEMA_DATA_KEYS = new Set(["enum", "const", "default", "examples"]);
+
+/**
+ * Strip regex `pattern` and `patternProperties` keywords from a JSON Schema before advertising it over
+ * ACP `tools/list`. Strict Go/RE2 validators (such as Antigravity's toolbox builder) reject the entire
+ * toolbox if any single tool advertises an ECMAScript-only regex construct (lookaheads, `\uXXXX`,
+ * backreferences, etc.), while pi still validates `tool.parameters` against the full original schema
+ * when the tool is called.
+ */
+export function sanitizeAcpSchema(schema: unknown): unknown {
+	if (Array.isArray(schema)) return schema.map(sanitizeAcpSchema);
+	if (!schema || typeof schema !== "object") return schema;
+	const src = schema as Record<string, unknown>;
+	const out: Record<string, unknown> = {};
+	let droppedPatternProp = false;
+	for (const [k, v] of Object.entries(src)) {
+		if (k === "pattern" && typeof v === "string") continue;
+		if (k === "patternProperties" && v && typeof v === "object" && !Array.isArray(v)) {
+			droppedPatternProp = true;
+			continue;
+		}
+		if (SCHEMA_MAP_KEYS.has(k) && v && typeof v === "object" && !Array.isArray(v)) {
+			const mapped: Record<string, unknown> = {};
+			for (const [mk, mv] of Object.entries(v as Record<string, unknown>)) mapped[mk] = sanitizeAcpSchema(mv);
+			out[k] = mapped;
+			continue;
+		}
+		if (SCHEMA_DATA_KEYS.has(k)) {
+			out[k] = v;
+			continue;
+		}
+		out[k] = sanitizeAcpSchema(v);
+	}
+	if (droppedPatternProp && out.additionalProperties === false) delete out.additionalProperties;
+	return out;
 }
 
 const nonSystem = (messages: Message[]) => messages.filter((m) => m.role !== "system");

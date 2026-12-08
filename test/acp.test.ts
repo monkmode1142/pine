@@ -6,7 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { promisify } from "node:util";
-import { cannotRun, harnessRoots, pickEffort, promptUsageOf, readAcp, stopText, systemDelta, toolsPrint } from "../src/acp.ts";
+import { cannotRun, harnessRoots, pickEffort, promptUsageOf, readAcp, sanitizeAcpSchema, stopText, systemDelta, toolsPrint } from "../src/acp.ts";
 import { pineOwn } from "../src/actions.ts";
 import { bwrapArgs } from "../src/sandbox-linux.ts";
 import { checkPath, grantable, realish, rootsFor } from "../src/security.ts";
@@ -1735,4 +1735,58 @@ test("acp: idle timer does not kill harness while a released STILL_RUNNING tool 
 	const r2 = await h.pine.agents.wait(t2.id);
 	assert.equal(r2.status, "cancelled");
 	await until(() => h.pine.agents.acp.running().length === 0, 5000, "idle timer kills harness after cancelling a released tool");
+});
+
+test("acp: tools/list strips regex pattern and patternProperties without touching properties named pattern or data keywords", { skip }, async (t) => {
+	const raw = {
+		type: "object",
+		properties: {
+			merchantKey: { type: "string", pattern: "^(?:entity:[a-z]+|descriptor:(?! )[^\\p{Ll}]+)$" },
+			// Property literally named "pattern" (like grep/find) must stay untouched.
+			pattern: { type: "string", description: "regex to search for" },
+			nested: { allOf: [{ type: "string", pattern: "(?<=a)b" }] },
+			meta: { type: "object", patternProperties: { "^(?!_).*": { type: "string" } }, additionalProperties: false },
+			sample: { type: "object", default: { pattern: "(?!keep-data)" }, enum: [{ pattern: "(?!keep-enum)" }] },
+		},
+	};
+	const clean = sanitizeAcpSchema(raw) as any;
+	assert.equal(clean.properties.merchantKey.pattern, undefined);
+	assert.equal(clean.properties.merchantKey.type, "string");
+	assert.deepEqual(clean.properties.pattern, { type: "string", description: "regex to search for" });
+	assert.equal(clean.properties.nested.allOf[0].pattern, undefined);
+	assert.equal(clean.properties.meta.patternProperties, undefined);
+	assert.equal(clean.properties.meta.additionalProperties, undefined);
+	assert.deepEqual(clean.properties.sample.default, { pattern: "(?!keep-data)" });
+	assert.deepEqual(clean.properties.sample.enum, [{ pattern: "(?!keep-enum)" }]);
+	assert.equal(raw.properties.merchantKey.pattern, "^(?:entity:[a-z]+|descriptor:(?! )[^\\p{Ll}]+)$", "input schema not mutated");
+
+	const extPath = "ext/re2.mjs";
+	const ext = `export default function (pi) {
+	pi.registerTool({
+		name: "re2_lookup",
+		label: "Lookup",
+		description: "Lookup entity.",
+		parameters: {
+			type: "object",
+			properties: {
+				merchantKey: { type: "string", pattern: "^(?:entity:[a-z]+|descriptor:(?! )[^\\\\p{Ll}]+)$" },
+				pattern: { type: "string", description: "search regex" },
+			},
+		},
+		execute: async () => ({ content: [{ type: "text", text: "ok" }], details: {} }),
+	});
+}
+`;
+	const h = await harness({
+		files: { ...acpFiles(), [extPath]: ext },
+		agents: { main: { agent: { model: "acp-standin/fast", mode: "auto", extensions: [`../../${extPath}`] } } },
+	});
+	t.after(() => h.close());
+
+	const r = await h.pine.agents.wait(h.pine.agents.submit({ agent: "main", session: "s", trust: "owner", prompt: acp([{ list: "full" }, { say: "listed" }]) }).id);
+	assert.equal(r.status, "done", r.error ?? "expected done");
+	const tool = record(h).find((e) => e.kind === "tools")?.tools?.find((x: any) => x.name === "re2_lookup");
+	assert.ok(tool, "re2_lookup present in tools/list");
+	assert.equal(tool.inputSchema?.properties?.merchantKey?.pattern, undefined);
+	assert.equal(tool.inputSchema?.properties?.pattern?.description, "search regex");
 });
