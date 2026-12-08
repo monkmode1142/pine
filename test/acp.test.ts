@@ -1558,3 +1558,100 @@ export default function (pi) {
 	assert.ok(resumed[0].systemPrompt?.content?.[0]?.text.includes("TICKET-C"));
 	assert.equal(countOf(prompts()[2].text, "TICKET-C"), 0, "systemPrompt-capable resume does not duplicate dynamic block in prompt");
 });
+
+test("acp: idle timer does not kill harness while a released STILL_RUNNING tool is in flight, and re-arms on completion and cancel", { skip }, async (t) => {
+	// Custom ACP harness: on prompt 1 calls write (blocked on approval), receives STILL_RUNNING when
+	// toolPatienceSec fires, and ends prompt 1 immediately so prompting=false and held.size=0 while
+	// sess.released still tracks the running write tool.
+	const script = `
+		const fs = require("node:fs");
+		const path = require("node:path");
+		const home = process.env.HOME || ".";
+		const rec = (w) => fs.appendFileSync(path.join(home, "record.jsonl"), JSON.stringify(w) + "\\n");
+		const send = (m) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...m }) + "\\n");
+		const update = (sid, u) => send({ method: "session/update", params: { sessionId: sid, update: u } });
+		let buf = "";
+		let mcpServer = null;
+		let promptNum = 0;
+		async function mcpCall(name, args) {
+			const headers = { "Content-Type": "application/json" };
+			for (const h of mcpServer.headers || []) headers[h.name] = h.value;
+			const res = await fetch(mcpServer.url, { method: "POST", headers, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }) });
+			return (await res.json()).result;
+		}
+		async function handle(msg) {
+			const p = msg.params || {};
+			if (msg.method === "initialize") {
+				rec({ kind: "init" });
+				return { protocolVersion: 1, agentCapabilities: { loadSession: false, promptCapabilities: { image: true }, mcpCapabilities: { http: true }, sessionCapabilities: { systemPrompt: { mode: { override: {} } }, close: {} } }, authMethods: [] };
+			}
+			if (msg.method === "session/new") {
+				mcpServer = (p.mcpServers || [])[0];
+				return { sessionId: "s-idle", configOptions: [] };
+			}
+			if (msg.method === "session/prompt") {
+				promptNum++;
+				const text = (p.prompt || []).map((b) => b.text || "").join("\\n");
+				rec({ kind: "prompt", n: promptNum, text });
+				if (promptNum === 1) {
+					const r = await mcpCall("write", { path: "released.txt", content: "OK" });
+					rec({ kind: "mcp-result", text: (r.content || []).map((c) => c.text).join("\\n") });
+					return { stopReason: "end_turn" };
+				}
+				update(p.sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "DONE:" + promptNum } });
+				return { stopReason: "end_turn" };
+			}
+			return {};
+		}
+		process.stdin.setEncoding("utf8");
+		process.stdin.on("data", (c) => {
+			buf += c;
+			for (let i = buf.indexOf("\\n"); i >= 0; i = buf.indexOf("\\n")) {
+				const line = buf.slice(0, i).trim();
+				buf = buf.slice(i + 1);
+				if (!line) continue;
+				const msg = JSON.parse(line);
+				if (msg.method) handle(msg).then((result) => msg.id != null && send({ id: msg.id, result: result ?? null }), (e) => msg.id != null && send({ id: msg.id, error: { code: -32603, message: String(e) } }));
+			}
+		});
+	`;
+	const files = {
+		"acp/acp.json": JSON.stringify({
+			idleMinutes: 0.001, // 60 ms
+			harnesses: { slowidle: { name: "Slow Idle", dir: path.dirname(STANDIN), command: process.execPath, args: ["-e", script], toolPatienceSec: 0.1 } },
+		}),
+	};
+	const h = await harness({ files, agents: { main: { agent: { model: "acp-slowidle/default", mode: "manual" } } } });
+	t.after(() => h.close());
+	const hHome = path.join(h.home, "acp", "slowidle", "home");
+	const recOf = () => {
+		const f = path.join(hHome, "record.jsonl");
+		return fs.existsSync(f) ? fs.readFileSync(f, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)) : [];
+	};
+
+	// Case 1: released STILL_RUNNING tool keeps harness alive past idleMinutes, then normal completion re-arms idle kill.
+	const t1 = h.pine.agents.submit({ agent: "main", session: "s", trust: "owner", prompt: "run slow write" });
+	await until(() => h.pine.approvals.pending().length > 0, 5000, "write awaits approval");
+	await until(() => recOf().some((e) => e.kind === "mcp-result" && /still running/i.test(e.text)), 5000, "toolPatienceSec released held call");
+	assert.deepEqual(h.pine.agents.acp.running(), ["slowidle"]);
+	// Wait past the 60ms idle window while the released write tool is still blocked on approval.
+	await new Promise((r) => setTimeout(r, 150));
+	assert.deepEqual(h.pine.agents.acp.running(), ["slowidle"], "harness must not be idle-killed while a released tool is still in flight");
+
+	// Approve the tool; prompt 2 finishes on the same process, then idleMinutes kills the now-idle harness.
+	await h.pine.approvals.decide(h.pine.approvals.pending()[0].id, true, "test");
+	const r1 = await h.pine.agents.wait(t1.id);
+	assert.equal(r1.status, "done", r1.error ?? "expected done");
+	assert.equal(recOf().filter((e) => e.kind === "init").length, 1, "completed on the original ACP process without respawn");
+	await until(() => h.pine.agents.acp.running().length === 0, 5000, "idle timer kills harness once released tool and follow-up turn finish");
+
+	// Case 2: cancelling a task while a released tool is in flight clears sess.released and re-arms the idle timer.
+	const t2 = h.pine.agents.submit({ agent: "main", session: "s2", trust: "owner", prompt: "run slow write 2" });
+	await until(() => h.pine.approvals.pending().length > 0, 5000, "second write awaits approval");
+	await until(() => recOf().filter((e) => e.kind === "mcp-result" && /still running/i.test(e.text)).length >= 2, 5000, "second call released");
+	assert.deepEqual(h.pine.agents.acp.running(), ["slowidle"]);
+	h.pine.agents.cancel(t2.id);
+	const r2 = await h.pine.agents.wait(t2.id);
+	assert.equal(r2.status, "cancelled");
+	await until(() => h.pine.agents.acp.running().length === 0, 5000, "idle timer kills harness after cancelling a released tool");
+});

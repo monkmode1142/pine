@@ -954,7 +954,10 @@ export class AcpHost {
 			sess.pending = [];
 			const effectiveUndo = sess.pendingUndo ?? undo;
 			sess.pendingUndo = undefined;
-			if (!blocks.length) throw new Error("there was nothing new to tell it");
+			if (!blocks.length) {
+				this.idleLater(sess.proc);
+				throw new Error("there was nothing new to tell it");
+			}
 			sess.undo = effectiveUndo;
 			this.prompt(sess, this.blocks(sess.proc, blocks));
 		} else if (!sess.held.size) {
@@ -1070,6 +1073,8 @@ export class AcpHost {
 		};
 		const abort = () => {
 			close();
+			const stopped = { content: [{ type: "text" as const, text: "Stopped by the owner." }], isError: true };
+			for (const h of calls) this.release(sess, h, stopped);
 			this.cancel(sess);
 			msg.stopReason = "aborted";
 			msg.errorMessage = "Request was aborted";
@@ -1232,6 +1237,8 @@ export class AcpHost {
 				if (sess.pending.length || sess.late.length || sess.wake) this.push(sess, { t: "end", seq: cancelledSeq, reason: "cancelled" });
 			}, this.cancelSettleMs);
 			sess.cancelTimer.unref();
+		} else if (!sess.prompting) {
+			this.idleLater(sess.proc);
 		}
 	}
 
@@ -1392,12 +1399,16 @@ export class AcpHost {
 		proc.rpc.close(new Error(why));
 	}
 
+	private busy(proc: Proc): boolean {
+		return [...proc.sessions.values()].some((s) => s.prompting || s.held.size || s.released.size);
+	}
+
 	private idleLater(proc: Proc): void {
 		clearTimeout(proc.idle);
-		if ([...proc.sessions.values()].some((s) => s.prompting || s.held.size)) return;
+		if (this.busy(proc)) return;
 		const minutes = this.file.idleMinutes ?? 15;
 		proc.idle = setTimeout(() => {
-			if ([...proc.sessions.values()].some((s) => s.prompting || s.held.size)) return;
+			if (this.busy(proc)) return;
 			this.forgetProc(proc);
 			this.kill(proc, "idle");
 		}, minutes * 60_000);
