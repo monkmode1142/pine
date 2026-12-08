@@ -147,13 +147,13 @@ async function turn(sess, params) {
 			last = results.map(textOf).join("\n");
 		}
 		if (step.native) {
-			const callId = `native-${next++}`;
+			const callId = step.native.id ?? `native-${next++}`;
 			update(sess.id, { sessionUpdate: "tool_call", toolCallId: callId, title: step.native.title, kind: step.native.kind, status: step.native.startStatus ?? "in_progress" });
 			update(sess.id, { sessionUpdate: "tool_call_update", toolCallId: callId, status: step.native.status ?? "completed" });
 		}
 		if (step.ask) {
-			const callId = `ask-${next++}`;
-			if (step.ask.fail || step.ask.complete) update(sess.id, { sessionUpdate: "tool_call", toolCallId: callId, title: step.ask.title, kind: step.ask.kind, status: "pending" });
+			const callId = step.ask.id ?? `ask-${next++}`;
+			if (step.ask.fail || step.ask.complete || step.ask.announce) update(sess.id, { sessionUpdate: "tool_call", toolCallId: callId, title: step.ask.title, kind: step.ask.kind, status: "pending" });
 			const outcome = await request("session/request_permission", {
 				sessionId: sess.id,
 				toolCall: { toolCallId: callId, title: step.ask.title, kind: step.ask.kind },
@@ -164,6 +164,7 @@ async function turn(sess, params) {
 				],
 			});
 			record({ kind: "permission", outcome });
+			if (step.ask.progress) update(sess.id, { sessionUpdate: "tool_call_update", toolCallId: callId, status: "in_progress" });
 			if (step.ask.fail) update(sess.id, { sessionUpdate: "tool_call_update", toolCallId: callId, status: "failed" });
 			if (step.ask.complete) update(sess.id, { sessionUpdate: "tool_call_update", toolCallId: callId, status: "completed" });
 		}

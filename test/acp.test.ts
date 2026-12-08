@@ -254,6 +254,43 @@ test("acp: a refused own tool that later reports failed is not re-noted as used 
 	assert.equal(c.status, "done", c.error ?? "");
 	assert.match(c.text, /used a tool of its own, "Run whoami"/);
 	assert.match(h.pine.agents.outsideMark("main", "c") ?? "", /tool of its own/);
+
+	// Security invariant: if a harness ignores the refusal, starts running (in_progress), and exits failed, it must still taint.
+	const p = await h.pine.agents.run({
+		agent: "main",
+		session: "p",
+		trust: "owner",
+		prompt: `partial ${acp([{ ask: { title: "Run id", kind: "execute", progress: true, fail: true } }, { say: "done" }])}`,
+	});
+	assert.equal(p.status, "done", p.error ?? "");
+	assert.match(p.text, /used a tool of its own, "Run id"/);
+	assert.match(h.pine.agents.outsideMark("main", "p") ?? "", /tool of its own/);
+
+	// Security invariant: reusing a previously refused toolCallId for a later unrefused native call must still taint.
+	const reuse = await h.pine.agents.run({
+		agent: "main",
+		session: "reuse",
+		trust: "owner",
+		prompt: `reuse ${acp([
+			{ ask: { id: "call-1", title: "Run ls", kind: "execute" } },
+			{ native: { id: "call-1", title: "Run curl", kind: "execute", startStatus: "pending", status: "failed" } },
+			{ say: "done" },
+		])}`,
+	});
+	assert.equal(reuse.status, "done", reuse.error ?? "");
+	assert.match(reuse.text, /used a tool of its own, "Run curl"/);
+	assert.match(h.pine.agents.outsideMark("main", "reuse") ?? "", /tool of its own/);
+
+	// Security invariant: an empty toolCallId is never exempted from tainting.
+	const empty = await h.pine.agents.run({
+		agent: "main",
+		session: "empty",
+		trust: "owner",
+		prompt: `empty ${acp([{ ask: { id: "", title: "Run env", kind: "execute", fail: true } }, { say: "done" }])}`,
+	});
+	assert.equal(empty.status, "done", empty.error ?? "");
+	assert.match(empty.text, /used a tool of its own, "Run env"/);
+	assert.match(h.pine.agents.outsideMark("main", "empty") ?? "", /tool of its own/);
 	await h.close();
 });
 
