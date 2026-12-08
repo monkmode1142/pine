@@ -1405,7 +1405,7 @@ export class AcpHost {
 
 	private idleLater(proc: Proc): void {
 		clearTimeout(proc.idle);
-		if (this.busy(proc)) return;
+		if (proc.gone || this.busy(proc)) return;
 		const minutes = this.file.idleMinutes ?? 15;
 		proc.idle = setTimeout(() => {
 			if (this.busy(proc)) return;

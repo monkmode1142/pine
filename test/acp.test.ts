@@ -1629,10 +1629,16 @@ test("acp: idle timer does not kill harness while a released STILL_RUNNING tool 
 		return fs.existsSync(f) ? fs.readFileSync(f, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)) : [];
 	};
 
+	const hasIdleReleased = () => {
+		const bySess = (h.pine.agents.acp as any).bySess as Map<string, any>;
+		return [...bySess.values()].some((s) => !s.prompting && s.held.size === 0 && s.released.size === 1);
+	};
+
 	// Case 1: released STILL_RUNNING tool keeps harness alive past idleMinutes, then normal completion re-arms idle kill.
 	const t1 = h.pine.agents.submit({ agent: "main", session: "s", trust: "owner", prompt: "run slow write" });
 	await until(() => h.pine.approvals.pending().length > 0, 5000, "write awaits approval");
 	await until(() => recOf().some((e) => e.kind === "mcp-result" && /still running/i.test(e.text)), 5000, "toolPatienceSec released held call");
+	await until(hasIdleReleased, 5000, "prompt 1 ended with released tool still in flight");
 	assert.deepEqual(h.pine.agents.acp.running(), ["slowidle"]);
 	// Wait past the 60ms idle window while the released write tool is still blocked on approval.
 	await new Promise((r) => setTimeout(r, 150));
@@ -1649,6 +1655,7 @@ test("acp: idle timer does not kill harness while a released STILL_RUNNING tool 
 	const t2 = h.pine.agents.submit({ agent: "main", session: "s2", trust: "owner", prompt: "run slow write 2" });
 	await until(() => h.pine.approvals.pending().length > 0, 5000, "second write awaits approval");
 	await until(() => recOf().filter((e) => e.kind === "mcp-result" && /still running/i.test(e.text)).length >= 2, 5000, "second call released");
+	await until(hasIdleReleased, 5000, "second prompt ended with released tool still in flight");
 	assert.deepEqual(h.pine.agents.acp.running(), ["slowidle"]);
 	h.pine.agents.cancel(t2.id);
 	const r2 = await h.pine.agents.wait(t2.id);
