@@ -506,6 +506,8 @@ export interface SubmitOptions {
 	level?: Level;
 	/** A worktree made for this task alone (`worktree` of subagent and delegate), which it works in instead of a folder. */
 	worktree?: worktrees.Worktree;
+	/** See TaskMeta.worktreeNew. */
+	worktreeNew?: true;
 	/** See TaskMeta.board and TaskMeta.boardTask. */
 	board?: string;
 	boardTask?: number;
@@ -1844,6 +1846,7 @@ export class AgentManager {
 				// Only for a run of its own: a conversation the other agent keeps would keep the folder too.
 				folder: ephemeral && trust === "owner" ? o.folder : undefined,
 				worktree: ephemeral && trust === "owner" ? o.worktree : undefined,
+				worktreeNew: ephemeral && trust === "owner" && o.worktree ? o.worktreeNew : undefined,
 				// The board of the conversation that handed this on, for a run of its own; what that run starts works on it too.
 				board: ephemeral && trust === "owner" ? (o.board ?? o.parent?.meta.board) : undefined,
 				boardTask: ephemeral ? o.boardTask : undefined,
@@ -2848,11 +2851,13 @@ export class AgentManager {
 			const st = await worktrees.taskState(tree);
 			if (st.gone) {
 				this.kv.set(treeKey("task-worktree", tree.path), null);
+				this.kv.set(treeKey("orphan", tree.path), null);
 				return { removed: true, text: `The worktree ${tree.path} is no longer on disk.` };
 			}
 			if (o.created && !st.moved && st.dirtyFiles.length === 0) {
 				await worktrees.remove(tree);
 				this.kv.set(treeKey("task-worktree", tree.path), null);
+				this.kv.set(treeKey("orphan", tree.path), null);
 				return { removed: true, text: "It changed no file in the worktree (worktree removed)." };
 			}
 			const handle = path.basename(tree.path);
@@ -3134,17 +3139,19 @@ export class AgentManager {
 	 * and is said to.
 	 */
 	private async dropWorktree(agentId: string, key: string): Promise<string | undefined> {
-		const settle = async (tree: worktrees.Worktree): Promise<string | undefined> => {
-			try {
-				const s = await worktrees.status(tree);
-				const st = await worktrees.taskState(tree);
-				const cleanMerged = st.gone || (st.dirtyFiles.length === 0 && s.merged && (!st.moved || st.headBranch === tree.branch));
-				if (cleanMerged) {
-					await worktrees.remove(tree);
-					return undefined;
+		const settle = async (tree: worktrees.Worktree, busy = false): Promise<string | undefined> => {
+			if (!busy) {
+				try {
+					const s = await worktrees.status(tree);
+					const st = await worktrees.taskState(tree);
+					const cleanMerged = st.gone || (st.dirtyFiles.length === 0 && s.merged && (!st.moved || st.headBranch === tree.branch));
+					if (cleanMerged) {
+						await worktrees.remove(tree);
+						return undefined;
+					}
+				} catch (e) {
+					this.log.warn(`the worktree ${tree.path} could not be looked at: ${errText(e)}`);
 				}
-			} catch (e) {
-				this.log.warn(`the worktree ${tree.path} could not be looked at: ${errText(e)}`);
 			}
 			// It is nobody's now, and noted as that: the tidying removes it once its work is merged, and
 			// folds it after cleanup.worktreeDays where the owner set that (`tidyWorktrees`).
@@ -3163,9 +3170,10 @@ export class AgentManager {
 		}
 		for (const r of this.taskWorktreeRecords()) {
 			if (r.tree.owner?.agent !== agentId || r.tree.owner?.session !== key) continue;
+			const busy = this.isTaskWorktreeBusy(r.tree.path);
 			this.kv.set(r.key, null);
 			this.gitCache = undefined;
-			const left = await settle(r.tree);
+			const left = await settle(r.tree, busy);
 			if (!kept && left) kept = left;
 		}
 		return kept;
@@ -4817,8 +4825,8 @@ export class AgentManager {
 				this.kv.set(o.key, null);
 				continue;
 			}
-			// The owner may have opened it for another conversation by hand: then it is somebody's again, and left alone.
-			if (this.usedAsFolder(o.tree.path) || [...this.lives.values()].some((l) => l.folder && isInside(o.tree.path, l.folder))) continue;
+			// A running/pending task may still work here, or the owner may have opened it for another conversation by hand: leave it alone.
+			if (waiting.has(realish(o.tree.path)) || this.usedAsFolder(o.tree.path) || [...this.lives.values()].some((l) => l.folder && isInside(o.tree.path, l.folder))) continue;
 			try {
 				const s = await worktrees.status(o.tree);
 				if (s.gone || (s.merged && !s.dirty)) {
@@ -6332,10 +6340,37 @@ export class AgentManager {
 		}
 	}
 
+	/**
+	 * The worktree of a task handed on without waiting is settled by pine, nobody waits to do it: untouched
+	 * new ones are removed, changed ones stay open, and what became of it goes with the answer (`TaskMeta.worktreeNote`).
+	 * Until then its asker stays untold, so a stop in between leaves it to `notifiesLeft` after the start.
+	 * A cancelled task is settled too, but its note goes nowhere: its asker is not told (`tellAsker`).
+	 */
+	private settleForAsker(task: Task, tree: worktrees.Worktree): void {
+		void this.settleTaskWorktree(tree, { created: Boolean(task.meta.worktreeNew) })
+			.then(
+				(r) => r.text,
+				(e) => `The worktree ${tree.path} could not be looked at (${errText(e)}). What the task did is on the branch ${tree.branch} or in that folder.`,
+			)
+			.then((worktreeNote) => {
+				const told = !this.stopping && task.meta.notify ? { agent: task.meta.notify.agent, session: task.meta.notify.session } : task.meta.notify;
+				const meta = { ...task.meta, worktreeNote, notify: told };
+				this.tasks.update(task.id, { meta });
+				if (!this.stopping) this.tellAsker({ ...task, meta });
+			})
+			.catch((e) => this.log.warn(`the answer of task #${task.id} could not be passed on`, errText(e)));
+	}
+
 	/** Tasks handed on without waiting that ended while pine stopped: their asker is told now (`TaskMeta.notify`). */
 	private notifiesLeft(): void {
 		for (const t of this.tasks.untoldNotifies()) {
 			if (!t.meta.notify?.untold) continue;
+			// Its worktree was not settled yet (the stop came first): that is done now, then the asker is told.
+			// (Unless that is under way already: a run the last start left running was just ended, and is settled by `finish`.)
+			if (t.meta.worktree && t.meta.worktreeNote === undefined) {
+				if (!this.gathering.has(realish(t.meta.worktree.path))) this.settleForAsker(t, t.meta.worktree);
+				continue;
+			}
 			const { untold: _, ...notify } = t.meta.notify;
 			const meta = { ...t.meta, notify };
 			this.tasks.update(t.id, { meta });
@@ -6360,7 +6395,7 @@ export class AgentManager {
 				level: parsed.level,
 				kind: "notify",
 				// (With the files it gave back, which lie in the asker's workspace by now: `TaskMeta.handed`.)
-				prompt: `${head}\n${status === "done" ? text : `It failed: ${error ?? status}`}${task.meta.handed?.length ? `\n\n${handedText(task.agent, task.meta.handed, "answer")}` : ""}`,
+				prompt: `${head}\n${status === "done" ? text : `It failed: ${error ?? status}`}${task.meta.handed?.length ? `\n\n${handedText(task.agent, task.meta.handed, "answer")}` : ""}${task.meta.worktreeNote ? `\n\n${task.meta.worktreeNote}` : ""}`,
 				shown: status === "done" ? text : `It failed: ${error ?? status}`,
 				label: noteLabel,
 				trust: task.meta.trust,
@@ -6376,11 +6411,13 @@ export class AgentManager {
 		// A sub-agent or a handed-on task nobody waits for that pine's stop ends was not taken back by anybody: after the
 		// start its asker is told it was cut off (`batchesLeft`, `notifiesLeft`), where a cancelled one would be passed over in silence.
 		if (this.stopping && status === "cancelled" && (task.meta.batch || task.meta.notify)) [status, error] = ["failed", INTERRUPTED];
-		// Its asker is told after the start, when the outside-content mark of this run is no longer held in memory: keep it on
-		// batch/notify tasks only (writing `meta.tainted` onto top-level owner prompts would affect `ANSWERED_BY_MESSAGE`).
-		const tainted = this.stopping && (task.meta.batch || task.meta.notify) ? (this.taints.get(task.id) ?? task.meta.tainted) : undefined;
+		// A worktree of its own that pine settles first, then tells the asker (`settleForAsker`).
+		const settle = !this.stopping && task.meta.notify && task.meta.worktreeNote === undefined ? task.meta.worktree : undefined;
+		// Its asker may be told after the start (pine stops now, or before its worktree is settled), when the outside-content mark of
+		// this run is no longer held in memory: keep it on batch/notify tasks only (writing `meta.tainted` onto top-level owner prompts would affect `ANSWERED_BY_MESSAGE`).
+		const tainted = (this.stopping && (task.meta.batch || task.meta.notify)) || settle ? (this.taints.get(task.id) ?? task.meta.tainted) : undefined;
 		// Told now, unless pine stops: then `notifiesLeft` tells it after the start.
-		const notify = !this.stopping && task.meta.notify?.untold ? { agent: task.meta.notify.agent, session: task.meta.notify.session } : task.meta.notify;
+		const notify = !this.stopping && !settle && task.meta.notify?.untold ? { agent: task.meta.notify.agent, session: task.meta.notify.session } : task.meta.notify;
 		const meta = { ...task.meta, stats, notify, ...(tainted ? { tainted } : {}) };
 		this.tasks.update(task.id, { status, finished: Date.now(), result: text, error, meta });
 		const done: Task = { ...task, status, result: text, error, meta };
@@ -6400,7 +6437,8 @@ export class AgentManager {
 			const body = status === "done" ? text || "(no answer)" : `${task.agent} could not finish: ${error ?? status}`;
 			this.bus.publish(task.reply.topic, { ...(task.reply.payload ?? {}), text: body, agent: task.agent, task: task.id, ...(status !== "done" ? { failed: true } : {}) }, { source, cause, hop: true });
 		}
-		if (!this.stopping) this.tellAsker(done);
+		if (settle) this.settleForAsker(done, settle);
+		else if (!this.stopping) this.tellAsker(done);
 		try {
 			this.batchAfter(done);
 		} catch (e) {

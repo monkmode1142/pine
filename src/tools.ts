@@ -88,7 +88,7 @@ function parseWhen(when: string | undefined): unknown {
  * schedules, skills. The main agent calls each of them for another agent too (see the end of pineTools).
  */
 /** The `worktree` argument of subagent and delegate. */
-const WORKTREE_DELEGATE_PARAM = 'Separate checkout and branch of your folder\'s git repository, for a task that edits files or needs a different git state (omit for read-only checks on the current checkout). true: create a fresh worktree; "<name>": create a named worktree or re-enter an existing open one of this conversation. Worktrees with changes or a moved HEAD stay open (no auto-commit) so you can inspect, re-enter, merge, or remove them with remove_worktree.';
+const WORKTREE_DELEGATE_PARAM = 'Separate checkout and branch of your folder\'s git repository, for a task that edits files or needs a different git state (omit for read-only checks on the current checkout). true: create a fresh worktree; "<name>": create a named worktree or re-enter an existing open one of this conversation. Worktrees with changes or a moved HEAD stay open (no auto-commit) so you can inspect, re-enter, merge, or remove them with remove_worktree. With wait: false, what became of the worktree comes with the answer.';
 const WORKTREE_SUBAGENT_PARAM = 'Separate checkouts and branches of your folder\'s git repository, for parallel tasks that edit files or need different git states (such as reviewing and testing PRs in parallel; omit for plain read-only checks on the current checkout). true: a fresh worktree per task; "<name>" (1 task) or ["name1", "name2", ...] (one per task): create named worktrees or re-enter existing open ones of this conversation. Works with pool, note, check, verify and stages. Worktrees with changes or a moved HEAD stay open (no auto-commit) so you can inspect, re-enter to apply fixes, merge, or remove them with remove_worktree.';
 
 type WorktreeSpec = { mode: "auto" } | { mode: "names"; names: string[] };
@@ -684,9 +684,7 @@ export function pineTools(manager: AgentManager, agent: AgentConfig, live: Live,
 					if (chain.includes(p.agent)) throw new Error(`${p.agent} is already waiting in this chain (${chain.join(" -> ")}). Answer yourself or pick another agent.`);
 					if (r.task.depth + 1 > cfg.limits.maxDelegationDepth) throw new Error(`delegation depth limit (${cfg.limits.maxDelegationDepth}) reached; do the task yourself`);
 					const wtSpec = parseWorktree(p.worktree, 1, false, true);
-					if (wtSpec && (p.thread || p.wait === false)) throw new Error('"worktree" is for a task you wait for, without a thread: the worktree stays open for you to inspect, re-enter, or merge');
-					const opened = wtSpec ? await openTrees(wtSpec, 1) : [];
-					const tree = opened[0]?.tree;
+					if (wtSpec && p.thread) throw new Error('"worktree" cannot be combined with "thread": a thread is a conversation the other agent keeps (use a named worktree to re-enter it across runs)');
 					// In a swarm, work that goes to another agent is on the conversation's board like the work of the
 					// sub-agents: a task that this run of the other agent holds, and that its answer settles (`boardsAfter`).
 					// So the board is the one place that says what was handed out and what became of it (src/swarm.ts).
@@ -694,6 +692,9 @@ export function pineTools(manager: AgentManager, agent: AgentConfig, live: Live,
 					// And the lead waits for it: a swarm whose lead ends its turn while another agent still works would be
 					// looked at with that work missing. Several delegate calls in one answer still run side by side.
 					if (onBoard) p.wait = true;
+					if (wtSpec && p.wait === false && live.ephemeral) throw new Error('"worktree" with "wait": false needs a conversation that can receive the answer and own the worktree: leave out "wait"');
+					const opened = wtSpec ? await openTrees(wtSpec, 1) : [];
+					const tree = opened[0]?.tree;
 					const board = onBoard ? boards.ensure("local", who.conversation.agent, who.conversation.session, "") : undefined;
 					const posted = board ? boards.post(board, { kind: "task", text: String(p.task), data: { agent: String(p.agent) }, ...postedAs() }) : undefined;
 					// Files that go along: copied into the other agent's workspace before its work begins, and named in the task.
@@ -714,6 +715,7 @@ export function pineTools(manager: AgentManager, agent: AgentConfig, live: Live,
 						level: manager.effectiveLevel(agent, live),
 						folder: live.folder,
 						worktree: tree,
+						...(opened[0]?.created ? { worktreeNew: true as const } : {}),
 						// For that one run it works on this conversation's board (not in a thread, which the other agent keeps).
 						board: live.board,
 						...(posted ? { boardTask: posted.id, boardShown: boards.last(posted.board) } : {}),
@@ -723,7 +725,8 @@ export function pineTools(manager: AgentManager, agent: AgentConfig, live: Live,
 					if (board && posted) boards.claim(board, { id: posted.id, holder: String(p.agent), run: child.id, cause: causeOf() });
 					if (p.wait === false) {
 						r.handedOff = true;
-						return ok(`Task #${child.id} handed to ${p.agent}${sent ? `, with ${sent.files.length} file${sent.files.length === 1 ? "" : "s"}` : ""}. The answer will arrive as a separate message later; do not wait for it now.`);
+						const wtInfo = tree ? `, in worktree "${path.basename(tree.path)}" (branch ${tree.branch})` : "";
+						return ok(`Task #${child.id} handed to ${p.agent}${wtInfo}${sent ? `, with ${sent.files.length} file${sent.files.length === 1 ? "" : "s"}` : ""}. The answer will arrive as a separate message later; do not wait for it now.`);
 					}
 					const waited = await manager.awaitChildren(r, [child.id], signal).then((x) => ({ res: x }), (error) => ({ res: undefined, error }));
 					// Settle its worktree without auto-committing: untouched new ones are removed, changed ones stay open.
