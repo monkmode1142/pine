@@ -140,3 +140,50 @@ test("instructions: a home from before gets the files for all agents; as pine st
 	assert.ok(next.includes("- Voice: F2, the fast one.") && next.includes("- Answer in English."));
 	await h.close();
 });
+
+test("instructions: static <pine> contextBlock stays in systemPromptOverride, keeps SYSTEM.md override, and strips mid-convo project_context patches in steady()", async () => {
+	const h = await harness({
+		agents: {
+			main: { files: { "MEMORY.md": "MEM-STATIC\n" } },
+			custom: { files: { "MEMORY.md": "MEM-CUSTOM\n" } },
+		},
+	});
+	try {
+		// Custom SYSTEM.md in the agent's folder replaces basePrompt while still keeping <pine>.
+		fs.writeFileSync(path.join(h.home, "agents", "custom", "SYSTEM.md"), "CUSTOM-SYSTEM-PREAMBLE\n");
+		await h.pine.agents.run({ agent: "main", prompt: "hello", ...owner });
+		await h.pine.agents.run({ agent: "custom", prompt: "hello", ...owner });
+
+		const mainReq = h.mock.state.requests[0];
+		const customReq = h.mock.state.requests[1];
+		const mainWireSys = String(mainReq.wire.messages.find((m: any) => m.role === "system")?.content ?? "");
+		const customWireSys = String(customReq.wire.messages.find((m: any) => m.role === "system")?.content ?? "");
+		assert.ok(mainWireSys.includes('<pine>\nYou are the agent "main"'), "default agent includes <pine> in fixed system prefix");
+		assert.ok(!mainWireSys.includes("MEM-STATIC"), "steady() still strips <project_context> out of the fixed system prefix");
+		assert.ok(customWireSys.includes("CUSTOM-SYSTEM-PREAMBLE") && customWireSys.includes('<pine>\nYou are the agent "custom"'), "SYSTEM.md replaces basePrompt while keeping <pine>");
+
+		// Without before_agent_start forcing an opaque prompt, pi keeps structured sections on the session's
+		// system message, and steady() strips any mid-conversation project_context section patches while keeping
+		// unrelated mid-conversation system messages (such as tool deltas) untouched.
+		const agent = h.pine.cfg.agents.main;
+		const live = (h.pine.agents as any).lives.get("main:main");
+		const out = await (h.pine.agents as any).steady(agent, live, {
+			model: "mock-model",
+			tools: mainReq.wire.tools,
+			messages: [
+				{ role: "system", content: "BASE\n\n<project_context>\nstale\n</project_context>\n\n<cwd>/tmp/ws</cwd>" },
+				{ role: "user", content: "hello" },
+				{ role: "assistant", content: "hi" },
+				{ role: "system", content: 'Updated system prompt section "project_context":\n\n<project_context>\ndup\n</project_context>' },
+				{ role: "system", content: "Added tool: foo" },
+				{ role: "user", content: "next" },
+			],
+		});
+		const sysMsgs = out.messages.filter((m: any) => m.role === "system");
+		assert.equal(sysMsgs.length, 2, "mid-convo project_context patch is dropped while unrelated system delta stays");
+		assert.equal(sysMsgs[0].content, "BASE");
+		assert.equal(sysMsgs[1].content, "Added tool: foo");
+	} finally {
+		await h.close();
+	}
+});

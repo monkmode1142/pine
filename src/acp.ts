@@ -24,7 +24,7 @@ import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { pineVersion } from "./service.ts";
-import { type AssistantMessage, type AssistantMessageEventStream, createAssistantMessageEventStream, getCurrentTools, type Message, type Model, type SimpleStreamOptions, type Tool, type TranscriptContext } from "@earendil-works/pi-ai";
+import { type AssistantMessage, type AssistantMessageEventStream, createAssistantMessageEventStream, getCurrentSystemMessage, getCurrentTools, getSystemMessageText, type Message, type Model, type SimpleStreamOptions, type Tool, type TranscriptContext } from "@earendil-works/pi-ai";
 import type { AgentConfig, PineConfig } from "./config.ts";
 import { isInside, realish, type Roots, SANDBOX_BIN, sandboxArgv, sandboxKind } from "./security.ts";
 import { errText, type Logger } from "./util.ts";
@@ -1826,11 +1826,8 @@ export function toolsPrint(tools: Tool[]): string {
 }
 
 function systemText(messages: Message[]): string {
-	return messages
-		.filter((m) => m.role === "system")
-		.map((m: any) => [typeof m.content === "string" ? m.content : (m.content ?? []).map((c: any) => c.text ?? "").join(""), ...Object.values(m.sections ?? {}).filter((s) => typeof s === "string")].join("\n\n"))
-		.join("\n\n")
-		.trim();
+	const head = getCurrentSystemMessage(messages);
+	return head ? getSystemMessageText(head).trim() : "";
 }
 
 const hashText = (text: string): string => crypto.createHash("sha256").update(text).digest("base64url");

@@ -1736,3 +1736,30 @@ test("acp: idle timer does not kill harness while a released STILL_RUNNING tool 
 	assert.equal(r2.status, "cancelled");
 	await until(() => h.pine.agents.acp.running().length === 0, 5000, "idle timer kills harness after cancelling a released tool");
 });
+
+test("acp: resuming after a MEMORY.md edit without before_agent_start extensions sends no stale memory or bogus systemDelta", { skip }, async (t) => {
+	const h = await harness({
+		files: acpFiles(),
+		agents: {
+			main: {
+				agent: { model: "acp-standin/default" },
+				files: { "MEMORY.md": "# Memory\n- OLD-MEM-FACT.\n" },
+			},
+		},
+	});
+	t.after(() => h.close());
+	const say = (text: string) => h.pine.agents.run({ agent: "main", session: "s", trust: "owner", prompt: text });
+
+	assert.equal((await say(`ONE ${acp([{ say: "ok1" }])}`)).status, "done");
+	await h.restart();
+	fs.writeFileSync(path.join(h.workspace("main"), "MEMORY.md"), "# Memory\n- NEW-MEM-FACT.\n");
+	assert.equal((await say(`TWO ${acp([{ say: "ok2" }])}`)).status, "done");
+
+	const prompts = record(h).filter((e) => e.kind === "prompt");
+	const p2 = prompts[1].text;
+	assert.ok(!p2.includes("no longer holds"), `unexpected bogus systemDelta on resume: ${p2}`);
+	const resumed = record(h).find((e) => e.kind === "resume");
+	const resumedSys = resumed?.systemPrompt?.content?.[0]?.text ?? "";
+	assert.ok(resumedSys.includes("NEW-MEM-FACT."), "resumed systemPrompt carries new MEMORY.md");
+	assert.ok(!resumedSys.includes("OLD-MEM-FACT."), "resumed systemPrompt does not concatenate stale MEMORY.md");
+});

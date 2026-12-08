@@ -6358,6 +6358,7 @@ export class AgentManager {
 					settingsManager.applyOverrides(agent.settings as any);
 				};
 			}
+			const fixed = this.contextBlock(agent, profile, trust === "owner", short(trust));
 			const services = await createAgentSessionServices({
 				cwd: o.cwd,
 				agentDir: agent.dir,
@@ -6366,8 +6367,10 @@ export class AgentManager {
 				resourceLoaderOptions: {
 					// pi's own base prompt describes a coding assistant inside pi and points at pi's manuals,
 					// which an agent here cannot read. Agents get pine's instead; a SYSTEM.md in the agent's
-					// folder still replaces it.
-					systemPromptOverride: (base: string | undefined) => base ?? basePrompt(this.cfg, agent, trust),
+					// folder still replaces it. Pine's static <pine> block is attached here rather than in
+					// before_agent_start so pi keeps structured prompt sections instead of forcing an opaque
+					// prompt that defeats cache-preserving mid-session tool changes.
+					systemPromptOverride: (base: string | undefined) => `${base ?? basePrompt(this.cfg, agent, trust)}\n\n${fixed}`,
 					extensionFactories,
 					additionalExtensionPaths: [...cfg.extensions, ...agent.extensions, ...installed.extensions],
 					additionalSkillPaths: [...cfg.skills, ...agent.skills, ...moreSkills, ...installed.skills],
@@ -7356,8 +7359,6 @@ export class AgentManager {
 					live.noteKey = undefined;
 					if (!live.ephemeral) this.kv.set(`note:${agent.id}:${live.key}`, null);
 				});
-			const fixed = this.contextBlock(agent, profile, live.trust === "owner", short(live.trust));
-			pi.on("before_agent_start", async (event: any) => ({ systemPrompt: `${event.systemPrompt}\n\n${fixed}` }));
 
 			// How many tool calls ago the conversation last sent its list of steps (stepsReminder).
 			let sinceSteps = 0;
@@ -7860,13 +7861,36 @@ export class AgentManager {
 			// Only when every tool that is then declared has somebody to answer for it in this session.
 			if (theirs && theirs.tools.every((t) => mine.has(nameOf(t)) || live.answers?.has(nameOf(t))) && [...mine].every((n) => theirs.tools.some((t) => nameOf(t) === n))) ({ tools, system } = theirs);
 		}
-		const messages = [...payload.messages];
-		messages[at] = { ...messages[at], content: system };
+		const messages: any[] = [];
+		const stripPatch = (s: string) =>
+			s
+				.replace(/(?:^|\n+)Updated system prompt section "(?:project_context|cwd)":\s*\n\n(?:<project_context>[\s\S]*?<\/project_context>|<cwd>[\s\S]*?<\/cwd>)/g, "")
+				.replace(/(?:^|\n+)Removed system prompt section "(?:project_context|cwd)"\./g, "")
+				.replace(/\n*<project_context>[\s\S]*<\/project_context>\n*/g, "\n\n")
+				.replace(/\n*<cwd>[\s\S]*?<\/cwd>\n*/g, "\n\n")
+				.trim();
+		for (let i = 0; i < payload.messages.length; i++) {
+			const m = payload.messages[i];
+			if (i === at) {
+				messages.push({ ...m, content: system });
+				continue;
+			}
+			// On providers with supportsMidConvoSystemMessages, pi emits resumed section patches as later
+			// system/developer messages. Strip <project_context>/<cwd> there too so steady() does not send
+			// instruction files twice, while leaving empty effort markers and tool deltas untouched.
+			if ((m.role === "system" || m.role === "developer") && typeof m.content === "string" && /<project_context>|<cwd>|system prompt section "(?:project_context|cwd)"/.test(m.content)) {
+				const cleaned = stripPatch(m.content);
+				if (cleaned) messages.push({ ...m, content: cleaned });
+				continue;
+			}
+			messages.push(m);
+		}
 		const at0 = at;
 		// The files open the conversation as a message of their own, which is taken note of, and the
 		// owner's first message follows as it is. In one message with it, a small model took what its
 		// AGENTS.md says about itself ("write it here") for part of the request.
-		if (head) messages.splice(firstAt, 0, { role: "user", content: head }, { role: "assistant", content: HEAD_READ });
+		const insertAt = messages.findIndex((m: any) => m.role === "user");
+		if (head && insertAt >= 0) messages.splice(insertAt, 0, { role: "user", content: head }, { role: "assistant", content: HEAD_READ });
 		const out: any = { ...payload, messages, ...(Array.isArray(tools) ? { tools } : {}) };
 		// Naming a slot is an extra: whatever goes wrong with it, the request goes out as it is.
 		try {
