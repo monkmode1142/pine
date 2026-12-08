@@ -72,7 +72,7 @@ To work in a different folder for one conversation, open that folder for the ses
 2. Instruction files in the exact order below (missing or untouched template files are skipped).
 3. Skill index (name + description, one line per skill).
 4. `<pine>` block: agent id and connected MCP servers.
-5. `<pine-note>` ahead of a message when state changed beyond the clock: time, mode, model, delegate roster, opened folder, network access, running programs, open `todo` items, shared browser, long `MEMORY.md` warning, `state.inject` facts, unread skill warnings, and outside-content mark. External text cannot spoof `<pine-note>` tags.
+5. `<pine-note>` ahead of a message when state changed beyond the clock: time, mode, model, delegate roster, opened folder, network access, running programs, open `todo` items, shared browser, long `MEMORY.md` warning, `state.inject` facts, unread skill warnings, a previous turn stopped by `taskTimeoutSec`, and outside-content mark. External text cannot spoof `<pine-note>` tags.
 
 | File | Location | Role |
 |---|---|---|
