@@ -511,6 +511,7 @@ interface SessionNote {
 	print: string;
 	at: number;
 	systemPrint?: string;
+	model?: string;
 	context?: { tokens: number; window: number };
 	cost?: AcpCost;
 }
@@ -544,6 +545,8 @@ export class AcpHost {
 	private early = new Map<string, Sess["tools"]>();
 	/** The last usage limit each program reported, by its id. */
 	private limits = new Map<string, AcpLimit>();
+	/** Learned context windows by `harness:model` (`null` caches a miss), from `usage_update.size` and persisted session notes. */
+	private windows = new Map<string, number | null>();
 	private door?: http.Server;
 	private doorPort = 0;
 	private file: AcpFile = { harnesses: {} };
@@ -768,6 +771,7 @@ export class AcpHost {
 					seen: sess.seen,
 					print: sess.print,
 					at: Date.now(),
+					model: this.modelOf(sess),
 					...(sess.systemPrint ? { systemPrint: sess.systemPrint } : {}),
 					...(sess.context ? { context: sess.context } : {}),
 					...(sess.cost ? { cost: sess.cost } : {}),
@@ -960,7 +964,13 @@ export class AcpHost {
 		const extraBlocks = (): any[] => {
 			const blocks = [...this.systemFallback(sess.proc, context, first)];
 			if (sysUpdate) blocks.push({ type: "text", text: sysUpdate });
-			if (before.length) blocks.push({ type: "text", text: `[pine] You are taking up a conversation that began before this session. What was said, and which tools were called (their results are not repeated; call one again if you need what it returned):\n\n${transcript(before)}\n\n[pine] What follows is new.` });
+			if (before.length) {
+				const canRecall = sess.tools.some((t) => t.name === "read_conversation" || t.name === "pine_conversations");
+				const sep = sess.conv.key.indexOf(":");
+				const recall = canRecall && sep >= 0 ? sess.conv.key.slice(sep + 1) : undefined;
+				const budget = replayChars(this.knownWindow(sess.harness, this.modelOf(sess)));
+				blocks.push({ type: "text", text: `[pine] You are taking up a conversation that began before this session. What was said, and which tools were called (their results are not repeated; call one again if you need what it returned):\n\n${transcript(before, budget, recall)}\n\n[pine] What follows is new.` });
+			}
 			for (const [, r] of results) blocks.push({ type: "text", text: `[pine] A result of a tool call of yours:\n${r.content.map((c) => (c.type === "text" ? c.text : "[a picture]")).join("\n")}` });
 			blocks.push(...sess.late.map((text) => ({ type: "text", text })), ...words);
 			sess.late = [];
@@ -1135,6 +1145,10 @@ export class AcpHost {
 			if (ev.t === "text") add("text", ev.s);
 			else if (ev.t === "thought") add("thinking", ev.s);
 			else if (ev.t === "usage") {
+				if (ev.size !== undefined && ev.size > 0) {
+					const m = this.modelOf(sess);
+					if (m !== DEFAULT_MODEL) this.windows.set(`${sess.harness}:${m}`, ev.size);
+				}
 				if (ev.used !== undefined && ev.size !== undefined) sess.context = { tokens: ev.used, window: ev.size };
 				else if (ev.used !== undefined && sess.context?.window) sess.context = { tokens: ev.used, window: sess.context.window };
 				if (ev.used !== undefined && !gotPromptUsage) msg.usage = { ...msg.usage, input: ev.used, totalTokens: ev.used };
@@ -1259,12 +1273,27 @@ export class AcpHost {
 		}
 	}
 
+	private modelOf(sess: Sess): string {
+		return sess.model ?? sess.options.model?.current ?? DEFAULT_MODEL;
+	}
+
+	/** Learned context window for a harness and concrete model, from live `usage_update` or persisted session notes. */
+	private knownWindow(harness: string, model: string): number | undefined {
+		if (!model || model === DEFAULT_MODEL) return undefined;
+		const key = `${harness}:${model}`;
+		if (this.windows.has(key)) return this.windows.get(key) ?? undefined;
+		const found = windowOf(readNotes(this.cfg.home, harness), model);
+		this.windows.set(key, found ?? null);
+		return found;
+	}
+
 	/** Note which session the conversation has and what it heard, in the program's folder in pine's home (not the program's own). */
 	private note(sess: Sess): void {
 		if (!sess.pi || !sess.proc.caps?.agentCapabilities?.sessionCapabilities?.resume) return;
 		try {
 			const notes = readNotes(this.cfg.home, sess.harness);
-			notes[sess.pi] = { session: sess.id, seen: sess.seen, print: sess.print, at: Date.now(), ...(sess.systemPrint ? { systemPrint: sess.systemPrint } : {}), ...(sess.context ? { context: sess.context } : {}), ...(sess.cost ? { cost: sess.cost } : {}) };
+			const model = this.modelOf(sess);
+			notes[sess.pi] = { session: sess.id, seen: sess.seen, print: sess.print, at: Date.now(), model, ...(sess.systemPrint ? { systemPrint: sess.systemPrint } : {}), ...(sess.context ? { context: sess.context } : {}), ...(sess.cost ? { cost: sess.cost } : {}) };
 			const kept = Object.entries(notes)
 				.sort((a, b) => b[1].at - a[1].at)
 				.slice(0, NOTES_KEPT);
@@ -1873,15 +1902,76 @@ function resultOf(m: Message): McpResult {
 	return { content: content.length ? content : [{ type: "text", text: "(no output)" }], isError: m.isError };
 }
 
-/** A conversation as text, for a session that takes it up: what was said, and of each tool call its name, never what it returned. */
-export function transcript(msgs: Message[]): string {
-	const out: string[] = [];
-	for (const m of msgs) {
-		if (m.role === "user") out.push(`[user]\n${userBlocks(m).map((b) => (b.type === "text" ? b.text : "[a picture]")).join("\n")}`);
-		else if (m.role === "assistant") {
-			const text = m.content.flatMap((c: any) => (c.type === "text" ? [c.text] : c.type === "toolCall" ? [`(called ${c.name})`] : [])).join("\n");
-			if (text.trim()) out.push(`[you]\n${text}`);
-		}
+/** Default replay budget when the model's window is unknown (~32k tokens at 3 chars/token: 25% of a 128k window). */
+export const DEFAULT_REPLAY_CHARS = 96_000;
+
+/** Upper character ceiling for window-sized ACP conversation replay (~65k tokens: stays within harness per-prompt limits even when a harness reports a huge placeholder window). */
+export const MAX_REPLAY_CHARS = 200_000;
+
+/** How many characters of an earlier conversation a new ACP session is told: 25% of the model's window at 3 chars/token, capped at 200k. */
+export function replayChars(contextWindow?: number): number {
+	if (typeof contextWindow !== "number" || !Number.isFinite(contextWindow) || contextWindow <= 0) return DEFAULT_REPLAY_CHARS;
+	return Math.min(MAX_REPLAY_CHARS, Math.max(1_024, Math.floor(contextWindow * 0.75)));
+}
+
+/** Most recent learned context window for `model` across persisted ACP session notes (ignoring other models and default). */
+export function windowOf(notes: Record<string, { at: number; model?: string; context?: { window: number } }>, model: string): number | undefined {
+	if (!model || model === DEFAULT_MODEL) return undefined;
+	let best: { at: number; window: number } | undefined;
+	for (const n of Object.values(notes)) {
+		if (n.model !== model || !n.context?.window || !Number.isFinite(n.context.window) || n.context.window <= 0) continue;
+		if (!best || n.at > best.at) best = { at: n.at, window: n.context.window };
 	}
-	return out.join("\n\n");
+	return best?.window;
+}
+
+/** The words pi opens a conversation's summary with, once it was shortened (`COMPACTION_SUMMARY_PREFIX` of pi-coding-agent). */
+const SUMMARY = "The conversation history before this point was compacted";
+
+/** One message as text: what was said, and of each tool call its name, never what it returned. */
+function said(m: Message): { role: "user" | "assistant"; text: string } | undefined {
+	if (m.role === "user") return { role: "user", text: `[user]\n${userBlocks(m).map((b) => (b.type === "text" ? b.text : "[a picture]")).join("\n")}` };
+	if (m.role !== "assistant") return undefined;
+	const text = m.content.flatMap((c: any) => (c.type === "text" ? [c.text] : c.type === "toolCall" ? [`(called ${c.name})`] : [])).join("\n");
+	return text.trim() ? { role: "assistant", text: `[you]\n${text}` } : undefined;
+}
+
+/** Clamp one oversized message to fit within `room` characters, preserving its opening and ending without splitting UTF-16 surrogate pairs. */
+function clampPart(text: string, room: number): string {
+	if (room <= 0) return "";
+	if (text.length <= room) return text;
+	const tailSlice = (n: number) => {
+		let start = text.length - n;
+		if (start > 0 && start < text.length && text.charCodeAt(start) >= 0xdc00 && text.charCodeAt(start) <= 0xdfff) start++;
+		return text.slice(start);
+	};
+	if (room < 60) return room <= 3 ? "[…]".slice(0, room) : `[…]${tailSlice(room - 3)}`;
+	const marker = "\n[…]\n";
+	let head = Math.floor((room - marker.length) * 0.4);
+	if (head > 0 && head < text.length && text.charCodeAt(head - 1) >= 0xd800 && text.charCodeAt(head - 1) <= 0xdbff) head--;
+	const tail = room - marker.length - head;
+	return `${text.slice(0, head)}${marker}${tailSlice(tail)}`;
+}
+
+/**
+ * A conversation as text, for a session that takes it up. At most about `max` characters: pi's summary of what came
+ * before, if the conversation was shortened, and the newest messages that fit on a user-turn boundary; what is left out is named, with where to read it.
+ */
+export function transcript(msgs: Message[], max = Infinity, recall?: string): string {
+	const parts = msgs.flatMap((m) => said(m) ?? []);
+	const hasSummary = parts[0]?.role === "user" && parts[0].text.startsWith(`[user]\n${SUMMARY}`);
+	const head = hasSummary ? [Number.isFinite(max) ? clampPart(parts[0].text, Math.floor(max * 0.5)) : parts[0].text] : [];
+	let room = Math.max(0, max - (head[0] ? head[0].length + 2 : 0));
+	let from = parts.length;
+	while (from > head.length && parts[from - 1].text.length + 2 <= room) room -= parts[--from].text.length + 2;
+	// Start on a user turn when truncating so replay does not begin mid-turn on an orphaned assistant answer.
+	if (from > head.length && from < parts.length && parts[from].role === "assistant") {
+		const nextUser = parts.findIndex((p, i) => i > from && p.role === "user");
+		if (nextUser >= 0) from = nextUser;
+	}
+	// Not even the newest message fits: keep its head and tail so the session keeps both framing and the latest context.
+	const cut = from === parts.length && from > head.length ? [clampPart(parts[--from].text, room)] : [];
+	const skipped = from - head.length;
+	const gap = skipped > 0 ? [`[pine] ${skipped} earlier message${skipped === 1 ? " is" : "s are"} left out here${recall ? `; read_conversation with name ${JSON.stringify(recall)} and "before" reads further back` : ""}.`] : [];
+	return [...head, ...gap, ...cut, ...parts.slice(from + cut.length).map((p) => p.text)].join("\n\n");
 }

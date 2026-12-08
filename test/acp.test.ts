@@ -6,7 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { promisify } from "node:util";
-import { cannotRun, harnessRoots, pickEffort, promptUsageOf, readAcp, stopText, systemDelta, toolsPrint } from "../src/acp.ts";
+import { cannotRun, DEFAULT_REPLAY_CHARS, harnessRoots, MAX_REPLAY_CHARS, pickEffort, promptUsageOf, readAcp, replayChars, stopText, systemDelta, toolsPrint, transcript, windowOf } from "../src/acp.ts";
 import { pineOwn } from "../src/actions.ts";
 import { bwrapArgs } from "../src/sandbox-linux.ts";
 import { checkPath, grantable, realish, rootsFor } from "../src/security.ts";
@@ -1735,4 +1735,55 @@ test("acp: idle timer does not kill harness while a released STILL_RUNNING tool 
 	const r2 = await h.pine.agents.wait(t2.id);
 	assert.equal(r2.status, "cancelled");
 	await until(() => h.pine.agents.acp.running().length === 0, 5000, "idle timer kills harness after cancelling a released tool");
+});
+
+test("acp: replay transcript is bounded, starts on a user turn, clamps oversized summaries/messages, and gates read_conversation hint", () => {
+	const user = (text: string) => ({ role: "user" as const, content: [{ type: "text" as const, text }], timestamp: 0 });
+	const you = (text: string) => ({ role: "assistant" as const, content: [{ type: "text" as const, text }], timestamp: 0 }) as any;
+	const summary = user("The conversation history before this point was compacted into the following summary:\n\n<summary>\nSUMMARY-OF-OLD\n</summary>");
+	const long = Array.from({ length: 6000 }, (_, i) => (i % 2 ? you(`answer ${i} ${"x".repeat(1000)}`) : user(`ask ${i} ${"y".repeat(1000)}`)));
+	const told = transcript([summary, ...long, user("NEWEST-ASK")], 50_000, "main");
+	assert.ok(told.length <= 50_000 + 200, `bounded: ${told.length}`);
+	assert.ok(told.startsWith("[user]\nThe conversation history before this point was compacted"), "pi's summary comes first");
+	assert.match(told, /SUMMARY-OF-OLD[\s\S]*read_conversation with name "main" and "before"[\s\S]*NEWEST-ASK$/, "then what is left out, then the newest");
+	assert.doesNotMatch(told, /ask 0 /, "the oldest is left out");
+	// After the gap notice, replay starts on a user turn rather than an orphaned assistant answer.
+	const afterGap = told.slice(told.indexOf('read_conversation with name "main" and "before" reads further back.\n\n') + 'read_conversation with name "main" and "before" reads further back.\n\n'.length);
+	assert.ok(afterGap.startsWith("[user]\n"), `starts on user turn, got: ${afterGap.slice(0, 40)}`);
+
+	// Sessions without read_conversation omit the tool hint.
+	const noRecall = transcript([summary, ...long, user("NEWEST-ASK")], 50_000);
+	assert.doesNotMatch(noRecall, /read_conversation/);
+
+	// An oversized compaction summary is clamped so it never starves the newest messages.
+	const hugeSummary = user(`The conversation history before this point was compacted: ${"s".repeat(20_000)} END-SUM`);
+	const withHugeSummary = transcript([hugeSummary, user("OLD"), user("LATEST-TURN")], 2000, "main");
+	assert.ok(withHugeSummary.length <= 2200 && withHugeSummary.includes("END-SUM") && withHugeSummary.endsWith("LATEST-TURN"), withHugeSummary.slice(0, 120));
+
+	// A single newest message over the whole budget is clamped with head + tail without splitting surrogate pairs.
+	const huge = transcript([user("OLD"), user(`HEAD-${"😀".repeat(5_000)}-TAIL`)], 1000, "main");
+	assert.ok(huge.length < 1200 && huge.includes("[user]\nHEAD-") && huge.includes("[…]") && huge.endsWith("-TAIL") && !huge.includes("OLD"), huge.slice(0, 80));
+	assert.doesNotMatch(huge, /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/, "clamped message has no lone UTF-16 surrogates");
+	// What fits is told whole, as before.
+	assert.equal(transcript([user("a"), you("b")], 1000, "main"), "[user]\na\n\n[you]\nb");
+});
+
+test("acp: replay budget scales to the target model's learned window and ignores stale windows from other models", () => {
+	assert.equal(replayChars(undefined), DEFAULT_REPLAY_CHARS);
+	assert.equal(replayChars(0), DEFAULT_REPLAY_CHARS);
+	assert.equal(replayChars(8_000), 6_000);
+	assert.equal(replayChars(128_000), 96_000);
+	assert.equal(replayChars(200_000), 150_000);
+	assert.equal(replayChars(1_000_000), MAX_REPLAY_CHARS);
+
+	const notes = {
+		old: { at: 100, model: "big-model", context: { window: 1_000_000 } },
+		newer: { at: 200, model: "small-model", context: { window: 128_000 } },
+		updated: { at: 300, model: "big-model", context: { window: 512_000 } },
+	};
+	assert.equal(windowOf(notes, "big-model"), 512_000);
+	assert.equal(windowOf(notes, "small-model"), 128_000);
+	assert.equal(windowOf(notes, "unseen-model"), undefined);
+	assert.equal(windowOf(notes, "default"), undefined);
+	assert.equal(replayChars(windowOf(notes, "unseen-model")), DEFAULT_REPLAY_CHARS);
 });
