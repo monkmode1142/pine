@@ -128,20 +128,21 @@ test("agent routes: a route of an agent's own hears what is that agent's to hear
 	try {
 		// What is its own to hear: a source for all agents, state it may read, its own tasks and schedules, pine's
 		// start, a board, and what its owner listed for it.
-		const mine: Array<[string, string]> = [["bell", "source/bell/rang"], ["mode", "state/house/mode"], ["ended", "agent/helper/done"], ["tick", "timer/tick@helper"], ["up", "pine/started"], ["bugs", "board/bugs/task"], ["door", "house/door"]];
-		const made = await tools("helper", ...mine.map(([name, on]) => keep(name, on, name === "ended" ? "{{payload.status}}" : name === "bugs" ? "{{payload.id}}" : name === "mode" ? "{{payload.value}}" : "{{payload.n}}")));
+		const mine: Array<[string, string]> = [["bell", "source/bell/rang"], ["mode", "state/house/mode"], ["ended", "agent/helper/done"], ["compacted", "agent/helper/compacted"], ["tick", "timer/tick@helper"], ["up", "pine/started"], ["bugs", "board/bugs/task"], ["door", "house/door"]];
+		const made = await tools("helper", ...mine.map(([name, on]) => keep(name, on, name === "ended" ? "{{payload.status}}" : name === "compacted" ? "{{payload.reason}}" : name === "bugs" ? "{{payload.id}}" : name === "mode" ? "{{payload.value}}" : "{{payload.n}}")));
 		for (const [i, [name]] of mine.entries()) assert.match(made[i], new RegExp(`The route "${name}" is added`), name);
 
 		// What is not: another agent's work, what the owner is asked, a source or a key that is not for it, the
 		// events of pine's that are for the UIs, a topic nobody listed.
-		const others = ["source/vault/x", "state/secret/key", "agent/other/done", "agent/helper/tool", "agent/+/done", "timer/tick@other", "timer/#", "approval/requested", "question/asked", "pine/conversation", "pine/automations", "pine/#", "board/#", "hook/door", "#"];
+		const others = ["source/vault/x", "state/secret/key", "agent/other/done", "agent/other/compacted", "agent/helper/tool", "agent/+/done", "timer/tick@other", "timer/#", "approval/requested", "question/asked", "pine/conversation", "pine/automations", "pine/#", "board/#", "hook/door", "#"];
 		const refused = await tools("helper", ...others.map((on, i) => keep(`no${i}`, on)));
 		for (const [i, on] of others.entries()) assert.match(refused[i], /is not for a route of yours/, on);
 		assert.ok(refused[0].includes("source/bell/...") && refused[0].includes("timer/tick@helper") && refused[0].includes("house/#"), "the refusal names what it may listen to, by its own names");
 		// It is not woken by the end of its own task, nor by pine's start: the one would never end, the other is a schedule.
-		const woken = await tools("helper", call("add_route", { name: "again", on: "agent/helper/done", agent: "helper", prompt: "go on" }), call("add_route", { name: "wake-up", on: "pine/started", agent: "helper", prompt: "check" }));
+		const woken = await tools("helper", call("add_route", { name: "again", on: "agent/helper/done", agent: "helper", prompt: "go on" }), call("add_route", { name: "again-compact", on: "agent/helper/compacted", agent: "helper", prompt: "go on" }), call("add_route", { name: "wake-up", on: "pine/started", agent: "helper", prompt: "check" }));
 		assert.match(woken[0], /does not wake you/);
-		assert.match(woken[1], /add_schedule with "start": true/);
+		assert.match(woken[1], /does not wake you/);
+		assert.match(woken[2], /add_schedule with "start": true/);
 		assert.deepEqual(h.pine.cfg.routes.map((r: any) => [r.name, r.of]), mine.map(([name]) => [name, "helper"]));
 
 		// Each acts on its event. (The turns above ended, so the route on its own tasks has acted already.)

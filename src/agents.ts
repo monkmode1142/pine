@@ -8196,11 +8196,35 @@ export class AgentManager {
 				});
 			}
 			// A conversation that was shortened no longer has its notes: the next message brings one again.
-			if (short(live.trust))
-				pi.on("session_compact", () => {
+			pi.on("session_compact", (event: any) => {
+				if (short(live.trust)) {
 					live.noteKey = undefined;
 					if (!live.ephemeral) this.kv.set(`note:${agent.id}:${live.key}`, null);
-				});
+				}
+				// Routes may act on any compaction: one the owner asked for, or one pi made because the conversation filled up.
+				const task = live.current?.task;
+				if (!task) return;
+				const entry = event?.compactionEntry;
+				let summary: string | undefined;
+				if (typeof entry?.summary === "string" && entry.summary.trim()) {
+					// Redact before cutting, so half a secret is not kept.
+					const clean = this.bus.redact ? this.bus.redact(entry.summary) : entry.summary;
+					summary = truncate(clean, 4000);
+				}
+				this.bus.publish(
+					`agent/${agent.id}/compacted`,
+					{
+						agent: agent.id,
+						session: task.session,
+						task: task.id,
+						depth: task.depth,
+						...(typeof event?.reason === "string" ? { reason: event.reason } : {}),
+						...(typeof entry?.tokensBefore === "number" ? { tokensBefore: entry.tokensBefore } : {}),
+						...(summary ? { summary } : {}),
+					},
+					{ source: `agent:${agent.id}`, cause: this.causeOf(task), hop: true },
+				);
+			});
 
 			// How many tool calls ago the conversation last sent its list of steps (stepsReminder).
 			let sinceSteps = 0;

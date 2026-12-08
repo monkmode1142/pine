@@ -127,7 +127,7 @@ export function replyProblem(reply: unknown, own?: string): string | undefined {
 }
 
 /** What an agent's own task says on the bus that a route of its own may act on. (The live ones, a tool call or a piece of text, are not kept and are not for routes.) */
-export const OWN_EVENTS = ["started", "done", "failed", "goal", "swarm"];
+export const OWN_EVENTS = ["started", "done", "failed", "goal", "swarm", "compacted"];
 
 /**
  * Whether a route of an agent's own (not the main agent's) may listen to a topic, and as what kind.
@@ -138,7 +138,7 @@ export const OWN_EVENTS = ["started", "done", "failed", "goal", "swarm"];
  *
  * - source: its own sources, and those for all agents that it may use
  * - state: its own shared state, and what its `state.read` lets it read
- * - self: the start and end of its own tasks, its goal and its swarm
+ * - self: the start and end of its own tasks, its goal, its swarm, and compaction
  * - timer: its own schedules
  * - start: pine has started
  * - board: a named board (which of them are its to hear, the event says: `ownBoardEvent`)

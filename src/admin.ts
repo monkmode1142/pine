@@ -862,7 +862,7 @@ export function ownTopics(cfg: PineConfig, own: string): string {
 	return [
 		`your sources (${[...mine, ...shared].join(", ") || "you have none yet, add_source makes one"})`,
 		`shared state you may read (state/<key>; your own is state/agent/${own}/...)`,
-		`your own tasks (agent/${own}/started, /done, /failed, /goal, /swarm)`,
+		`your own tasks (agent/${own}/started, /done, /failed, /goal, /swarm, /compacted)`,
 		`your schedules (${timers.join(", ") || `timer/<name>@${own}`})`,
 		"pine's start (pine/started)",
 		"boards for all agents and your own (board/<name>/task, /note, /done, /failed, /blocked)",

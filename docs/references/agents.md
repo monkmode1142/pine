@@ -173,7 +173,7 @@ Untrusted (`~u`) runs ignore per-conversation overrides and use the agent's defa
 
 ### Compaction
 
-Long conversations compact automatically when context fills up, or manually via `/compact` or `POST /agents/<id>/compact` `{ session? }`. Compaction waits its turn like a message; pine stores the redacted summary (`tokensBefore`, optional `tokensAfter`, `summary`) on the compaction task, shows it inline in the Pine app and terminal UI, and serves it via `GET /tasks/<id>/transcript`.
+Long conversations compact automatically when context fills up, or manually via `/compact` or `POST /agents/<id>/compact` `{ session? }`. Compaction waits its turn like a message; pine publishes a persisted `agent/<id>/compacted` event (`agent`, `session`, `task`, `depth`, `reason`: `manual`, `threshold`, or `overflow`, `tokensBefore`, and redacted `summary`) on both manual and automatic compaction of pi sessions (ACP programs keep their own context), stores the redacted summary (`tokensBefore`, optional `tokensAfter`, `summary`) on the compaction task, shows it inline in the Pine app and terminal UI, and serves it via `GET /tasks/<id>/transcript`.
 
 ### A message while the agent works
 

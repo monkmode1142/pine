@@ -64,7 +64,7 @@ Topics are slash-separated levels. In patterns, `+` matches one level (`cam/+/mo
 | Topics in agent's `publish` list | Agent calls `publish_event` | `owner`, or `untrusted` if run is restricted |
 | `board/<name>/task`, `/note`, `/done`, `/failed`, `/blocked` | A named `global` or `agent` board changes ([boards.md](boards.md)) | `owner` if posted from an untainted owner conversation, else `untrusted` |
 | `state/<key>` | Shared state value changes (`{ value, previous }`) | Writer's trust (`owner` from control API, owner's unrestricted `state_set`, or owner-trusted route; else `untrusted`) |
-| `agent/<id>/started`, `/done`, `/failed`, `/goal`, `/swarm`, `/undone`, `/redone` | Task, goal, swarm, or undo state changes | `untrusted` |
+| `agent/<id>/started`, `/done`, `/failed`, `/goal`, `/swarm`, `/compacted`, `/undone`, `/redone` | Task, goal, swarm, compaction, or undo state changes | `untrusted` |
 | `agent/<id>/tool` | Tool call starts or ends (live only, not stored). `question` start carries `asked` | `untrusted` |
 | `approval/requested`, `approval/decided` | Approval requested or decided | `untrusted` |
 | `question/asked` | Agent calls `question` (`id`, `agent`, `session`, `task`, `at`, `question`, `header`, `options`, `multiSelect`, `outside`) | `untrusted` |
@@ -259,7 +259,7 @@ Non-main agents can add and remove their own routes (`of: "<agent>"`), scoped to
 |---|---|
 | Own sources and permitted global sources | `source/<name>@<agent>/...`, `source/<name>/...` |
 | Own and readable shared state (`state.read`) | `state/agent/<agent>/...`, `state/<key>` |
-| Own task, goal, and swarm events | `agent/<agent>/started`, `/done`, `/failed`, `/goal`, `/swarm` |
+| Own task, goal, swarm, and compaction events | `agent/<agent>/started`, `/done`, `/failed`, `/goal`, `/swarm`, `/compacted` |
 | Own schedules | `timer/<name>@<agent>` |
 | Daemon startup | `pine/started` |
 | Global boards and own `agent` boards (never another agent's board of the same name) | `board/<name>/task`, `/note`, `/done`, `/failed`, `/blocked` |
@@ -274,7 +274,7 @@ Allowed actions for an own route:
 - `agent` (self only; in `pine.json`/`POST /routes`, `reply` may be `false` or `out/source/<name>@<agent>`)
 - `trust` override is forbidden; events keep their incoming trust.
 
-Self-wake and startup blocks: an own route on **any** of the five own-task events (`agent/<agent>/started`, `/done`, `/failed`, `/goal`, `/swarm`) or on `pine/started` cannot set `agent` (it must use `run`, `set`, `publish`, `call`, or `ask`). On `agent/<agent>/*`, `"when": { "payload.depth": 0 }` excludes sub-agent turns. For startup agent turns, use a `start: true` schedule.
+Self-wake and startup blocks: an own route on **any** of the own-task events (`agent/<agent>/started`, `/done`, `/failed`, `/goal`, `/swarm`, `/compacted`) or on `pine/started` cannot set `agent` (it must use `run`, `set`, `publish`, `call`, or `ask`). On `agent/<agent>/*`, `"when": { "payload.depth": 0 }` excludes sub-agent turns. For startup agent turns, use a `start: true` schedule.
 
 ```json
 { "name": "eightball", "on": "source/telegram@eightball/message", "of": "eightball",
