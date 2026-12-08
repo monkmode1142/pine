@@ -2300,3 +2300,26 @@ test("acp: fails fast on follow-up tool calls while a STILL_RUNNING tool is in f
 	assert.equal(res.text?.includes("CLEAN_FINAL_ANSWER"), true);
 	assert.equal(res.text?.includes("STALE_POST_RELEASE_TEXT"), false, "stale post-release text from prompt 1 must not leak into prompt 2");
 });
+
+test("acp: a program that takes pine's prompt in _meta.antigravity.systemPrompt.append (Antigravity) gets it there on new and resume, and not in the first message", { skip }, async (t) => {
+	const h = await harness({
+		files: acpFiles({}, { ACP_STANDIN_NO_SYSTEM: "1", ACP_STANDIN_AGY_SYSTEM: "1" }),
+		agents: { main: { agent: { model: "acp-standin/default" }, files: { "MEMORY.md": "# Memory\n- Likes tea.\n" } } },
+	});
+	t.after(() => h.close());
+	const say = (text: string) => h.pine.agents.run({ agent: "main", session: "s", trust: "owner", prompt: text });
+
+	assert.equal((await say(`ONE ${acp([{ say: "ok1" }])}`)).status, "done");
+	await h.restart();
+	assert.equal((await say(`TWO ${acp([{ say: "ok2" }])}`)).status, "done");
+
+	const opened = record(h).find((e) => e.kind === "new");
+	const resumed = record(h).find((e) => e.kind === "resume");
+	for (const sent of [opened, resumed]) {
+		assert.equal(sent.systemPrompt, null, "no ACP systemPrompt the program did not list");
+		assert.ok(sent.meta.antigravity.systemPrompt.append.includes("Likes tea."), "pine's prompt in _meta");
+		assert.deepEqual(sent.meta.antigravity.enabledTools, [], "PLAIN's own-tools lockdown stays beside it");
+		assert.equal(sent.meta.disableBuiltInTools, true);
+	}
+	assert.equal(countOf(record(h).find((e) => e.kind === "prompt").text, "Likes tea."), 0, "the first message does not repeat pine's prompt");
+});
