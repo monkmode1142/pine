@@ -1093,6 +1093,7 @@ export class AgentManager {
 		for (const t of this.tasks.byStatus("running")) this.finish(t, "failed", "", INTERRUPTED, undefined);
 		for (const t of this.tasks.byStatus("pending")) this.enqueue(t);
 		this.batchesLeft();
+		this.notifiesLeft();
 		// A task of a board that a run of the last start still held is open again: no run survived.
 		this.boards.releaseStale(() => false);
 		this.goals.restore();
@@ -1593,7 +1594,7 @@ export class AgentManager {
 			reply: o.reply,
 			meta: {
 				images,
-				notify: o.notify,
+				notify: o.notify ? { ...o.notify, untold: true } : undefined,
 				chain: o.parent ? [...(o.parent.meta.chain ?? []), o.parent.agent] : [],
 				leaf: o.leaf || o.parent?.meta.leaf || undefined,
 				tools: o.tools,
@@ -5791,11 +5792,55 @@ export class AgentManager {
 		}
 	}
 
+	/** Tasks handed on without waiting that ended while pine stopped: their asker is told now (`TaskMeta.notify`). */
+	private notifiesLeft(): void {
+		for (const t of this.tasks.untoldNotifies()) {
+			if (!t.meta.notify) continue;
+			const { untold: _, ...notify } = t.meta.notify;
+			const meta = { ...t.meta, notify };
+			this.tasks.update(t.id, { meta });
+			this.tellAsker({ ...t, meta });
+		}
+	}
+
+	/** The answer of a task handed on without waiting goes to the conversation that handed it on (`TaskMeta.notify`). */
+	private tellAsker(task: Task): void {
+		const n = task.meta.notify;
+		if (!n || task.status === "cancelled" || !this.cfg.agents[n.agent]) return;
+		const { status, error } = task;
+		const text = task.result ?? "";
+		const threadName = task.kind === "thread" ? (this.nameOf(task.agent, task.session) ?? task.session) : undefined;
+		const head = task.kind === "thread" ? `[answer from conversation "${threadName}" (${task.agent}:${task.session})]` : `[answer to task #${task.id} that you handed to agent ${task.agent}]`;
+		const noteLabel = task.kind === "thread" ? (status === "done" ? `${task.agent} (${threadName}) answered` : `${task.agent} (${threadName}) could not finish`) : status === "done" ? `${task.agent} answered task #${task.id}` : `${task.agent} could not finish task #${task.id}`;
+		try {
+			const parsed = n.session.startsWith("_t") ? { session: "main", level: undefined } : parseSessionKey(n.session);
+			this.submit({
+				agent: n.agent,
+				session: parsed.session,
+				level: parsed.level,
+				kind: "notify",
+				// (With the files it gave back, which lie in the asker's workspace by now: `TaskMeta.handed`.)
+				prompt: `${head}\n${status === "done" ? text : `It failed: ${error ?? status}`}${task.meta.handed?.length ? `\n\n${handedText(task.agent, task.meta.handed, "answer")}` : ""}`,
+				shown: status === "done" ? text : `It failed: ${error ?? status}`,
+				label: noteLabel,
+				trust: task.meta.trust,
+				tainted: this.resultOf(task).tainted ?? (task.kind === "thread" ? this.outsideMark(task.agent, task.session) : undefined),
+				event: { id: task.event ?? 0, hops: task.hops + 1, trust: task.meta.trust ?? "untrusted" } as PineEvent,
+			});
+		} catch (e) {
+			this.log.warn(`could not deliver result of task #${task.id} to ${n.agent}`, errText(e));
+		}
+	}
+
 	private finish(task: Task, status: TaskStatus, text: string, error: string | undefined, stats: Task["meta"]["stats"]): void {
-		// A sub-agent nobody waits for that pine's stop ends was not taken back by anybody: after the start its
-		// conversation is told it was cut off (`batchesLeft`), where a cancelled one would be passed over in silence.
-		if (this.stopping && status === "cancelled" && task.meta.batch) [status, error] = ["failed", INTERRUPTED];
-		const meta = { ...task.meta, stats };
+		// A sub-agent or a handed-on task nobody waits for that pine's stop ends was not taken back by anybody: after the
+		// start its asker is told it was cut off (`batchesLeft`, `notifiesLeft`), where a cancelled one would be passed over in silence.
+		if (this.stopping && status === "cancelled" && (task.meta.batch || task.meta.notify)) [status, error] = ["failed", INTERRUPTED];
+		// Its asker is told after the start, when the outside-content mark of this run is no longer held in memory: it is kept with the task.
+		const tainted = this.stopping ? (this.taints.get(task.id) ?? task.meta.tainted) : undefined;
+		// Told now, unless pine stops: then `notifiesLeft` tells it after the start.
+		const notify = !this.stopping && task.meta.notify?.untold ? { agent: task.meta.notify.agent, session: task.meta.notify.session } : task.meta.notify;
+		const meta = { ...task.meta, stats, notify, ...(tainted ? { tainted } : {}) };
 		this.tasks.update(task.id, { status, finished: Date.now(), result: text, error, meta });
 		const done: Task = { ...task, status, result: text, error, meta };
 		const source = `agent:${task.agent}`;
@@ -5814,30 +5859,7 @@ export class AgentManager {
 			const body = status === "done" ? text || "(no answer)" : `${task.agent} could not finish: ${error ?? status}`;
 			this.bus.publish(task.reply.topic, { ...(task.reply.payload ?? {}), text: body, agent: task.agent, task: task.id, ...(status !== "done" ? { failed: true } : {}) }, { source, cause, hop: true });
 		}
-		if (task.meta.notify && status !== "cancelled" && this.cfg.agents[task.meta.notify.agent] && !this.stopping) {
-			const n = task.meta.notify;
-			const threadName = task.kind === "thread" ? (this.nameOf(task.agent, task.session) ?? task.session) : undefined;
-			const head = task.kind === "thread" ? `[answer from conversation "${threadName}" (${task.agent}:${task.session})]` : `[answer to task #${task.id} that you handed to agent ${task.agent}]`;
-			const noteLabel = task.kind === "thread" ? (status === "done" ? `${task.agent} (${threadName}) answered` : `${task.agent} (${threadName}) could not finish`) : status === "done" ? `${task.agent} answered task #${task.id}` : `${task.agent} could not finish task #${task.id}`;
-			try {
-				const parsed = n.session.startsWith("_t") ? { session: "main", level: undefined } : parseSessionKey(n.session);
-				this.submit({
-					agent: n.agent,
-					session: parsed.session,
-					level: parsed.level,
-					kind: "notify",
-					// (With the files it gave back, which lie in the asker's workspace by now: `TaskMeta.handed`.)
-					prompt: `${head}\n${status === "done" ? text : `It failed: ${error ?? status}`}${task.meta.handed?.length ? `\n\n${handedText(task.agent, task.meta.handed, "answer")}` : ""}`,
-					shown: status === "done" ? text : `It failed: ${error ?? status}`,
-					label: noteLabel,
-					trust: task.meta.trust,
-					tainted: this.resultOf(done).tainted ?? (task.kind === "thread" ? this.outsideMark(task.agent, task.session) : undefined),
-					event: { id: task.event ?? 0, hops: task.hops + 1, trust: task.meta.trust ?? "untrusted" } as PineEvent,
-				});
-			} catch (e) {
-				this.log.warn(`could not deliver result of task #${task.id} to ${n.agent}`, errText(e));
-			}
-		}
+		if (!this.stopping) this.tellAsker(done);
 		try {
 			this.batchAfter(done);
 		} catch (e) {

@@ -80,8 +80,8 @@ export interface TaskMeta {
 	 */
 	body?: string;
 	images?: ImageRef[];
-	/** Deliver the result to this agent session as a new message when the task ends. */
-	notify?: { agent: string; session: string };
+	/** Deliver the result to this agent session as a new message when the task ends. `untold`: its asker was not told yet (set at the start, cleared when told; one that ended while pine stopped is told after the next start). */
+	notify?: { agent: string; session: string; untold?: boolean };
 	batch?: { ids: number[]; told?: boolean };
 	/** Agents above this task in the delegation chain, outermost first. */
 	chain?: string[];
