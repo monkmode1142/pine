@@ -5795,7 +5795,7 @@ export class AgentManager {
 	/** Tasks handed on without waiting that ended while pine stopped: their asker is told now (`TaskMeta.notify`). */
 	private notifiesLeft(): void {
 		for (const t of this.tasks.untoldNotifies()) {
-			if (!t.meta.notify) continue;
+			if (!t.meta.notify?.untold) continue;
 			const { untold: _, ...notify } = t.meta.notify;
 			const meta = { ...t.meta, notify };
 			this.tasks.update(t.id, { meta });
@@ -5836,8 +5836,9 @@ export class AgentManager {
 		// A sub-agent or a handed-on task nobody waits for that pine's stop ends was not taken back by anybody: after the
 		// start its asker is told it was cut off (`batchesLeft`, `notifiesLeft`), where a cancelled one would be passed over in silence.
 		if (this.stopping && status === "cancelled" && (task.meta.batch || task.meta.notify)) [status, error] = ["failed", INTERRUPTED];
-		// Its asker is told after the start, when the outside-content mark of this run is no longer held in memory: it is kept with the task.
-		const tainted = this.stopping ? (this.taints.get(task.id) ?? task.meta.tainted) : undefined;
+		// Its asker is told after the start, when the outside-content mark of this run is no longer held in memory: keep it on
+		// batch/notify tasks only (writing `meta.tainted` onto top-level owner prompts would affect `ANSWERED_BY_MESSAGE`).
+		const tainted = this.stopping && (task.meta.batch || task.meta.notify) ? (this.taints.get(task.id) ?? task.meta.tainted) : undefined;
 		// Told now, unless pine stops: then `notifiesLeft` tells it after the start.
 		const notify = !this.stopping && task.meta.notify?.untold ? { agent: task.meta.notify.agent, session: task.meta.notify.session } : task.meta.notify;
 		const meta = { ...task.meta, stats, notify, ...(tainted ? { tainted } : {}) };

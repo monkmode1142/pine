@@ -1215,3 +1215,26 @@ test("the answer told after the start carries the outside-content mark the cut-o
 	assert.ok(note()!.meta.tainted, "the mark survives the restart");
 	await h.close();
 });
+
+test("stopping a tainted owner prompt does not persist meta.tainted or reopen an answered question", async () => {
+	const h = await harness({ pine: { main: "main" }, agents: { main: {} } });
+	await h.pine.agents.run({ agent: "main", session: "web", prompt: "a page", tainted: "a web page", ...owner } as any);
+	await h.pine.agents.run({
+		agent: "main",
+		session: "s",
+		prompt: mockMsg([{ tools: [{ name: "question", args: { question: "Which one?", choices: ["A", "B"] } }] }, { text: "Asked." }]),
+		...owner,
+	});
+	assert.equal(h.pine.agents.openQuestions("main", "s").length, 1, "question starts open");
+
+	let released = false;
+	h.mock.state.scripts.ans = [{ tools: [{ name: "read_conversation", args: { name: "web" } }] }, { until: () => released, text: "NEVER" }];
+	const reply = h.pine.agents.submit({ agent: "main", session: "s", prompt: "@@REF:ans@@", ...owner });
+	await until(() => h.toolResults().some((r) => r.includes("web")) && h.pine.tasks.get(reply.id)?.status === "running", 5000, "owner prompt read outside content");
+
+	await h.restart();
+	released = true;
+	assert.equal(h.pine.tasks.get(reply.id)?.meta.tainted, undefined, "top-level owner prompt keeps clean input meta");
+	assert.equal(h.pine.agents.openQuestions("main", "s").length, 0, "answered question stays closed across restart");
+	await h.close();
+});

@@ -749,7 +749,7 @@ export class TaskStore {
 
 	/** Tasks handed on without waiting that ended while pine stopped, whose asker was not told yet. */
 	untoldNotifies(): Task[] {
-		const sql = `SELECT * FROM tasks WHERE status IN ('done', 'failed') AND instr(meta, '"untold":true') > 0 ORDER BY id`;
+		const sql = `SELECT * FROM tasks WHERE status IN ('done', 'failed') AND instr(meta, '"notify":') > 0 AND instr(meta, '"untold":true') > 0 ORDER BY id`;
 		return this.db.prepare(sql).all().map((r) => this.fromRow(r));
 	}
 
