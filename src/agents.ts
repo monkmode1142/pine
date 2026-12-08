@@ -131,6 +131,10 @@ const MEMORY_LONG = 6000;
 
 /** What stands in the conversation after the instruction files that open it (steady()). */
 const HEAD_READ = "I have read my instruction files and work by them.";
+/** How long an Anthropic prompt prefix is treated as warm before concurrent cold requests stagger again. */
+const PREFIX_WARM_TTL_MS = 270_000;
+/** Cap on how long followers wait for a leader to warm a cold Anthropic prefix. */
+const COLD_PREFIX_WAIT_MS = 10_000;
 
 /**
  * Whether a conversation's tools are declared as families (src/catalogue.ts), with requests made
@@ -674,7 +678,10 @@ export class AgentManager {
 	private slots: SlotBook;
 	private askingSlots = new Set<string>();
 	/** What a conversation declares to the model and tells it first, by conversation ("agent:conversation"): what its sub-agents are given too (steady()). */
-	private declared = new Map<string, { tools: any[]; system: string }>();
+	private declared = new Map<string, { tools: any[]; system: string | unknown[]; topLevel: boolean }>();
+	/** Tracks warm Anthropic prompt prefixes and any in-flight cold-prefix leader so parallel sub-agents do not stampede. */
+	private prefixWarm = new Map<string, { at: number; inflight?: { leader: Live; promise: Promise<void>; release: (warmed: boolean) => void } }>();
+	private warmingPrefix = new WeakMap<Live, string>();
 	private askedSlots = new Map<string, number>();
 	/** What a conversation of the agent that used a model server last begins with: what its idle slots are filled with. By server. */
 	private warmWith = new Map<string, { what: string; origin: string; url: string; key: () => Promise<string | undefined>; body: any }>();
@@ -7326,6 +7333,7 @@ export class AgentManager {
 			// A subscription's answers say how much of its usage windows is used (src/quota.ts). Only read: a provider
 			// without windows, a local server among them, gives nothing.
 			pi.on("after_provider_response", (event: any, ctx: any) => {
+				this.finishPrefixWarm(live, typeof event?.status === "number" ? event.status >= 200 && event.status < 300 : true);
 				try {
 					this.quotas.note(ctx?.model, event?.headers);
 				} catch {}
@@ -7335,6 +7343,7 @@ export class AgentManager {
 				pi.on("message_end", (event: any) => {
 					const u = event.message?.role === "assistant" ? event.message.usage : undefined;
 					if (!u) return;
+					this.finishPrefixWarm(live, true);
 					// The slot held this conversation and the server kept nothing of it: the server was started anew, and
 					// its other slots are as empty as this one was.
 					if (live.slot && live.slot.held >= 2048 && (u.input ?? 0) > 0 && !(u.cacheRead ?? 0)) this.slots.lost(live.slot.server, live.slot.slot);
@@ -7343,6 +7352,7 @@ export class AgentManager {
 					this.giveSlot(live, (u.input ?? 0) + (u.cacheRead ?? 0) + (u.output ?? 0));
 				});
 				pi.on("agent_end", () => {
+					this.finishPrefixWarm(live, false);
 					const server = live.slot?.server ?? live.server;
 					this.giveSlot(live);
 					// A sub-agent is done and its slot is anybody's again; what it leaves there begins like every conversation.
@@ -7817,68 +7827,85 @@ export class AgentManager {
 	private async steady(agent: AgentConfig, live: Live, payload: any, ctx?: any): Promise<any> {
 		if (!payload || !Array.isArray(payload.messages)) return undefined;
 		const text = (c: any): string => (typeof c === "string" ? c : Array.isArray(c) ? c.map((x: any) => (typeof x?.text === "string" ? x.text : "")).join("") : "");
-		const at = payload.messages.findIndex((m: any) => m.role === "system" || m.role === "developer");
+		const topLevel = typeof payload.system === "string" ? payload.system.length > 0 : Array.isArray(payload.system) && payload.system.length > 0;
+		const lead = payload.messages[0]?.role;
+		const at = !topLevel && (lead === "system" || lead === "developer") ? 0 : -1;
 		const firstAt = payload.messages.findIndex((m: any) => m.role === "user");
-		if (at < 0 || firstAt < 0) return undefined;
+		if ((at < 0 && !topLevel) || firstAt < 0) return undefined;
 		const hash = (v: string) => createHash("sha256").update(v).digest("hex").slice(0, 16);
+		const formatContext = (entries: [string, string][]): string =>
+			entries.length
+				? `<project_context>\n${["Project-specific instructions and guidelines:", ...entries.map(([file, content]) => `<project_instructions path="${file}">\n${content}\n</project_instructions>`)].join("\n\n")}\n</project_context>`
+				: "";
 		// pi puts the files and the folder into the system prompt: here they are taken out of it. The files are
 		// those pi read when the session began (refresh() does not have it read them again), so what they say now is
-		// read here, in pi's own form.
+		// read here, in pi's own form. On Anthropic (topLevel), static instruction files stay inside the cached system
+		// prefix before its cache_control breakpoint so sub-agents inherit them warm; only volatile workspace MEMORY.md
+		// and <cwd> move to the opening message.
 		const own: string[] = [];
-		const cwd: string[] = [];
-		const fixed = text(payload.messages[at].content)
-			.replace(/\n*<project_context>[\s\S]*<\/project_context>\n*/, "\n\n")
-			.replace(/\n*<cwd>[\s\S]*?<\/cwd>\n*/, (m) => (cwd.push(m.trim()), "\n\n"));
+		const stripped = stripSystemContext(topLevel ? payload.system : text(payload.messages[at].content));
 		const nowFiles = this.fileTexts(agent, live.folder);
 		const files = Object.entries(nowFiles);
-		if (files.length) own.push(`<project_context>\n${["Project-specific instructions and guidelines:", ...files.map(([file, content]) => `<project_instructions path="${file}">\n${content}\n</project_instructions>`)].join("\n\n")}\n</project_context>`);
-		own.push(...cwd);
+		const ownMemory = topLevel ? realish(path.join(agent.workspace, "MEMORY.md")) : "";
+		const staticNow = topLevel ? formatContext(files.filter(([f]) => realish(f) !== ownMemory)) : "";
+		const headCtx = formatContext(topLevel ? files.filter(([f]) => realish(f) === ownMemory) : files);
+		if (headCtx) own.push(headCtx);
+		own.push(...stripped.cwd);
 		const headNow = own.length ? `<instructions>\n${own.join("\n\n")}\n</instructions>` : "";
 		const first = payload.messages[firstAt];
 		const began = hash(text(first.content));
 		const key = hash(`${JSON.stringify(payload.tools ?? [])}\0${payload.model}\0${JSON.stringify([payload.reasoning_effort, payload.chat_template_kwargs, payload.thinking])}`);
 		let head = headNow;
+		let staticContext = staticNow;
 		if (!live.ephemeral) {
 			const name = `prefix:${agent.id}:${live.key}`;
-			const kept = this.kv.get<{ key: string; began: string; head: string; files: Record<string, string> }>(name);
+			const kept = this.kv.get<{ key: string; began: string; head: string; staticContext?: string; files: Record<string, string> }>(name);
 			// A memory that was rewritten is said in the note as it now reads (changedFiles), and the conversation goes
 			// on from where the model server has it. A rule that was changed or taken back is another matter: the files
 			// are taken anew, which has the conversation read again once, so that the old rule is not in front of the model.
 			const rewritten = kept ? Object.entries(kept.files).some(([f, was]) => this.retakes(f, was, nowFiles[f])) : false;
-			if (kept && typeof kept.head === "string" && kept.key === key && kept.began === began && !rewritten) head = kept.head;
-			else this.kv.set(name, { key, began, head: headNow, files: nowFiles });
+			if (kept && typeof kept.head === "string" && (!topLevel || typeof kept.staticContext === "string") && kept.key === key && kept.began === began && !rewritten) {
+				head = kept.head;
+				if (topLevel) staticContext = kept.staticContext!;
+			} else this.kv.set(name, { key, began, head: headNow, ...(topLevel ? { staticContext: staticNow } : {}), files: nowFiles });
 		}
 		// What a conversation of this agent declares and is told is what its sub-agents are declared and told too, to the
 		// letter: then a sub-agent begins where the model server has already read, and only its task is new.
 		let tools = payload.tools;
-		let system = fixed.trim();
+		let system: string | unknown[] = topLevel ? appendSystemContext(stripped.system, staticContext) : stripped.system;
 		const nameOf = (t: any): string => t?.function?.name ?? t?.name ?? "";
-		if (live.trust === "owner" && !live.leaf && Array.isArray(tools)) this.declared.set(live.perm, { tools, system });
+		if (live.trust === "owner" && !live.leaf && Array.isArray(tools)) this.declared.set(live.perm, { tools, system, topLevel });
 		else if (live.trust === "owner" && live.leaf && Array.isArray(tools)) {
 			const theirs = this.declared.get(live.perm);
 			const mine = new Set<string>(tools.map(nameOf));
-			// Only when every tool that is then declared has somebody to answer for it in this session.
-			if (theirs && theirs.tools.every((t) => mine.has(nameOf(t)) || live.answers?.has(nameOf(t))) && [...mine].every((n) => theirs.tools.some((t) => nameOf(t) === n))) ({ tools, system } = theirs);
+			// Only when every tool that is then declared has somebody to answer for it in this session, and the wire system shape matches.
+			if (theirs && theirs.topLevel === topLevel && Array.isArray(theirs.system) === Array.isArray(system) && theirs.tools.every((t) => mine.has(nameOf(t)) || live.answers?.has(nameOf(t))) && [...mine].every((n) => theirs.tools.some((t) => nameOf(t) === n))) ({ tools, system } = theirs);
 		}
 		const messages = [...payload.messages];
-		messages[at] = { ...messages[at], content: system };
+		if (!topLevel) messages[at] = { ...messages[at], content: system };
 		const at0 = at;
 		// The files open the conversation as a message of their own, which is taken note of, and the
 		// owner's first message follows as it is. In one message with it, a small model took what its
 		// AGENTS.md says about itself ("write it here") for part of the request.
 		if (head) messages.splice(firstAt, 0, { role: "user", content: head }, { role: "assistant", content: HEAD_READ });
 		const out: any = { ...payload, messages, ...(Array.isArray(tools) ? { tools } : {}) };
+		if (topLevel) {
+			if (Array.isArray(system) ? system.length > 0 : system.length > 0) out.system = system;
+			else delete out.system;
+			const prefixKey = `${agent.id}:${payload.model ?? ""}:${hash(`${typeof system === "string" ? system : JSON.stringify(system)}\0${JSON.stringify(tools ?? [])}`)}`;
+			await this.waitColdPrefix(prefixKey, live, ctx?.signal);
+		}
 		// Naming a slot is an extra: whatever goes wrong with it, the request goes out as it is.
 		try {
 			const at = await this.takeSlot(agent, live, String(payload.model ?? ""), ctx);
 			if (at?.slot !== undefined) out.id_slot = at.slot;
 			// What a conversation of this agent begins with today, for the server's idle slots (warm()): the same tools
 			// and instructions, the files as they are now, and one character for a message.
-			if (at && live.trust === "owner" && !live.leaf && !live.ephemeral && at.api === "openai-completions") {
+			if (at && at0 >= 0 && live.trust === "owner" && !live.leaf && !live.ephemeral && at.api === "openai-completions") {
 				const opening = headNow ? [{ role: "user", content: headNow }, { role: "assistant", content: HEAD_READ }] : [];
 				const { stream_options: _s, max_completion_tokens: _m, id_slot: _i, ...rest } = out;
 				this.warmWith.set(at.server, {
-					what: `${agent.id}:${hash(`${key}\0${system}`)}:${hash(headNow)}`,
+					what: `${agent.id}:${hash(`${key}\0${typeof system === "string" ? system : JSON.stringify(system)}`)}:${hash(headNow)}`,
 					origin: at.origin,
 					url: at.url,
 					key: at.key,
@@ -7889,6 +7916,65 @@ export class AgentManager {
 			this.log.warn(`no slot named for ${agent.id}/${live.key}`, errText(e));
 		}
 		return out;
+	}
+
+	/**
+	 * When several runs share a cold Anthropic prefix (for example parallel sub-agents), let the first
+	 * request warm the prompt cache while concurrent followers wait until its response arrives (or a short cap).
+	 */
+	private async waitColdPrefix(prefixKey: string, live: Live, signal?: AbortSignal, waitMs = COLD_PREFIX_WAIT_MS): Promise<void> {
+		const now = Date.now();
+		const cur = this.prefixWarm.get(prefixKey);
+		if (cur && !cur.inflight && now - cur.at < PREFIX_WARM_TTL_MS) {
+			this.warmingPrefix.set(live, prefixKey);
+			return;
+		}
+		if (cur?.inflight) {
+			if (signal?.aborted) return;
+			await new Promise<void>((resolve) => {
+				const done = () => {
+					signal?.removeEventListener("abort", done);
+					resolve();
+				};
+				signal?.addEventListener("abort", done, { once: true });
+				void cur.inflight!.promise.then(done);
+			});
+			this.warmingPrefix.set(live, prefixKey);
+			return;
+		}
+		if (this.prefixWarm.size >= 256) {
+			for (const [k, v] of this.prefixWarm) if (!v.inflight && now - v.at >= PREFIX_WARM_TTL_MS) this.prefixWarm.delete(k);
+		}
+		this.finishPrefixWarm(live, false);
+		let settled = false;
+		let wake!: () => void;
+		const promise = new Promise<void>((r) => (wake = r));
+		const entry: { at: number; inflight?: { leader: Live; promise: Promise<void>; release: (warmed: boolean) => void } } = { at: cur?.at ?? 0 };
+		const release = (warmed: boolean) => {
+			if (settled) return;
+			settled = true;
+			clearTimeout(timer);
+			if (warmed) entry.at = Date.now();
+			if (entry.inflight?.promise === promise) entry.inflight = undefined;
+			if (this.warmingPrefix.get(live) === prefixKey) this.warmingPrefix.delete(live);
+			wake();
+		};
+		const timer = setTimeout(() => release(false), waitMs);
+		timer.unref?.();
+		entry.inflight = { leader: live, promise, release };
+		this.prefixWarm.set(prefixKey, entry);
+		this.warmingPrefix.set(live, prefixKey);
+	}
+
+	private finishPrefixWarm(live: Live, warmed: boolean): void {
+		const key = this.warmingPrefix.get(live);
+		if (!key) return;
+		this.warmingPrefix.delete(live);
+		const entry = this.prefixWarm.get(key);
+		if (!entry) return;
+		if (entry.inflight) {
+			if (entry.inflight.leader === live) entry.inflight.release(warmed);
+		} else if (warmed) entry.at = Date.now();
 	}
 
 	/** A request as it is, with its slot on a llama.cpp server named. */
@@ -8540,4 +8626,46 @@ function samePrMap(a: Map<string, GitPrBrief> | undefined, b: Map<string, GitPrB
 	if (a.size !== b.size) return false;
 	for (const [k, v] of a) if (!samePr(v, b.get(k))) return false;
 	return true;
+}
+
+/**
+ * Strip `<project_context>` and `<cwd>` from a system prompt (string or Anthropic content-block array),
+ * preserving per-block metadata such as `cache_control` and dropping text blocks left empty.
+ */
+export function stripSystemContext(system: string | unknown[]): { system: string | unknown[]; cwd: string[] } {
+	const cwd: string[] = [];
+	const strip = (s: string) =>
+		s
+			.replace(/\n*<project_context>[\s\S]*<\/project_context>\n*/, "\n\n")
+			.replace(/\n*<cwd>[\s\S]*?<\/cwd>\n*/, (m) => (cwd.push(m.trim()), "\n\n"))
+			.trim();
+	if (typeof system === "string") return { system: strip(system), cwd };
+	const blocks: unknown[] = [];
+	for (const block of system) {
+		if (block && typeof block === "object" && typeof (block as { text?: unknown }).text === "string") {
+			const next = strip((block as { text: string }).text);
+			if (next) blocks.push({ ...block, text: next });
+		} else blocks.push(block);
+	}
+	return { system: blocks, cwd };
+}
+
+/**
+ * Append static `<project_context>` into a system prompt (string or Anthropic content-block array) inside
+ * its last text block so an existing `cache_control` breakpoint covers it without adding extra breakpoints.
+ */
+export function appendSystemContext(system: string | unknown[], context: string): string | unknown[] {
+	if (!context) return system;
+	if (typeof system === "string") return system ? `${system}\n\n${context}` : context;
+	const blocks = [...system];
+	for (let i = blocks.length - 1; i >= 0; i--) {
+		const b = blocks[i];
+		if (b && typeof b === "object" && typeof (b as { text?: unknown }).text === "string") {
+			const text = (b as { text: string }).text;
+			blocks[i] = { ...b, text: text ? `${text}\n\n${context}` : context };
+			return blocks;
+		}
+	}
+	blocks.push({ type: "text", text: context });
+	return blocks;
 }
