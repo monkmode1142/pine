@@ -128,6 +128,9 @@ Found on Google Antigravity 1.5.2 (`agy_acp_server.par`):
 - After pine refuses `session/request_permission` for one of its own tools, it sends `tool_call_update` with
   `status: "failed"` for the same `toolCallId`. `toolDone` skips an announced call marked `refused` (unless it
   later entered `in_progress` or `completed`) so the refused call is not re-noted as used or tainted.
+- Fatal internal executor failures (such as toolbox-build errors) arrive as a bare `⚠ agent executor error: ...`
+  message chunk followed by `stopReason: "end_turn"` rather than a JSON-RPC error. `harnessExecutorError()` catches
+  that when no thinking or tool calls occurred so the turn fails via `stopText()` instead of completing as `done`.
 
 Found on OpenCode 2.2.5 / 2.4.4 (`opencode acp`):
 

@@ -6,7 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { promisify } from "node:util";
-import { cannotRun, harnessRoots, pickEffort, promptUsageOf, readAcp, stopText, systemDelta, toolsPrint } from "../src/acp.ts";
+import { cannotRun, harnessExecutorError, harnessRoots, pickEffort, promptUsageOf, readAcp, stopText, systemDelta, toolsPrint } from "../src/acp.ts";
 import { pineOwn } from "../src/actions.ts";
 import { bwrapArgs } from "../src/sandbox-linux.ts";
 import { checkPath, grantable, realish, rootsFor } from "../src/security.ts";
@@ -1735,4 +1735,38 @@ test("acp: idle timer does not kill harness while a released STILL_RUNNING tool 
 	const r2 = await h.pine.agents.wait(t2.id);
 	assert.equal(r2.status, "cancelled");
 	await until(() => h.pine.agents.acp.running().length === 0, 5000, "idle timer kills harness after cancelling a released tool");
+});
+
+test("acp: harness executor errors emitted on end_turn fail the run and sub-task instead of succeeding", { skip }, async (t) => {
+	const errText = '⚠ agent executor error: building toolbox: tool "mcp_pine_demo" advertises an invalid parameter schema';
+	// Pure helper boundary: matches bare executor error, ignores thinking/toolCall turns and quoted prose.
+	assert.equal(harnessExecutorError([{ type: "text", text: errText }]), 'agent executor error: building toolbox: tool "mcp_pine_demo" advertises an invalid parameter schema');
+	assert.equal(harnessExecutorError([{ type: "thinking", thinking: "explaining the log" }, { type: "text", text: errText }]), undefined);
+	assert.equal(harnessExecutorError([{ type: "text", text: `The log showed:\n${errText}` }]), undefined);
+
+	const h = await harness({ files: acpFiles(), agents: { main: { agent: { model: "acp-standin/fast", mode: "auto" } } } });
+	t.after(() => h.close());
+
+	// 1. Direct run: executor error on end_turn fails instead of reporting done.
+	const r1 = await h.pine.agents.wait(h.pine.agents.submit({ agent: "main", session: "s1", trust: "owner", prompt: acp([{ say: errText }]) }).id);
+	assert.equal(r1.status, "failed");
+	assert.match(r1.error ?? "", /agent executor error: building toolbox/);
+
+	// 2. Negative test: a normal reply quoting the error string still succeeds.
+	const r2 = await h.pine.agents.wait(h.pine.agents.submit({ agent: "main", session: "s2", trust: "owner", prompt: acp([{ say: `Seen in log: ${errText}` }]) }).id);
+	assert.equal(r2.status, "done", r2.error ?? "expected done");
+
+	// 3. Sub-agent: a child whose harness hits an executor error reports failed (not done) to the parent.
+	const childTask = `child ${acp([{ say: errText }])}`;
+	const r3 = await h.pine.agents.wait(
+		h.pine.agents.submit({
+			agent: "main",
+			session: "s3",
+			trust: "owner",
+			prompt: acp([{ call: "subagent", args: { tasks: [childTask] } }, { say: "PARENT:{{result}}" }]),
+		}).id,
+	);
+	assert.equal(r3.status, "done", r3.error ?? "expected parent done");
+	assert.match(r3.text ?? "", /Sub-task 1: failed/i);
+	assert.match(r3.text ?? "", /agent executor error: building toolbox/);
 });

@@ -1159,7 +1159,8 @@ export class AcpHost {
 				}
 				// Queued user words, follow-up results, or results that came after the program stopped waiting for them:
 				// its turn goes on with them.
-				if ((sess.pending.length || sess.late.length) && (ev.reason === "end_turn" || ev.reason === "max_turn_requests") && !calls.length) {
+				const execError = ev.reason === "end_turn" && !calls.length ? harnessExecutorError(content) : undefined;
+				if (!execError && (sess.pending.length || sess.late.length) && (ev.reason === "end_turn" || ev.reason === "max_turn_requests") && !calls.length) {
 					applyPromptUsage(ev.usage);
 					this.dispatchPending(sess);
 					continue;
@@ -1171,7 +1172,7 @@ export class AcpHost {
 				sess.prompting = false;
 				applyPromptUsage(ev.usage);
 				if (sess.cost || sess.context) this.note(sess);
-				if (ev.reason === "end_turn") return finish("stop");
+				if (ev.reason === "end_turn" && !execError) return finish("stop");
 				if (ev.reason === "max_tokens" || ev.reason === "max_turn_requests") return finish("length");
 				if (ev.reason === "cancelled") return abort();
 				close();
@@ -1179,12 +1180,12 @@ export class AcpHost {
 				const restore = sess.pendingUndo ?? sess.undo;
 				sess.pending = [];
 				sess.pendingUndo = undefined;
-				if (ev.reason === "error" && restore) {
+				if ((ev.reason === "error" || execError) && restore) {
 					Object.assign(sess, restore);
 					this.note(sess);
 				}
 				msg.stopReason = "error";
-				msg.errorMessage = stopText(sess.harness, this.nameOf(sess.harness), ev.reason, ev.error);
+				msg.errorMessage = stopText(sess.harness, this.nameOf(sess.harness), execError ? "error" : ev.reason, execError ?? ev.error);
 				out.push({ type: "error", reason: "error", error: { ...msg } });
 				out.end({ ...msg });
 				return;
@@ -1799,6 +1800,23 @@ const REFUSAL_MEANS: Record<string, string> = {
 export function stopText(harness: string, name: string, reason: string, error?: string): string {
 	if (reason === "refusal") return REFUSAL_MEANS[harness] ? `${name} stopped: ${REFUSAL_MEANS[harness]}` : `${name} refused to go on.`;
 	return `${name} stopped: ${error ?? reason}`;
+}
+
+/**
+ * Some ACP harnesses (e.g. Antigravity) report fatal internal executor errors such as toolbox-build
+ * failures as an `agent_message_chunk` (`⚠ agent executor error: ...`) followed by `stopReason: "end_turn"`
+ * instead of a JSON-RPC error. Detect that turn-level error when no thinking or tool calls occurred so
+ * Pine fails the run/sub-task instead of treating the error text as a completed answer.
+ */
+export function harnessExecutorError(content: AssistantMessage["content"]): string | undefined {
+	let text = "";
+	for (const block of content) {
+		if (block.type === "toolCall") return undefined;
+		if (block.type === "thinking" && block.thinking.trim()) return undefined;
+		if (block.type === "text") text += block.text;
+	}
+	const m = /^⚠\uFE0F?\s*(agent executor error:\s*[\s\S]+)$/i.exec(text.trim());
+	return m ? m[1].trim() : undefined;
 }
 
 const nonSystem = (messages: Message[]) => messages.filter((m) => m.role !== "system");
