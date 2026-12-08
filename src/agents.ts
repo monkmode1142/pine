@@ -5315,6 +5315,7 @@ export class AgentManager {
 			 * stalled upstream proxy can otherwise hold a turn open until taskTimeoutSec.
 			 */
 			let streamTimer: NodeJS.Timeout | undefined;
+			let gotDelta = false;
 			const clearStreamWatch = () => {
 				clearTimeout(streamTimer);
 				streamTimer = undefined;
@@ -5324,6 +5325,7 @@ export class AgentManager {
 				if (this.isAcp(live!) || !(ms > 0)) return;
 				streamTimer = setTimeout(() => {
 					streamTimer = undefined;
+					if (ctx.cancelled || ctx.timedOut || ctx.interrupted) return;
 					const sec = +(ms / 1000).toFixed(2);
 					streamStalled = phase === "headers"
 						? `model stream timed out waiting for first token after ${sec} s`
@@ -5337,10 +5339,15 @@ export class AgentManager {
 					callAt = Date.now();
 					firstAt = 0;
 				} else if (e.type === "message_start" && e.message?.role === "assistant") {
+					gotDelta = false;
 					armStreamWatch(this.cfg.limits.modelHeadersTimeoutMs, "headers");
 				} else if (e.type === "message_update") {
-					if (!firstAt && String(e.assistantMessageEvent?.type).endsWith("_delta")) firstAt = Date.now();
-					armStreamWatch(this.cfg.limits.modelStreamIdleMs, "stream");
+					const isDelta = String(e.assistantMessageEvent?.type).endsWith("_delta");
+					if (isDelta) {
+						if (!firstAt) firstAt = Date.now();
+						gotDelta = true;
+					}
+					if (gotDelta) armStreamWatch(this.cfg.limits.modelStreamIdleMs, "stream");
 				} else if (e.type === "message_end" && e.message?.role === "assistant") {
 					clearStreamWatch();
 				}
@@ -5511,7 +5518,7 @@ export class AgentManager {
 			else text = live.session.getLastAssistantText() ?? "";
 		} catch (e) {
 			status = ctx.cancelled ? "cancelled" : "failed";
-			error = ctx.timedOut ? `timed out after ${agent.taskTimeoutSec} s` : (streamStalled ?? errText(e));
+			error = ctx.cancelled ? "cancelled" : ctx.timedOut ? `timed out after ${agent.taskTimeoutSec} s` : (streamStalled ?? errText(e));
 		} finally {
 			slot.release();
 			stats.ms = Date.now() - started;

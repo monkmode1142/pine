@@ -1055,7 +1055,7 @@ test("live turn events are buffered with monotonic seq, coalesced, redacted, inc
 
 test("model stream watchdog aborts SSE keepalive-only stalls before and after first token, while allowing active deltas and slow tools", async (t) => {
 	// Local Anthropic-compatible SSE server that exercises three behaviors by prompt keyword:
-	// 1. "STALL-PRE": sends HTTP 200 + message_start + periodic ping/keepalive comments with zero semantic deltas.
+	// 1. "STALL-PRE": sends HTTP 200 + message_start + a block start (no deltas) + periodic ping/keepalive comments.
 	// 2. "STALL-MID": sends one text_delta, then only periodic ping/keepalive comments forever.
 	// 3. "HEALTHY-TOOL": streams deltas past modelStreamIdleMs, invokes write (held on manual approval past modelStreamIdleMs), then replies.
 	const timers = new Set<NodeJS.Timeout>();
@@ -1074,8 +1074,10 @@ test("model stream watchdog aborts SSE keepalive-only stalls before and after fi
 			const hasToolResult = (body.messages ?? []).some((m: any) => Array.isArray(m.content) && m.content.some((b: any) => b.type === "tool_result"));
 			sse(res, "message_start", { type: "message_start", message: { id: "msg_1", type: "message", role: "assistant", model: "sse-test", content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 10, output_tokens: 0 } } });
 			if (text.includes("STALL-PRE")) {
+				// Emit a block start without any delta so we also verify pre-delta *_start events keep modelHeadersTimeoutMs.
+				sse(res, "content_block_start", { type: "content_block_start", index: 0, content_block: { type: "thinking", thinking: "" } });
 				const iv = setInterval(() => {
-					if (res.writableEnded) return clearInterval(iv);
+					if (res.writableEnded || res.destroyed) return clearInterval(iv);
 					res.write(": keepalive\n\n");
 					sse(res, "ping", { type: "ping" });
 				}, 30);
@@ -1087,7 +1089,7 @@ test("model stream watchdog aborts SSE keepalive-only stalls before and after fi
 				sse(res, "content_block_start", { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } });
 				sse(res, "content_block_delta", { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "partial..." } });
 				const iv = setInterval(() => {
-					if (res.writableEnded) return clearInterval(iv);
+					if (res.writableEnded || res.destroyed) return clearInterval(iv);
 					res.write(": keepalive\n\n");
 					sse(res, "ping", { type: "ping" });
 				}, 30);
@@ -1096,13 +1098,13 @@ test("model stream watchdog aborts SSE keepalive-only stalls before and after fi
 				return;
 			}
 			if (!hasToolResult) {
-				// Emit 4 text deltas spaced 60ms apart (total 240ms > 180ms modelStreamIdleMs), then a write tool call.
+				// Emit 6 text deltas spaced 40ms apart (total 240ms > 180ms modelStreamIdleMs), then a write tool call.
 				sse(res, "content_block_start", { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } });
 				let step = 0;
 				const iv = setInterval(() => {
-					if (res.writableEnded) return clearInterval(iv);
+					if (res.writableEnded || res.destroyed) return clearInterval(iv);
 					step++;
-					if (step <= 4) {
+					if (step <= 6) {
 						sse(res, "content_block_delta", { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: `c${step} ` } });
 					} else {
 						clearInterval(iv);
@@ -1115,7 +1117,7 @@ test("model stream watchdog aborts SSE keepalive-only stalls before and after fi
 						sse(res, "message_stop", { type: "message_stop" });
 						res.end();
 					}
-				}, 60);
+				}, 40);
 				timers.add(iv);
 				res.on("close", () => { clearInterval(iv); timers.delete(iv); });
 				return;
@@ -1149,16 +1151,19 @@ test("model stream watchdog aborts SSE keepalive-only stalls before and after fi
 		},
 	});
 	const h = await harness({
-		pine: { limits: { modelHeadersTimeoutMs: "180ms", modelStreamIdleMs: "180ms" } },
+		pine: { limits: { modelHeadersTimeoutMs: "280ms", modelStreamIdleMs: "180ms" } },
 		files: { "models.json": modelsJson },
 		agents: { main: { agent: { model: "ssetest/sse-test", mode: "manual" } } },
 	});
 	t.after(() => h.close());
 
-	// 1. Keepalive pings before first delta trip modelHeadersTimeoutMs.
+	// 1. Keepalive pings (even after a block start) before first delta trip modelHeadersTimeoutMs, not modelStreamIdleMs.
+	const preStart = Date.now();
 	const r1 = await h.pine.agents.run({ agent: "main", session: "s-pre", prompt: "STALL-PRE", ...owner });
+	const preElapsed = Date.now() - preStart;
 	assert.equal(r1.status, "failed");
 	assert.match(r1.error ?? "", /timed out/i);
+	assert.ok(preElapsed >= 250, `expected modelHeadersTimeoutMs (~280ms), got ${preElapsed}ms`);
 
 	// 2. Keepalive pings after first delta trip modelStreamIdleMs.
 	const r2 = await h.pine.agents.run({ agent: "main", session: "s-mid", prompt: "STALL-MID", ...owner });
@@ -1168,7 +1173,7 @@ test("model stream watchdog aborts SSE keepalive-only stalls before and after fi
 	// 3. Steady deltas (> 180ms total) + tool held on approval (> 180ms) do NOT trip watchdog.
 	const t3 = h.pine.agents.submit({ agent: "main", session: "s-ok", prompt: "HEALTHY-TOOL", ...owner });
 	await until(() => h.pine.approvals.pending().length > 0, 5000, "write awaits approval");
-	await new Promise((r) => setTimeout(r, 200));
+	await sleep(200);
 	await h.pine.approvals.decide(h.pine.approvals.pending()[0].id, true, "test");
 	const r3 = await h.pine.agents.wait(t3.id);
 	assert.equal(r3.status, "done", r3.error ?? "expected done");
