@@ -235,7 +235,7 @@ Re-check with `npm run baseline` and `npm test` after upgrading pi.
 | `bash` has no default timeout & kills on timeout | Gate caps `input.timeout` at `bashTimeoutSec`; `background` runs via `Programs.start` |
 | `session.reload()` restarts MCP servers (drops browser) | Owner turns use `steady()` without reload; outside runs reload on mtime change |
 | `AGENTS.md` / skills discovered in parent dirs / `~` | `agentsFilesOverride` (`instructionFiles()`) and `skillsOverride` restrict locations |
-| `streamSimple` `onPayload` only runs if provider calls it | `src/acp.ts` keys by `sessionId`, skips `onPayload` (`steady`/`slotted`/families don't apply) |
+| `streamSimple` `onPayload` only runs if provider calls it | `src/acp.ts` keys by `sessionId` and calls `onPayload({ tools })` (no `messages`, so `steady`/`slotted` return early while `catalogue.ts` resolves families) |
 | `prompt()` resolves on model error | `execute()` inspects last assistant message |
 | `branch()` moves in memory only | `rewind()` in `undo.ts` appends `pine-undo` on closed session |
 | Session writes via stored `sessionDir`/`sessionFile` | `renameNow` in `agents.ts` updates both (`test/rename-busy.test.ts`) |
