@@ -1,8 +1,8 @@
 # Source types
 
-All 22 built-in event source types: options, defaults, events, send/read support, and platform limits. Common keys (`trust`, `start`, `agents`, `enabled`), subscriptions, `when` filters, `.env` secrets, and custom `sourceTypes` modules are in [sources.md](sources.md).
+All 23 built-in event source types: options, defaults, events, send/read support, and platform limits. Common keys (`trust`, `start`, `agents`, `enabled`), subscriptions, `when` filters, `.env` secrets, and custom `sourceTypes` modules are in [sources.md](sources.md).
 
-The 7 everyday types (`folder`, `mqtt`, `webhook`, `ftp`, `telegram`, `http`, `command`) expose full option schemas in `add_source`; the other 15 appear there by summary and are detailed here and under `source-type#<name>`. In option tables below, **req** = required, **secret** = stored in `.env` (kept out of config, logs, and model context).
+The 7 everyday types (`folder`, `mqtt`, `webhook`, `ftp`, `telegram`, `http`, `command`) expose full option schemas in `add_source`; the other 16 appear there by summary and are detailed here and under `source-type#<name>`. In option tables below, **req** = required, **secret** = stored in `.env` (kept out of config, logs, and model context).
 
 ## Which type for what
 
@@ -30,6 +30,7 @@ The 7 everyday types (`folder`, `mqtt`, `webhook`, `ftp`, `telegram`, `http`, `c
 | `serial` | Push | — | Read-only serial port lines (macOS, Linux) |
 | `presence` | Poll | — | LAN hosts and mDNS/Bonjour services joining or leaving |
 | `system` | Push | — | Host sleep, lock, power, network, disks, and named apps |
+| `mcp` | Push / Poll | — | Upstream events from an HTTP MCP server (`io.modelcontextprotocol/events`) |
 
 ### Looking again and again
 
@@ -590,3 +591,20 @@ Host OS events on **macOS, Linux, and Windows** via a platform helper. Startup s
 - **macOS:** compiles `system.swift` with `swiftc` once (`xcode-select --install`; prebuilt in Pine app).
 - **Linux:** runs `system-linux.ts` via Node + `/usr/bin/gdbus` (`libglib2.0-bin`/`glib2`) for `systemd-logind`, `UPower`, `NetworkManager`/`systemd-networkd`; polls `/proc/self/mounts` every 2 s for `/media`, `/run/media`, `/mnt`, and shares (`cifs`, `smb3`, `nfs`, `nfs4`, `fuse.sshfs`, `davfs`, `fuse.rclone`). Missing services show in status without blocking others.
 - **Windows:** compiles `system.cs` via .NET Framework 4 `csc.exe` once (prebuilt in Pine app). `ups` reports as `ac`; disks use label or drive letter; `apps` polls every 2 s. WSL lacks lock and battery events.
+
+## MCP
+
+Subscribes to upstream events from an existing HTTP MCP server configured in `pine.json` or the owning agent's `agent.json`, using the MCP Events extension (`io.modelcontextprotocol/events`, SEP-3415). Reuses the server's `url` and `headers`; stdio servers are not supported. Pushed (`events/stream`) when the event type offers it, otherwise polled (`events/poll`).
+
+| Option | Type | Default | Description |
+|---|---|---|---|
+| `server` | string, req | — | Name of an enabled HTTP MCP server in `pine.json` (or the owning agent's `agent.json`). |
+| `event` | string, req | — | Event type name advertised by the server's `events/list`. |
+| `args` | object | — | Subscription arguments for the server's event filter. |
+| `every` | string | `"30s"` | Poll interval for an event the server offers only by poll (minimum `"1s"`); a longer `nextPollMs` from the server slows it, up to 5 minutes. |
+| `maxAge` | string | — | Maximum replay window on reconnect (e.g. `"5m"`), sent as `maxAgeMs`. |
+| `perMinute` | number | `30` | Maximum events emitted per minute; excess events are dropped and counted in `dropped`. |
+
+- Emits `source/<name>/<normalized_event>` (`{ eventId, name, timestamp, data, dropped? }`, clipped) as untrusted events, and `source/<name>/truncated` (`{ server, event }`) when the server skipped events it could not replay.
+- A push stream that goes quiet for 3× the heartbeat the server granted (30 s unless it says otherwise) is opened again.
+- Persists the opaque cursor (up to 4 KB) and hashes of the last 512 `eventId` values in `source.kv` across reconnects and daemon restarts. OAuth-signed-in and stdio servers, webhook delivery (`events/subscribe`), and events whose arguments are marked `x-mcp-header` are not supported.

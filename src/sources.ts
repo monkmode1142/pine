@@ -3,7 +3,7 @@ import { StringDecoder } from "node:string_decoder";
 import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { cleanupOf, EXT, loadConfig, mainAgentId, type PineConfig, rawSubscriptions, type RouteConfig, type SourceConfig, sourceFor, SOURCE_TYPES, type SubscriptionConfig, subscriptionFrom } from "./config.ts";
+import { cleanupOf, effectiveMcp, EXT, loadConfig, mainAgentId, type McpServerConfig, type PineConfig, rawSubscriptions, type RouteConfig, type SourceConfig, sourceFor, SOURCE_TYPES, type SubscriptionConfig, subscriptionFrom } from "./config.ts";
 import crypto from "node:crypto";
 import os from "node:os";
 import { Value } from "typebox/value";
@@ -150,6 +150,8 @@ export interface SourceApi {
 	keepMs(): number;
 	/** Receive POST /hook/<name> on the control API's port. Throw `refuse(status, message)` to turn a request away. */
 	http(handler: (req: { headers: Record<string, string | string[] | undefined>; body: Buffer }) => void | Promise<void>): void;
+	/** The address of an existing configured HTTP MCP server (global, or the owning agent's). */
+	mcpServer(name: string): Pick<McpServerConfig, "url" | "headers"> | undefined;
 	onStop(fn: () => void | Promise<void>): void;
 }
 
@@ -221,6 +223,19 @@ const clock = (ts: number) => new Date(ts).toTimeString().slice(0, 8);
 
 /** Where the answers to a source's events are published; the source host passes them to the source. */
 const outTopic = (key: string) => `out/source/${key}`;
+
+/**
+ * The address of an MCP server a source may use: one of the owning agent's (never a server only one
+ * conversation has), or for a global source an enabled server of pine.json.
+ */
+export function mcpServerFor(cfg: PineConfig, owner: string | undefined, name: string): Pick<McpServerConfig, "url" | "headers"> | undefined {
+	const agent = owner && Object.hasOwn(cfg.agents, owner) ? cfg.agents[owner] : undefined;
+	if (owner && !agent) return undefined;
+	const servers = agent ? effectiveMcp(cfg, agent) : cfg.mcp;
+	const server = Object.hasOwn(servers, name) ? servers[name] : undefined;
+	if (!server || server.session || server.enabled === false) return undefined;
+	return { url: server.url, headers: server.headers };
+}
 
 export class SourceHost {
 	private cfg: PineConfig;
@@ -807,6 +822,7 @@ export class SourceHost {
 				if (!this.httpEnabled) throw new Error("this source receives web requests, which needs the control API (\"http\" in pine.json) to be on");
 				run.hook = handler;
 			},
+			mcpServer: (serverName) => mcpServerFor(this.cfg, owner, serverName),
 			onStop: (fn) => void run.stops.push(fn),
 		};
 		try {

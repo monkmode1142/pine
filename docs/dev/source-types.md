@@ -52,6 +52,13 @@ reconnects, rate limits are waited for by pine, sockets are cut by pine when the
 Two SDK internals are relied on: the `ws_message` event and a throw from an `authenticated`
 listener. Look at both on an SDK upgrade and run `test/chat.test.ts`.
 
+## `mcp` on pi-mcp's client
+
+The type uses `McpClient` and `StreamableHttpTransport` from `@earendil-works/pi-mcp` and connects
+only to the URL of an MCP server the owner already configured (so no address guard, as for pi's own
+MCP calls), through a `fetch` of pine's own that adds `Mcp-Name` and refuses redirects. Reconnects
+are `hold`'s, a `terminated` stream included. On a pi-mcp upgrade, check push and poll live against a server.
+
 ## `mail` with a Microsoft sign-in
 
 Microsoft's device code flow and IMAP/SMTP `XOAUTH2`. The authority is fixed in code

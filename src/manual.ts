@@ -134,6 +134,7 @@ const SYNONYMS: string[][] = [
 	["presence", "geofence", "bonjour", "mdns", "zeroconf", "reachable"],
 	["open_file", "viewer", "markdown", "fileviewer", "sidepanel"],
 	["system", "computer", "mac", "laptop", "sleep", "wake", "lock", "unlock", "battery"],
+	["mcp", "sep-3415", "modelcontextprotocol"],
 	["catalogue", "catalog", "family", "families", "declare", "declared", "declaration", "toolset", "grouped", "schema"],
 	["cache", "cached", "caching", "kv", "slot", "warm", "reread", "reprocess", "reprocessing", "kept", "prefix", "page", "paging"],
 	// Not "redo": it is the opposite of undo, and with it every undo part outranked the parts about /redo.

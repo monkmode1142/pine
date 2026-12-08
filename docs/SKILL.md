@@ -52,7 +52,7 @@ Core facts:
 | Chapter | What it holds |
 |---|---|
 | [Event sources and subscriptions](references/sources.md) | Watching, subscribing, sending, reading through a source, secrets, trust |
-| [Source types](references/source-types.md) | All 22 built-in source types, options, events, and custom types |
+| [Source types](references/source-types.md) | All 23 built-in source types, options, events, and custom types |
 | [Schedules and routes](references/events.md) | Scheduled tasks; event routes, topics, typed decision models, webhooks |
 | [Recipe: a page as an agent's control panel](references/interfaces.md) | Control-panel web page wired to an agent |
 
