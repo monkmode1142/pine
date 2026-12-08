@@ -5258,6 +5258,7 @@ export class AgentManager {
 		let text = "";
 		let error: string | undefined;
 		let live: Live | undefined;
+		let streamStalled: string | undefined;
 		// Whether the agent meets its owner in this turn (src/hatch.ts).
 		let introducing = false;
 		let stepsBefore: string | undefined;
@@ -5308,11 +5309,41 @@ export class AgentManager {
 			const routed = new Set<string>();
 			/** The addresses of browser_navigate calls that have not ended, by call. */
 			const going = new Map<string, unknown>();
+			/**
+			 * Semantic progress watchdog for HTTP model streams: undici's bodyTimeout resets on raw
+			 * TCP bytes (including SSE `ping` and `: keepalive` comments that pi-ai discards), so a
+			 * stalled upstream proxy can otherwise hold a turn open until taskTimeoutSec.
+			 */
+			let streamTimer: NodeJS.Timeout | undefined;
+			const clearStreamWatch = () => {
+				clearTimeout(streamTimer);
+				streamTimer = undefined;
+			};
+			const armStreamWatch = (ms: number, phase: "headers" | "stream") => {
+				clearStreamWatch();
+				if (this.isAcp(live!) || !(ms > 0)) return;
+				streamTimer = setTimeout(() => {
+					streamTimer = undefined;
+					const sec = +(ms / 1000).toFixed(2);
+					streamStalled = phase === "headers"
+						? `model stream timed out waiting for first token after ${sec} s`
+						: `model stream stalled (no progress for ${sec} s)`;
+					void live!.session.abort().catch(() => {});
+				}, ms);
+				streamTimer.unref();
+			};
 			const unsubscribe = live.session.subscribe((e: any) => {
 				if (e.type === "turn_start") {
 					callAt = Date.now();
 					firstAt = 0;
-				} else if (!firstAt && e.type === "message_update" && String(e.assistantMessageEvent?.type).endsWith("_delta")) firstAt = Date.now();
+				} else if (e.type === "message_start" && e.message?.role === "assistant") {
+					armStreamWatch(this.cfg.limits.modelHeadersTimeoutMs, "headers");
+				} else if (e.type === "message_update") {
+					if (!firstAt && String(e.assistantMessageEvent?.type).endsWith("_delta")) firstAt = Date.now();
+					armStreamWatch(this.cfg.limits.modelStreamIdleMs, "stream");
+				} else if (e.type === "message_end" && e.message?.role === "assistant") {
+					clearStreamWatch();
+				}
 				if (e.type === "turn_end") stats.turns++;
 				else if (e.type === "message_update" && e.assistantMessageEvent?.type === "text_delta") {
 					pendingText += e.assistantMessageEvent.delta ?? "";
@@ -5450,12 +5481,12 @@ export class AgentManager {
 					live.noteKey = note.key;
 					// A stop for "send now" may end the call in either way.
 					const stoppedForNow = (e: unknown) => {
-						if (!ctx.interrupted) throw e;
+						if (!ctx.interrupted || streamStalled) throw e;
 					};
 					await live.session.prompt(prompt, { expandPromptTemplates: false, images: loadImages(task.meta.images) }).catch(stoppedForNow);
 					// The owner stopped the step under way for a message steered into this work (`sendNow`): the
 					// work goes on with that message, in pine's words, so that it is answered and not only read.
-					while (ctx.interrupted && !ctx.cancelled && !ctx.timedOut) {
+					while (ctx.interrupted && !ctx.cancelled && !ctx.timedOut && !streamStalled) {
 						ctx.interrupted = false;
 						const now = live.steering.filter((x) => !x.read);
 						for (const x of now) this.steerRead(x);
@@ -5465,6 +5496,7 @@ export class AgentManager {
 					}
 				}
 			} finally {
+				clearStreamWatch();
 				clearTimeout(timer);
 				flush();
 				unsubscribe();
@@ -5472,13 +5504,14 @@ export class AgentManager {
 			const last = [...live.session.messages].reverse().find((m: any) => m.role === "assistant") as any;
 			if (ctx.cancelled) (status = "cancelled"), (error = "cancelled");
 			else if (ctx.timedOut) (status = "failed"), (error = `timed out after ${agent.taskTimeoutSec} s`);
+			else if (streamStalled) (status = "failed"), (error = streamStalled);
 			else if (compacted) text = compacted;
 			else if (!last) (status = "failed"), (error = "the model returned nothing");
 			else if (last.stopReason === "error" || last.stopReason === "aborted") (status = "failed"), (error = last.errorMessage ?? last.stopReason);
 			else text = live.session.getLastAssistantText() ?? "";
 		} catch (e) {
 			status = ctx.cancelled ? "cancelled" : "failed";
-			error = errText(e);
+			error = ctx.timedOut ? `timed out after ${agent.taskTimeoutSec} s` : (streamStalled ?? errText(e));
 		} finally {
 			slot.release();
 			stats.ms = Date.now() - started;

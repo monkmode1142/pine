@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import http from "node:http";
 import path from "node:path";
 import { test } from "node:test";
 import { harness, mockMsg, notesOf, sleep, textOf, until } from "./support/harness.ts";
@@ -1050,4 +1051,126 @@ test("live turn events are buffered with monotonic seq, coalesced, redacted, inc
 		releaseThink = true;
 		await h.close();
 	}
+});
+
+test("model stream watchdog aborts SSE keepalive-only stalls before and after first token, while allowing active deltas and slow tools", async (t) => {
+	// Local Anthropic-compatible SSE server that exercises three behaviors by prompt keyword:
+	// 1. "STALL-PRE": sends HTTP 200 + message_start + periodic ping/keepalive comments with zero semantic deltas.
+	// 2. "STALL-MID": sends one text_delta, then only periodic ping/keepalive comments forever.
+	// 3. "HEALTHY-TOOL": streams deltas past modelStreamIdleMs, invokes write (held on manual approval past modelStreamIdleMs), then replies.
+	const timers = new Set<NodeJS.Timeout>();
+	const sockets = new Set<any>();
+	const sse = (res: http.ServerResponse, event: string, data: unknown) => {
+		res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+	};
+	const server = http.createServer((req, res) => {
+		let raw = "";
+		req.setEncoding("utf8");
+		req.on("data", (c) => { raw += c; });
+		req.on("end", () => {
+			res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });
+			const body = JSON.parse(raw || "{}");
+			const text = JSON.stringify(body.messages ?? []);
+			const hasToolResult = (body.messages ?? []).some((m: any) => Array.isArray(m.content) && m.content.some((b: any) => b.type === "tool_result"));
+			sse(res, "message_start", { type: "message_start", message: { id: "msg_1", type: "message", role: "assistant", model: "sse-test", content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 10, output_tokens: 0 } } });
+			if (text.includes("STALL-PRE")) {
+				const iv = setInterval(() => {
+					if (res.writableEnded) return clearInterval(iv);
+					res.write(": keepalive\n\n");
+					sse(res, "ping", { type: "ping" });
+				}, 30);
+				timers.add(iv);
+				res.on("close", () => { clearInterval(iv); timers.delete(iv); });
+				return;
+			}
+			if (text.includes("STALL-MID")) {
+				sse(res, "content_block_start", { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } });
+				sse(res, "content_block_delta", { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "partial..." } });
+				const iv = setInterval(() => {
+					if (res.writableEnded) return clearInterval(iv);
+					res.write(": keepalive\n\n");
+					sse(res, "ping", { type: "ping" });
+				}, 30);
+				timers.add(iv);
+				res.on("close", () => { clearInterval(iv); timers.delete(iv); });
+				return;
+			}
+			if (!hasToolResult) {
+				// Emit 4 text deltas spaced 60ms apart (total 240ms > 180ms modelStreamIdleMs), then a write tool call.
+				sse(res, "content_block_start", { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } });
+				let step = 0;
+				const iv = setInterval(() => {
+					if (res.writableEnded) return clearInterval(iv);
+					step++;
+					if (step <= 4) {
+						sse(res, "content_block_delta", { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: `c${step} ` } });
+					} else {
+						clearInterval(iv);
+						timers.delete(iv);
+						sse(res, "content_block_stop", { type: "content_block_stop", index: 0 });
+						sse(res, "content_block_start", { type: "content_block_start", index: 1, content_block: { type: "tool_use", id: "toolu_1", name: "write", input: {} } });
+						sse(res, "content_block_delta", { type: "content_block_delta", index: 1, delta: { type: "input_json_delta", partial_json: JSON.stringify({ path: "ok.txt", content: "TOOL-OK" }) } });
+						sse(res, "content_block_stop", { type: "content_block_stop", index: 1 });
+						sse(res, "message_delta", { type: "message_delta", delta: { stop_reason: "tool_use", stop_sequence: null }, usage: { output_tokens: 12 } });
+						sse(res, "message_stop", { type: "message_stop" });
+						res.end();
+					}
+				}, 60);
+				timers.add(iv);
+				res.on("close", () => { clearInterval(iv); timers.delete(iv); });
+				return;
+			}
+			// Final answer after tool_result
+			sse(res, "content_block_start", { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } });
+			sse(res, "content_block_delta", { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "HEALTHY-DONE" } });
+			sse(res, "content_block_stop", { type: "content_block_stop", index: 0 });
+			sse(res, "message_delta", { type: "message_delta", delta: { stop_reason: "end_turn", stop_sequence: null }, usage: { output_tokens: 4 } });
+			sse(res, "message_stop", { type: "message_stop" });
+			res.end();
+		});
+	});
+	server.on("connection", (s) => { sockets.add(s); s.on("close", () => sockets.delete(s)); });
+	await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+	const port = (server.address() as any).port;
+	t.after(async () => {
+		for (const iv of timers) clearInterval(iv);
+		for (const s of sockets) s.destroy();
+		await new Promise<void>((r) => server.close(() => r()));
+	});
+
+	const modelsJson = JSON.stringify({
+		providers: {
+			ssetest: {
+				baseUrl: `http://127.0.0.1:${port}`,
+				api: "anthropic-messages",
+				apiKey: "test-key",
+				models: [{ id: "sse-test", name: "SSE Test", reasoning: false, input: ["text"], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 64000, maxTokens: 4096 }],
+			},
+		},
+	});
+	const h = await harness({
+		pine: { limits: { modelHeadersTimeoutMs: "180ms", modelStreamIdleMs: "180ms" } },
+		files: { "models.json": modelsJson },
+		agents: { main: { agent: { model: "ssetest/sse-test", mode: "manual" } } },
+	});
+	t.after(() => h.close());
+
+	// 1. Keepalive pings before first delta trip modelHeadersTimeoutMs.
+	const r1 = await h.pine.agents.run({ agent: "main", session: "s-pre", prompt: "STALL-PRE", ...owner });
+	assert.equal(r1.status, "failed");
+	assert.match(r1.error ?? "", /timed out/i);
+
+	// 2. Keepalive pings after first delta trip modelStreamIdleMs.
+	const r2 = await h.pine.agents.run({ agent: "main", session: "s-mid", prompt: "STALL-MID", ...owner });
+	assert.equal(r2.status, "failed");
+	assert.match(r2.error ?? "", /stalled/i);
+
+	// 3. Steady deltas (> 180ms total) + tool held on approval (> 180ms) do NOT trip watchdog.
+	const t3 = h.pine.agents.submit({ agent: "main", session: "s-ok", prompt: "HEALTHY-TOOL", ...owner });
+	await until(() => h.pine.approvals.pending().length > 0, 5000, "write awaits approval");
+	await new Promise((r) => setTimeout(r, 200));
+	await h.pine.approvals.decide(h.pine.approvals.pending()[0].id, true, "test");
+	const r3 = await h.pine.agents.wait(t3.id);
+	assert.equal(r3.status, "done", r3.error ?? "expected done");
+	assert.equal(r3.text, "HEALTHY-DONE");
 });
