@@ -183,3 +183,44 @@ test("agent routes: a route of an agent's own hears what is that agent's to hear
 		await h.close();
 	}
 });
+
+test("agent routes: route and subscription prompt templates respect agent state.read ACL", async () => {
+	const h = await harness({
+		pine: {
+			main: "main",
+			routes: [
+				{
+					name: "helper-wake",
+					of: "helper",
+					on: "house/ping",
+					agent: "helper",
+					prompt: "secret={{state.agent/main/secret}}|allowed={{state.house/mode}}|own={{state.agent/helper/ok}}",
+				},
+				{
+					name: "sub:helper-sub",
+					on: "house/sub",
+					agent: "helper",
+					prompt: "sub-secret={{state.agent/main/secret}}|sub-allowed={{state.house/mode}}|sub-own={{state.agent/helper/ok}}",
+				},
+			],
+		},
+		agents: { main: {}, helper: { agent: { listen: ["house/#"], state: { read: ["house/#"] } } } },
+	});
+	try {
+		h.pine.state.set("agent/main/secret", "TOP-SECRET");
+		h.pine.state.set("house/mode", "away");
+		h.pine.state.set("agent/helper/ok", "ALLOWED");
+
+		for (const [topic, prefix] of [["house/ping", ""], ["house/sub", "sub-"]] as const) {
+			const before = h.mock.state.requests.length;
+			h.pine.bus.publish(topic, { n: 1 }, { source: "api", trust: "owner" });
+			await until(() => h.mock.state.requests.length > before, 4000, `helper turn triggered by ${topic}`);
+			const req = JSON.stringify(h.mock.state.requests.at(-1));
+			assert.ok(!req.includes("TOP-SECRET"), `${topic}: restricted main-agent state must not leak into helper route prompt`);
+			assert.ok(req.includes(`${prefix}allowed=away`), `${topic}: state matching state.read remains readable in route prompt`);
+			assert.ok(req.includes(`${prefix}own=ALLOWED`), `${topic}: agent's own state remains readable in route prompt`);
+		}
+	} finally {
+		await h.close();
+	}
+});

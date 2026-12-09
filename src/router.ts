@@ -336,7 +336,8 @@ export class Router {
 	private told(route: RouteConfig, batch: Batch, ctx: Record<string, unknown>): string {
 		// What the route found before it woke the agent ({{result}}, {{answers}}, {{output}}) goes with each event.
 		const found = pick(ctx, ["result", "answers", "output"]);
-		const each = (e: PineEvent) => (route.prompt ? render(route.prompt, this.context(e, found, batch)) : defaultPrompt(e, route.whole));
+		const owner = this.stateOwner(route);
+		const each = (e: PineEvent) => (route.prompt ? render(route.prompt, this.context(e, found, batch, owner)) : defaultPrompt(e, route.whole));
 		if (batch.count === 1) return each(batch.events[0]);
 		const room = Math.max(200, Math.floor(this.cfg.limits.maxEventChars / batch.events.length) - 40);
 		const left = batch.count - batch.events.length;

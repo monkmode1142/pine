@@ -20,6 +20,7 @@ import { childKind, macKeys, queuePlace, shortAgo, shortElapsed, until } from ".
 import { parseWorktreeAction, worktreeMenuEntries } from "../worktree-actions.ts";
 import { useTick } from "../use-load.ts";
 import { endDrag, startDrag } from "./drag.ts";
+import { isUntrustedSession } from "../../../src/references.ts";
 import { GitCounts, gitTitle, hasGitCounts } from "./git.tsx";
 import { nest } from "./rails.ts";
 
@@ -106,11 +107,16 @@ export function selectionItems(loaded?: LoadedWorktree[] | null): MenuEntry[] {
 		: anyWorktree
 			? [{ id: "worktree", label: "Worktrees", enabled: false }]
 			: [];
+	const activeChat = store.active?.kind === "chat" ? store.active : undefined;
+	const shareable = activeChat
+		? entries.filter((e) => !isUntrustedSession(e.c.session) && !(e.agent === activeChat.agent && e.c.session === activeChat.session))
+		: [];
 	return [
 		{ id: "open", label: "Open", enabled: false },
 		...(typeof bridge.newWindow === "function" ? [{ id: "open-in-new-window", label: "Open in New Window", enabled: false }] : []),
 		{ id: "branch", label: "Branch", enabled: false },
 		...worktreeEntry,
+		...(shareable.length ? [{ id: "reference-here", label: `Reference ${shareable.length} Here` }] : []),
 		{ id: "pin", label: entries.every((e) => e.c.pinned) ? `Unpin ${n} Conversations` : `Pin ${n} Conversations` },
 		{ id: "rename", label: "Rename…", enabled: false },
 		agent ? { id: "move", label: `Move ${n} to Group`, items: groupEntries(agent, entries.every((e) => e.c.group === entries[0].c.group) ? entries[0].c.group : undefined) } : { id: "move", label: `Move ${n} to Group`, enabled: false },
@@ -127,6 +133,17 @@ export async function selectionPicked(picked: string | undefined | null, loaded?
 	const action = parseWorktreeAction(picked);
 	if (action) await s.runSelectedWorktreeAction(action, loaded);
 	if (picked === "worktree") await s.worktreeSelected();
+	if (picked === "reference-here") {
+		const activeChat = s.active?.kind === "chat" ? s.active : undefined;
+		if (activeChat) {
+			const shareable = s
+				.selectedEntries()
+				.filter((e) => !isUntrustedSession(e.c.session) && !(e.agent === activeChat.agent && e.c.session === activeChat.session))
+				.map((e) => ({ agent: e.agent, session: e.c.session }));
+			s.referenceHere(shareable);
+			s.clearSelection();
+		}
+	}
 	if (picked === "pin") await s.pinSelected();
 	if (picked?.startsWith("group:")) {
 		const agent = s.selectedAgent();
@@ -156,17 +173,23 @@ export function conversationItems(c: Conv, movable: boolean, agent?: string): Me
 	const dir = c.worktree?.path ?? c.folder;
 	const branch = c.worktree?.branch ?? (c.folder ? store.folderGit(c.folder)?.branch : undefined);
 	const showIn = SHOW_IN[store.platform] ?? SHOW_IN.darwin;
+	const shareable = Boolean(agent && !isUntrustedSession(c.session));
+	const activeChat = store.active?.kind === "chat" ? store.active : undefined;
+	const canRefHere = Boolean(shareable && activeChat && !(activeChat.agent === agent && activeChat.session === c.session));
+	const hasCopySection = Boolean(dir || branch || shareable);
 	return [
 		{ id: "open", label: "Open" },
 		...(typeof bridge.newWindow === "function" ? [{ id: "open-in-new-window", label: "Open in New Window" }] : []),
 		...(c.tasks ? [{ id: "branch", label: "Branch" }] : []),
 		...(c.tasks && (c.repo || c.worktree) ? [{ id: "branch-worktree", label: "Branch into a Worktree" }] : []),
 		...(c.worktree ? [{ id: "worktree", label: "Worktree…" }] : !c.session.endsWith("~u") && c.folder && c.repo ? [{ id: "make-worktree", label: "Move into a Worktree" }] : []),
-		...(dir || branch ? [{ id: "sep-location", label: "", separator: true }] : []),
+		...(hasCopySection ? [{ id: "sep-location", label: "", separator: true }] : []),
 		...(branch ? [{ id: "copy-branch", label: "Copy Branch" }] : []),
 		...(dir ? [{ id: "copy-path", label: "Copy Path" }] : []),
+		...(shareable ? [{ id: "copy-reference", label: "Copy Reference" }] : []),
+		...(canRefHere ? [{ id: "reference-here", label: "Reference Here" }] : []),
 		...(!store.remote && dir ? [{ id: "reveal", label: showIn }] : []),
-		...(dir || branch ? [{ id: "sep-manage", label: "", separator: true }] : []),
+		...(hasCopySection ? [{ id: "sep-manage", label: "", separator: true }] : []),
 		{ id: "pin", label: c.pinned ? "Unpin" : "Pin" },
 		{ id: "rename", label: "Rename…" },
 		...(movable && agent ? [{ id: "move", label: "Move to Group", items: groupEntries(agent, c.group) }] : []),
@@ -186,6 +209,8 @@ export async function conversationPicked(agent: string, c: Conv, picked: string 
 	if (picked === "open-in-new-window") await s.openConversationInNewWindow(agent, c.session);
 	if (picked === "copy-branch" && branch) await s.copyText(branch, `Copied ${branch}.`);
 	if (picked === "copy-path" && dir) await s.copyText(dir, "Copied the path.");
+	if (picked === "copy-reference") await s.copyReference(agent, c.session);
+	if (picked === "reference-here") s.referenceHere([{ agent, session: c.session }]);
 	if (picked === "reveal" && dir) void bridge.reveal(dir);
 	if (picked?.startsWith("group:")) await groupPicked(agent, [c.session], picked);
 	if (picked?.startsWith("agent:")) await s.moveToAgent([{ agent, session: c.session }], picked.slice("agent:".length));

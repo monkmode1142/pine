@@ -133,8 +133,23 @@ async function hello(m) {
 /** One command of the DevTools protocol, to a tab of pine's (or a frame or worker inside one). */
 function command(m) {
 	if (!tabs.has(m.tabId)) return send({ id: m.id, error: "No tab with given id" });
-	if (!m.sessionId && m.method === "Input.dispatchMouseEvent") pointer(m.tabId, m.params ?? {});
-	chrome.debugger.sendCommand(m.sessionId ? { tabId: m.tabId, sessionId: m.sessionId } : { tabId: m.tabId }, m.method, m.params ?? {}).then(
+	if (!m.sessionId && STEER.test(m.method)) steer(m.tabId, m.method === "Input.dispatchMouseEvent" ? (m.params ?? {}) : undefined);
+	const target = m.sessionId ? { tabId: m.tabId, sessionId: m.sessionId } : { tabId: m.tabId };
+	if (!m.sessionId && m.method === "Page.captureScreenshot" && worlds.has(m.tabId)) {
+		void (async () => {
+			await maskOverlay(m.tabId, true);
+			try {
+				const result = await chrome.debugger.sendCommand(target, m.method, m.params ?? {});
+				send({ id: m.id, result: result ?? {} });
+			} catch (e) {
+				send({ id: m.id, error: text(e) });
+			} finally {
+				await maskOverlay(m.tabId, false);
+			}
+		})();
+		return;
+	}
+	chrome.debugger.sendCommand(target, m.method, m.params ?? {}).then(
 		(result) => send({ id: m.id, result: result ?? {} }),
 		(e) => send({ id: m.id, error: text(e) }),
 	);
@@ -254,6 +269,7 @@ async function leave(room) {
 	rooms.delete(room);
 	for (const [tabId, of] of [...tabs]) {
 		if (of !== room) continue;
+		await clearOverlay(tabId);
 		tabs.delete(tabId);
 		await chrome.debugger.detach({ tabId }).catch(() => {});
 	}
@@ -281,6 +297,7 @@ async function clear(room) {
 async function releaseAll() {
 	rooms.clear();
 	for (const tabId of [...tabs.keys()]) {
+		await clearOverlay(tabId);
 		tabs.delete(tabId);
 		await chrome.debugger.detach({ tabId }).catch(() => {});
 	}
@@ -288,6 +305,8 @@ async function releaseAll() {
 
 /** A tab is no longer pine's. */
 function gone(tabId) {
+	glowing.delete(tabId);
+	worlds.delete(tabId);
 	if (mine[tabId] !== undefined) {
 		delete mine[tabId];
 		save();
@@ -298,7 +317,11 @@ function gone(tabId) {
 chrome.debugger.onEvent.addListener((source, method, params) => {
 	if (source.tabId === undefined || !tabs.has(source.tabId)) return;
 	// A page from another site is another process: it is kept awake like the one before it.
-	if (!source.sessionId && method === "Page.frameNavigated" && !params?.frame?.parentId) void awake(source.tabId);
+	if (!source.sessionId && method === "Page.frameNavigated" && !params?.frame?.parentId) {
+		worlds.delete(source.tabId);
+		void awake(source.tabId);
+		if ((glowing.get(source.tabId) ?? 0) > Date.now()) steer(source.tabId);
+	}
 	// The pointer's own world is this worker's business alone: the host hears of what the page has without pine.
 	if (method === "Runtime.executionContextCreated" && params?.context?.name === WORLD) return;
 	send({ ev: "cdp", tabId: source.tabId, ...(source.sessionId ? { sessionId: source.sessionId } : {}), method, params });
@@ -343,26 +366,48 @@ chrome.tabGroups.onRemoved.addListener(async (group) => {
 	save();
 });
 
-// ---- the pointer -------------------------------------------------------------------------------
+// ---- the pointer & steering glow ---------------------------------------------------------------
 
-/** The world the pointer is drawn in: apart from the page's own scripts, and from the ones the agent's browser server runs there. */
+/** The world the overlay is drawn in: apart from the page's own scripts, and from the ones the agent's browser server runs there. */
 const WORLD = "pine-pointer";
+/** CDP methods that actively steer a page (takeover & input, not read-only snapshots or screenshots). */
+const STEER = /^(Input\.(dispatchMouseEvent|dispatchKeyEvent|insertText)|Page\.(navigate|navigateToHistoryEntry|reload|handleJavaScriptDialog))$/;
+/** How long the pmndre green viewport glow lingers after the last steering command, in milliseconds. */
+const GLOW_MS = 5500;
 /** tabId -> that world in the page the tab shows now. */
 const worlds = new Map();
-/** tabId -> the drawing under way: one after the other, so that the pointer ends where the last event put it. */
+/** tabId -> the drawing under way: one after the other, so that the pointer and glow end where the last event put them. */
 const drawing = new Map();
+/** tabId -> epoch ms until which the glow stays active across navigations. */
+const glowing = new Map();
+
+function queueOverlay(tabId, args) {
+	const encoded = args.map((value) => ({ value }));
+	const next = (drawing.get(tabId) ?? Promise.resolve()).then(() => draw(tabId, encoded)).catch(() => {});
+	drawing.set(tabId, next);
+	return next;
+}
 
 /**
- * Where the agent's pointer is, drawn into the page so that the owner sees what it does. Through the
- * debugger the tab is attached to already, so the extension needs no access to sites of its own.
+ * Lights up the pmndre green (#5de4c7) viewport glow and, for mouse events, moves the agent's pointer.
+ * Drawn through the debugger the tab is attached to already, so the extension needs no access to sites of its own.
  */
-function pointer(tabId, p) {
-	if (typeof p.x !== "number" || typeof p.y !== "number" || !/^mouse(Moved|Pressed)$/.test(String(p.type))) return;
-	const args = [p.x, p.y, p.type === "mousePressed"].map((value) => ({ value }));
-	drawing.set(
-		tabId,
-		(drawing.get(tabId) ?? Promise.resolve()).then(() => draw(tabId, args)).catch(() => {}),
-	);
+function steer(tabId, mouse) {
+	glowing.set(tabId, Date.now() + GLOW_MS);
+	const hasMouse = mouse && typeof mouse.x === "number" && typeof mouse.y === "number" && /^mouse(Moved|Pressed)$/.test(String(mouse.type));
+	void queueOverlay(tabId, [GLOW_MS, null, hasMouse ? mouse.x : null, hasMouse ? mouse.y : null, hasMouse ? mouse.type === "mousePressed" : null]);
+}
+
+/** Temporarily hides the overlay during Page.captureScreenshot so screenshots never show the glow or pointer. */
+function maskOverlay(tabId, hidden) {
+	return queueOverlay(tabId, [null, hidden, null, null, null]);
+}
+
+async function clearOverlay(tabId) {
+	glowing.delete(tabId);
+	if (worlds.has(tabId)) await queueOverlay(tabId, [0, null, null, null, null]);
+	worlds.delete(tabId);
+	drawing.delete(tabId);
 }
 
 async function draw(tabId, args) {
@@ -383,13 +428,18 @@ async function draw(tabId, args) {
 }
 
 /**
- * Runs in the page, in a world of its own (WORLD). The pointer is a picture and nothing else:
- * it takes no click, is no part of what the agent reads of the page, and fades when nothing moves.
+ * Runs in the page, in a world of its own (WORLD). The glow and pointer are pictures and nothing else:
+ * they take no click, are no part of what the agent reads of the page, and fade when nothing moves.
  */
-function paint(x, y, pressed) {
+function paint(glowMs, mask, x, y, pressed) {
 	const SVG = "http://www.w3.org/2000/svg";
 	let c = globalThis.pinePointer;
+	if (typeof mask === "boolean") {
+		if (c && c.host.isConnected) c.host.style.visibility = mask ? "hidden" : "";
+		return;
+	}
 	if (!c || !c.host.isConnected) {
+		if (glowMs === 0 && typeof x !== "number") return;
 		const host = document.createElement("div");
 		host.setAttribute("aria-hidden", "true");
 		host.style.cssText = "all:initial;position:fixed;left:0;top:0;width:0;height:0;z-index:2147483647;pointer-events:none";
@@ -397,11 +447,16 @@ function paint(x, y, pressed) {
 		// A style sheet made in script: a page's own policy may forbid a style element, and has no say over this.
 		const sheet = new CSSStyleSheet();
 		sheet.replaceSync(
-			".p{position:fixed;left:0;top:0;opacity:0;transition:transform 160ms cubic-bezier(.2,.8,.2,1),opacity 300ms;will-change:transform;pointer-events:none;filter:drop-shadow(0 1px 2px rgba(0,0,0,.35))}" +
-				".n{position:absolute;left:14px;top:16px;padding:1px 6px;border-radius:8px;background:#1c7c54;color:#fff;font:600 11px/16px system-ui,sans-serif;white-space:nowrap}" +
-				".r{position:fixed;left:0;top:0;width:28px;height:28px;margin:-14px 0 0 -14px;border-radius:50%;border:2px solid #1c7c54;opacity:0;pointer-events:none}",
+			"@keyframes pine-pulse{0%,100%{opacity:1}50%{opacity:.72}}" +
+				".g{position:fixed;inset:0;pointer-events:none;box-sizing:border-box;border:2.5px solid rgba(93,228,199,.92);box-shadow:inset 0 0 12px 2px rgba(93,228,199,.45),inset 0 0 36px 8px rgba(93,228,199,.22);opacity:0;transition:opacity 240ms ease}" +
+				".g.on{opacity:1;animation:pine-pulse 2.2s ease-in-out infinite}" +
+				".p{position:fixed;left:0;top:0;opacity:0;transition:transform 160ms cubic-bezier(.2,.8,.2,1),opacity 300ms;will-change:transform;pointer-events:none;filter:drop-shadow(0 1px 2px rgba(0,0,0,.35))}" +
+				".n{position:absolute;left:14px;top:16px;padding:1px 6px;border-radius:8px;background:#1b1e28;color:#5de4c7;border:1px solid rgba(93,228,199,.6);font:600 11px/16px system-ui,sans-serif;white-space:nowrap}" +
+				".r{position:fixed;left:0;top:0;width:28px;height:28px;margin:-14px 0 0 -14px;border-radius:50%;border:2px solid #5de4c7;opacity:0;pointer-events:none}",
 		);
 		root.adoptedStyleSheets = [sheet];
+		const glow = document.createElement("div");
+		glow.className = "g";
 		const el = document.createElement("div");
 		el.className = "p";
 		const svg = document.createElementNS(SVG, "svg");
@@ -410,8 +465,8 @@ function paint(x, y, pressed) {
 		svg.setAttribute("viewBox", "0 0 18 22");
 		const arrow = document.createElementNS(SVG, "path");
 		arrow.setAttribute("d", "M1.5 1.5v16l4.3-3.9 2.9 6.4 2.7-1.2-2.9-6.3h5.9z");
-		arrow.setAttribute("fill", "#1c7c54");
-		arrow.setAttribute("stroke", "#fff");
+		arrow.setAttribute("fill", "#5de4c7");
+		arrow.setAttribute("stroke", "#1b1e28");
 		arrow.setAttribute("stroke-width", "1.5");
 		arrow.setAttribute("stroke-linejoin", "round");
 		svg.append(arrow);
@@ -421,18 +476,30 @@ function paint(x, y, pressed) {
 		el.append(svg, name);
 		const ring = document.createElement("div");
 		ring.className = "r";
-		root.append(el, ring);
+		root.append(glow, el, ring);
 		document.documentElement.append(host);
-		c = globalThis.pinePointer = { host, el, ring, timer: 0 };
+		c = globalThis.pinePointer = { host, glow, el, ring, timer: 0, glowTimer: 0 };
 	}
-	c.el.style.transform = `translate(${x}px,${y}px)`;
-	c.el.style.opacity = "1";
-	if (pressed) {
-		c.ring.style.transform = `translate(${x}px,${y}px)`;
-		c.ring.animate([{ opacity: 0.9, scale: "0.3" }, { opacity: 0, scale: "1.4" }], { duration: 420, easing: "ease-out" });
+	if (typeof glowMs === "number") {
+		clearTimeout(c.glowTimer);
+		if (glowMs <= 0) {
+			c.glow.classList.remove("on");
+			c.el.style.opacity = "0";
+		} else {
+			c.glow.classList.add("on");
+			c.glowTimer = setTimeout(() => c.glow.classList.remove("on"), glowMs);
+		}
 	}
-	clearTimeout(c.timer);
-	c.timer = setTimeout(() => (c.el.style.opacity = "0"), 5000);
+	if (typeof x === "number" && typeof y === "number") {
+		c.el.style.transform = `translate(${x}px,${y}px)`;
+		c.el.style.opacity = "1";
+		if (pressed) {
+			c.ring.style.transform = `translate(${x}px,${y}px)`;
+			c.ring.animate([{ opacity: 0.9, scale: "0.3" }, { opacity: 0, scale: "1.4" }], { duration: 420, easing: "ease-out" });
+		}
+		clearTimeout(c.timer);
+		c.timer = setTimeout(() => (c.el.style.opacity = "0"), 5000);
+	}
 }
 
 const PAINT = paint.toString();

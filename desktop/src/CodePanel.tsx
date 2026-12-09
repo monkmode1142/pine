@@ -22,7 +22,7 @@ import { BoardTab } from "./Board.tsx";
 import { bridge } from "./bridge.ts";
 import { onMediaContextMenu } from "./media-menu.ts";
 import { Steps } from "./Conversation.tsx";
-import { type CodeView, DISK, mediaKind, ROOM, store, type Tab, useModel, useSignal } from "./model.ts";
+import { changeRanges, changesRange, type ChangesRange, type CodeView, DISK, mediaKind, ROOM, store, type Tab, useModel, useSignal } from "./model.ts";
 import { ciDotTone, ciLabel, ciTextTone, prTone } from "./sidebar/git.tsx";
 import { clock, errText, oneLine, plural, short, size, tilde, took } from "./text.ts";
 import { ConfirmButton, ConfirmDialog } from "@/components/confirm-dialog";
@@ -377,12 +377,14 @@ export function ChangesGitDetail({ git, repo }: { git: GitBrief; repo?: string }
 	);
 }
 
-/** What differs from the last commit, or from before the owner's last message. */
-function Changes({ tab, turn, openFile }: { tab: Tab; turn: boolean; openFile: (file: string) => void }) {
-	const list = useLoad(async () => (turn ? { ...(await api.turn(tab.agent, tab.session)), repo: true, branch: undefined as string | undefined, worktree: undefined } : { ...(await api.changes(tab.agent, tab.session)), note: undefined as string | undefined, prompt: undefined as string | undefined }), [tab.key, tab.codeTick, turn]);
+/** What differs from the last commit, from where a worktree's branch left its base, or from before the owner's last message. */
+function Changes({ tab, range, openFile }: { tab: Tab; range: ChangesRange; openFile: (file: string) => void }) {
+	const turn = range === "turn";
+	const base = range === "base" ? ("base" as const) : undefined;
+	const list = useLoad(async () => (turn ? { ...(await api.turn(tab.agent, tab.session)), repo: true, branch: undefined as string | undefined, worktree: undefined, since: undefined } : { ...(await api.changes(tab.agent, tab.session, base)), note: undefined as string | undefined, prompt: undefined as string | undefined }), [tab.key, tab.codeTick, range]);
 	const [file, setFile] = useState<string>();
-	const diff = useLoad(async () => (file ? (turn ? api.turnDiff(tab.agent, tab.session, file) : api.diff(tab.agent, tab.session, file)) : undefined), [tab.key, file, tab.codeTick, turn]);
-	useEffect(() => setFile(undefined), [tab.key, turn]);
+	const diff = useLoad(async () => (file ? (turn ? api.turnDiff(tab.agent, tab.session, file) : api.diff(tab.agent, tab.session, file, base)) : undefined), [tab.key, file, tab.codeTick, range]);
+	useEffect(() => setFile(undefined), [tab.key, range]);
 	const data = list.data;
 	const top = (data as { top?: string } | undefined)?.top;
 	const git = !turn ? (tab.worktree ? store.worktreeGit(tab.agent, tab.session) : (tab.folder ? store.folderGit(tab.folder) : undefined) ?? (top ? store.folderGit(top) : undefined)) : undefined;
@@ -409,14 +411,14 @@ function Changes({ tab, turn, openFile }: { tab: Tab; turn: boolean; openFile: (
 		);
 	return (
 		<>
-			<div className={SUB} data-slot="changes-head" data-range={turn ? "turn" : "changes"} data-ahead={turn ? undefined : data.worktree?.ahead}>
-				{turn ? <><Undo2Icon className="size-4 shrink-0" /><span className="min-w-0 flex-1 truncate">{data.prompt ? `Since “${short(oneLine(data.prompt), 60)}”` : "Since your last message"}</span>{data.files.length ? <Button variant="outline" size="xs" onClick={() => void store.undo(tab, false)}>Undo</Button> : null}</> : <><GitBranchIcon className="size-3.5 shrink-0" /><span className="min-w-0 flex-1 truncate">{data.branch || "no branch"}{data.worktree ? ` · ${data.worktree.ahead} ahead of ${data.worktree.base}${data.worktree.behind ? `, ${data.worktree.behind} behind` : ""}` : ""} · {data.files.length ? plural(data.files.length, "changed file") : "clean"}</span>{data.worktree ? <Button variant="outline" size="xs" data-action="worktree" onClick={() => void store.worktreeMenu(tab)}>{data.worktree.ahead && !data.worktree.dirty ? "Merge…" : "Worktree…"}</Button> : tab.folder && !tab.session.endsWith("~u") ? <HoverTooltip><TooltipTrigger render={<Button variant="outline" size="xs" data-action="worktree" onClick={() => void store.makeWorktree(tab)}>Worktree</Button>} /><TooltipContent>Move this conversation into a git worktree</TooltipContent></HoverTooltip> : null}</>}
+			<div className={SUB} data-slot="changes-head" data-range={range} data-ahead={turn ? undefined : data.worktree?.ahead}>
+				{turn ? <><Undo2Icon className="size-4 shrink-0" /><span className="min-w-0 flex-1 truncate">{data.prompt ? `Since “${short(oneLine(data.prompt), 60)}”` : "Since your last message"}</span>{data.files.length ? <Button variant="outline" size="xs" onClick={() => void store.undo(tab, false)}>Undo</Button> : null}</> : <><GitBranchIcon className="size-3.5 shrink-0" /><span className="min-w-0 flex-1 truncate">{data.branch || "no branch"}{data.since ? ` · since ${shortBase(data.since.base)} (${data.since.sha.slice(0, 7)})` : data.worktree ? ` · ${data.worktree.ahead} ahead of ${data.worktree.base}${data.worktree.behind ? `, ${data.worktree.behind} behind` : ""}` : ""} · {data.files.length ? plural(data.files.length, "changed file") : "clean"}</span>{data.worktree ? <Button variant="outline" size="xs" data-action="worktree" onClick={() => void store.worktreeMenu(tab)}>{data.worktree.ahead && !data.worktree.dirty ? "Merge…" : "Worktree…"}</Button> : tab.folder && !tab.session.endsWith("~u") ? <HoverTooltip><TooltipTrigger render={<Button variant="outline" size="xs" data-action="worktree" onClick={() => void store.makeWorktree(tab)}>Worktree</Button>} /><TooltipContent>Move this conversation into a git worktree</TooltipContent></HoverTooltip> : null}</>}
 				<HoverTooltip><TooltipTrigger render={<Button variant="ghost" size="icon-xs" onClick={list.reload} data-action="refresh" aria-label="Refresh"><RotateCwIcon /></Button>} /><TooltipContent>Refresh</TooltipContent></HoverTooltip>
 			</div>
 			{git && (git.pr || (git.stack && git.stack.size > 1)) ? <ChangesGitDetail git={git} repo={repo} /> : null}
 			<ScrollArea className="flex min-h-0 min-w-0 flex-1 flex-col *:data-[slot=scroll-area-viewport]:scroll-fade"><ScrollContent className="flex min-h-full flex-col">
 				{data.note ? <p className="px-3 py-2.5 text-sm text-muted-foreground select-text">{data.note}</p> : null}
-				{data.files.length ? <Listbox aria-label={turn ? "Files the last message changed" : "Changed files"} className="outline-none" {...LISTBOX} onValueChange={onPick(setFile)}>{data.files.map((c) => <ChangeRow key={c.path} c={c} />)}</Listbox> : <Empty><EmptyHeader><EmptyMedia variant="icon"><CheckIcon /></EmptyMedia><EmptyTitle>{turn ? "The last message changed no files" : "Nothing changed since the last commit"}</EmptyTitle></EmptyHeader></Empty>}
+				{data.files.length ? <Listbox aria-label={turn ? "Files the last message changed" : base ? "Files the branch changed" : "Changed files"} className="outline-none" {...LISTBOX} onValueChange={onPick(setFile)}>{data.files.map((c) => <ChangeRow key={c.path} c={c} />)}</Listbox> : <Empty><EmptyHeader><EmptyMedia variant="icon"><CheckIcon /></EmptyMedia><EmptyTitle>{turn ? "The last message changed no files" : data.since ? `Nothing changed since ${shortBase(data.since.base)}` : "Nothing changed since the last commit"}</EmptyTitle></EmptyHeader></Empty>}
 				{data.more ? <p className="px-3 py-2.5 text-sm text-muted-foreground select-text">… and more.</p> : null}
 			</ScrollContent></ScrollArea>
 		</>
@@ -903,12 +905,18 @@ function Running({ tab }: { tab: Tab }) {
 	);
 }
 
+/** A worktree's base as the header names it: a branch by its name, a commit by its short sha. */
+const shortBase = (base: string) => (/^[0-9a-f]{40,}$/i.test(base) ? base.slice(0, 7) : base);
+
+const RANGE_LABELS: Record<ChangesRange, string> = { changes: "All changes", base: "Since base", turn: "Last turn" };
+
 export function CodePanel({ tab }: { tab: Tab }) {
 	useModel(tab);
 	useModel(store);
 	const [, redraw] = useState(0);
 	const view = store.codeView;
 	const setView = (v: CodeView) => store.setCodeView(v);
+	const range = changesRange(view, tab);
 	const openFile = store.codeFile(tab.key);
 	const setFile = (file?: string) => (store.setCodeFile(tab.key, file), redraw((n) => n + 1));
 	const steps = tab.steps?.items.some((s) => s.status !== "done") ? tab.steps.items : undefined;
@@ -932,8 +940,8 @@ export function CodePanel({ tab }: { tab: Tab }) {
 					    front, which stock draws below the list. */}
 					<ScrollArea className="flex min-w-0 flex-initial flex-col *:data-[slot=scroll-area-viewport]:scroll-fade-x">
 					<ScrollContent className="min-w-fit pb-1.5">
-					{/* Last turn is a range of Changes, chosen inside that view: one tab for both. */}
-					<Tabs value={view === "turn" ? "changes" : view} onValueChange={(v) => setView(v as CodeView)}>
+					{/* Since base and Last turn are ranges of Changes, chosen inside that view: one tab for all three. */}
+					<Tabs value={view === "turn" || view === "base" ? "changes" : view} onValueChange={(v) => setView(v as CodeView)}>
 						<TabsList variant="line" activateOnFocus>
 							<TabsTrigger value="changes" data-view="changes">Changes</TabsTrigger>
 							<TabsTrigger value="files" data-view="files">Files</TabsTrigger>
@@ -973,16 +981,16 @@ export function CodePanel({ tab }: { tab: Tab }) {
 			{steps ? <ScrollArea className="flex max-h-48 min-h-0 min-w-0 flex-none flex-col border-b border-line-soft *:data-[slot=scroll-area-viewport]:scroll-fade"><ScrollContent className="px-3 py-2.5"><Steps items={steps} live={tab.busy} /></ScrollContent></ScrollArea> : null}
 			{view === "agent" ? (
 				<AgentView tab={tab} />
-			) : view === "changes" || view === "turn" ? (
+			) : range ? (
 				<>
-					{/* Which changes: all that git knows of in the folder, or what the owner's last message changed. */}
+					{/* Which changes: all that git knows of in the folder, all the worktree's branch did since its base, or what the owner's last message changed. */}
 					<div className={SUB}>
-						<ToggleGroup aria-label="Which changes" variant="outline" size="sm" value={[view]} onValueChange={(v) => v[0] && setView(v[0] as CodeView)}>
-							<ToggleGroupItem value="changes" data-range="changes">All changes</ToggleGroupItem>
-							<ToggleGroupItem value="turn" data-range="turn">Last turn</ToggleGroupItem>
+						<ToggleGroup aria-label="Which changes" variant="outline" size="sm" value={[range]} onValueChange={(v) => v[0] && setView(v[0] as CodeView)}>
+							{changeRanges(tab).map((r) => <ToggleGroupItem key={r} value={r} data-range={r}>{RANGE_LABELS[r]}</ToggleGroupItem>)}
 						</ToggleGroup>
 					</div>
-					<Changes tab={tab} turn={view === "turn"} openFile={(f) => (setFile(f), setView("files"))} />
+					{/* Keyed by range: a switch starts from the skeleton, never from the last range's rows. */}
+					<Changes key={range} tab={tab} range={range} openFile={(f) => (setFile(f), setView("files"))} />
 				</>
 			) : view === "files" ? (
 				<Files tab={tab} file={openFile} setFile={setFile} />

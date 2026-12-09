@@ -41,7 +41,7 @@ export const isInside = (root: string, p: string) => {
 
 /** Files that steer an agent or the daemon. A run that has seen outside content must not change them. */
 const INSTRUCTION_FILES = ["AGENTS.md", "AGENTS.override.md", "CLAUDE.md", "SYSTEM.md"];
-const INSTRUCTION_DIRS = [".pi", ".agents", ".git/hooks"];
+const INSTRUCTION_DIRS = [".pi", ".agents", ".claude/skills", ".git/hooks"];
 
 export interface Roots {
 	workspace: string;
@@ -634,7 +634,12 @@ export const sandboxMissing = () => (sandboxKind() ? "" : whyNot);
 /** What a run that has handled outside content must not change, as the Linux sandbox needs it said. */
 const protectedOf = (roots: Roots): Protected => ({
 	roots: [roots.workspace, ...(roots.folder ? [roots.folder] : [])],
-	files: [...roots.shared, ...WORKSPACE_FILES.map((f) => path.join(roots.workspace, f)), ...roots.ownDirs],
+	files: [
+		...roots.shared,
+		...WORKSPACE_FILES.map((f) => path.join(roots.workspace, f)),
+		...roots.ownDirs,
+		...[roots.workspace, ...(roots.folder ? [roots.folder] : [])].map((r) => path.join(r, ".claude", "skills")),
+	],
 	names: INSTRUCTION_FILES,
 	dirs: INSTRUCTION_DIRS.filter((d) => !d.includes("/")),
 	open: roots.ownOpen ? [...ownFiles(roots), ...roots.ownDirs] : [],

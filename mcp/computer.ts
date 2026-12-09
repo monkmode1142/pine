@@ -406,6 +406,9 @@ export function modsFor(system: System, mods: string[]): string[] {
 	return [...new Set(mods.map((m) => (m === "cmd" ? "ctrl" : m)))];
 }
 
+/** How long the full-display steering glow lingers after the last takeover action, in milliseconds. */
+export const GLOW_MS = 5500;
+
 /**
  * The tools, on top of a helper that is started when the first one is used. Calls run one after
  * another: there is one mouse and one keyboard.
@@ -550,6 +553,8 @@ export function computer(o: ComputerOptions, io: ComputerIo): { call(name: strin
 		const r = await ask("activate", { pid: a.pid, ...(window ? { ref: window } : {}) });
 		if (!r.front) throw new Error(`${a.name} could not be brought to the front, so nothing was done in it. Another app may be holding the screen (a dialog, a full screen app). Tell your owner.`);
 	};
+	/** Lights up the full-display steering border on the display being operated. Best-effort: older or stand-in helpers without it are ignored. */
+	const glow = (target: { pid?: number; x?: number; y?: number; ms?: number }) => ask("glow", { ...target, ms: target.ms ?? GLOW_MS }).catch(() => {});
 	/** That a point on the screen is in the app that was named, and what is there. */
 	const landsIn = async (a: AppInfo, at: { x: number; y: number }) => {
 		const there = await ask("at", at);
@@ -618,6 +623,7 @@ export function computer(o: ComputerOptions, io: ComputerIo): { call(name: strin
 			} catch (e) {
 				throw new Error(`${a.name} ${was}, but it could not be brought to the front. ${(await explain(e)).message}`);
 			}
+			if (!answersHere(a)) await glow({ pid: a.pid });
 			// Its windows are listed where macOS lets pine see them; where not, the next call says what is missing.
 			const all = await windowsOf(a).catch(() => undefined);
 			return `${a.name} ${was} and is in front${a.name.toLowerCase() === name.toLowerCase() ? "" : ` (you asked for "${name}"; in other calls either name works)`}.${all ? ` ${all.length ? `${all.length === 1 ? "Window" : "Windows"}: ${all.map(windowLine).join(", ")}` : "It has no window open"}.` : ""} Read a window with app_snapshot${o.images === false ? "" : ", or look at it with app_screenshot"}.`;
@@ -644,6 +650,7 @@ export function computer(o: ComputerOptions, io: ComputerIo): { call(name: strin
 				// Nothing to press by name: click in its middle, as a person would.
 				await toFront(a);
 				await landsIn(a, { x: r.x, y: r.y });
+				await glow({ pid: a.pid, x: r.x, y: r.y });
 				await ask("click", { x: r.x, y: r.y, pid: a.pid });
 				return `Clicked the ${called(it)} in ${a.name}. Take a new app_snapshot to see what changed.`;
 			}
@@ -662,6 +669,7 @@ export function computer(o: ComputerOptions, io: ComputerIo): { call(name: strin
 				// A field that cannot be written into directly: click it, select what is there, type over it.
 				await toFront(a);
 				await landsIn(a, { x: r.x, y: r.y });
+				await glow({ pid: a.pid, x: r.x, y: r.y, ms: Math.max(GLOW_MS, [...args.text].length * 10 + GLOW_MS) });
 				await ask("click", { x: r.x, y: r.y, pid: a.pid });
 				await ask("key", { key: "a", mods: modsFor(await system(), ["cmd"]), pid: a.pid });
 				await ask("type", { text: args.text, pid: a.pid });
@@ -694,6 +702,7 @@ export function computer(o: ComputerOptions, io: ComputerIo): { call(name: strin
 			if (entry.submenu) return `"${names.join(" > ")}" in ${a.name} holds:\n${show(items) || "(nothing)"}`;
 			if (entry.disabled) throw new Error(`"${names.join(" > ")}" is not available right now (it is greyed out). Something has to be selected or open first.`);
 			await find(args, true);
+			await glow({ pid: a.pid });
 			const r = await ask("press", { ref: entry.ref });
 			return `Picked "${names.join(" > ")}" in ${a.name}.${r.unsure ? " The app has not answered yet, which often means a dialog has opened." : ""}`;
 		},
@@ -742,6 +751,7 @@ export function computer(o: ComputerOptions, io: ComputerIo): { call(name: strin
 			const there = await landsIn(a, at);
 			const count = Math.max(1, Math.min(3, Math.round(Number(args.count) || 1)));
 			const right = args.button === "right";
+			await glow({ pid: a.pid, ...at });
 			await ask("click", { ...at, count, button: right ? "right" : "left", pid: a.pid });
 			return `${right ? "Right-clicked" : count === 2 ? "Double-clicked" : count === 3 ? "Triple-clicked" : "Clicked"}${there.role ? ` the ${called(there)}` : ""} at ${Math.round(Number(args.x))}, ${Math.round(Number(args.y))} in ${a.name}. Take a new app_screenshot to see what changed.`;
 		},
@@ -753,6 +763,7 @@ export function computer(o: ComputerOptions, io: ComputerIo): { call(name: strin
 			await toFront(a, picture?.ref);
 			await landsIn(a, from);
 			await landsIn(a, to);
+			await glow({ pid: a.pid, ...from });
 			await ask("drag", { ...from, x2: to.x, y2: to.y, pid: a.pid });
 			return `Dragged from ${Math.round(Number(args.x))}, ${Math.round(Number(args.y))} to ${Math.round(Number(args.to_x))}, ${Math.round(Number(args.to_y))} in ${a.name}. Take a new app_screenshot to see what changed.`;
 		},
@@ -766,6 +777,7 @@ export function computer(o: ComputerOptions, io: ComputerIo): { call(name: strin
 			if (!d) throw new Error("direction is up, down, left or right.");
 			await toFront(a, picture?.ref);
 			await landsIn(a, at);
+			await glow({ pid: a.pid, ...at });
 			await ask("scroll", { ...at, ...d, pid: a.pid });
 			return `Scrolled ${args.direction} by ${lines} lines in ${a.name}. Take a new app_screenshot to see where you are.`;
 		},
@@ -774,6 +786,7 @@ export function computer(o: ComputerOptions, io: ComputerIo): { call(name: strin
 			const a = await find(args, true);
 			if (typeof args.text !== "string" || !args.text) throw new Error("Say what to type: text is the text.");
 			await toFront(a);
+			await glow({ pid: a.pid, ms: Math.max(GLOW_MS, [...args.text].length * 10 + GLOW_MS) });
 			// The keys are sent to this app and to no other, whatever comes to the front meanwhile.
 			await ask("type", { text: args.text, pid: a.pid }, 25_000);
 			return `Typed ${[...args.text].length} characters into ${a.name}.`;
@@ -785,6 +798,7 @@ export function computer(o: ComputerOptions, io: ComputerIo): { call(name: strin
 			const keys = parsed.map((k) => ({ ...k, mods: modsFor(on, k.mods) }));
 			const a = await find(args, true);
 			await toFront(a);
+			await glow({ pid: a.pid });
 			for (const k of keys) await ask("key", { ...k, pid: a.pid });
 			return `Pressed ${keys.map((k) => [...k.mods, k.key].join("+")).join(", then ")} in ${a.name}.`;
 		},

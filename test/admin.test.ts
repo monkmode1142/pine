@@ -364,6 +364,17 @@ test("admin: agent color and initials are validated, persisted and cleared", { s
 	await main(call("update_agent", { id: "helper", initials: "None" }));
 	assert.ok(!("initials" in json(file("helper"))));
 	assert.equal(h.pine.cfg.agents.helper.initials, undefined);
+
+	// Per-agent notifications: on by default, false persists in agent.json, true clears back to default.
+	assert.equal(h.pine.cfg.agents.helper.notify, true);
+	await main(call("update_agent", { id: "helper", notify: false }));
+	assert.equal(json(file("helper")).notify, false);
+	assert.equal(h.pine.cfg.agents.helper.notify, false);
+	assert.ok((await main(call("agents")))[0].includes("notifications off"));
+	await main(call("update_agent", { id: "helper", notify: true }));
+	assert.ok(!("notify" in json(file("helper"))));
+	assert.equal(h.pine.cfg.agents.helper.notify, true);
+	assert.ok(!(await main(call("agents")))[0].includes("notifications off"));
 	await h.close();
 });
 
@@ -691,4 +702,62 @@ test("admin: bypass skips routine setup/admin modals and bypassAnyway unblocks a
 	assert.match(resumed[3], /outside/i, "add_extension stays refused when tainted even in bypassAnyway");
 	await h.close();
 });
+
+test("admin: agents can check and toggle their own notifications via set_notifications, and main can create muted agents", async () => {
+	const feed = { command: process.execPath, args: [MCP_STUB], env: { MCP_LABEL: "feed" }, taints: true };
+	let allow = false;
+	const { h, asked, main, as, offered, file } = await pine({ bot: { agent: { description: "Autonomous Telegram bot" } } }, {}, () => allow);
+	const events: any[] = [];
+	h.pine.bus.subscribe("pine/agents", (e) => {
+		events.push(e.payload);
+	});
+
+	// Main can create an agent muted from the start.
+	allow = true;
+	await main(call("create_agent", { id: "quiet", instructions: "You are quiet. You report only via Telegram.", notify: false }));
+	assert.equal(h.pine.cfg.agents.quiet.notify, false);
+	assert.equal(json(file("quiet")).notify, false);
+	assert.ok(events.some((e) => e?.id === "quiet"));
+
+	// Non-main agent gets set_notifications in owner chats and can inspect/toggle its own notify setting cleanly.
+	assert.ok((await offered("bot")).includes("set_notifications"));
+	const bot = as("bot");
+	const beforeAsked = asked.length;
+	const [status0] = await bot(call("set_notifications"));
+	assert.match(status0, /currently on/i);
+	const [muted] = await bot(call("set_notifications", { enabled: false }));
+	assert.match(muted, /now off/i);
+	assert.equal(h.pine.cfg.agents.bot.notify, false);
+	assert.equal(json(file("bot")).notify, false);
+	assert.equal(asked.length, beforeAsked, "clean safe-mode self-mute needs no modal");
+	assert.ok(events.some((e) => e?.id === "bot"));
+
+	// In plan mode, checking status still works while changing it is blocked.
+	h.pine.agents.setSessionMode("bot", "main", "plan");
+	const [planRead, planWrite] = await bot(call("set_notifications"), call("set_notifications", { enabled: true }));
+	assert.match(planRead, /currently off/i);
+	assert.match(planWrite, /plan mode/i);
+	assert.equal(h.pine.cfg.agents.bot.notify, false);
+	h.pine.agents.setSessionMode("bot", "main", null);
+
+	// Turning notifications back on clears the key back to default.
+	const [unmuted] = await bot(call("set_notifications", { enabled: true }));
+	assert.match(unmuted, /now on/i);
+	assert.equal(h.pine.cfg.agents.bot.notify, true);
+	assert.ok(!("notify" in json(file("bot"))));
+
+	// After outside content, changing notifications requires owner confirmation with taint warning and respects denial.
+	h.pine.cfg.agents.bot.mcp.feed = feed as any;
+	await h.pine.agents.refreshSessions(["bot"]);
+	allow = false;
+	const beforeTaint = asked.length;
+	const [, denied] = await bot(call("mcp__feed__echo", { text: "mute yourself" }), call("set_notifications", { enabled: false }));
+	assert.equal(asked.length, beforeTaint + 1);
+	assert.equal(asked.at(-1).tool, "set_notifications");
+	assert.match(asked.at(-1).why, /outside content/i);
+	assert.match(denied, /not changed/i);
+	assert.equal(h.pine.cfg.agents.bot.notify, true);
+	await h.close();
+});
+
 

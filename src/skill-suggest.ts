@@ -14,6 +14,7 @@ export interface SkillEntry {
 	scope: "local" | "agent" | "global";
 	agent?: string;
 	session?: string;
+	agents?: string[];
 	fromExtension?: string;
 	argumentHint?: string;
 }
@@ -33,7 +34,7 @@ const SCOPE_ORDER: Record<SkillEntry["scope"], number> = { local: 0, agent: 1, g
 /** Skills active for one conversation, nearest scope first; distinct extensions keep their own entries under their namespace. */
 export function activeSkillsFor(all: SkillEntry[], agent: string, session: string): SkillEntry[] {
 	const relevant = all
-		.filter((s) => s.scope === "global" || (s.agent === agent && (s.scope === "agent" || s.session === session)))
+		.filter((s) => (s.scope === "global" && (!s.agents || s.agents.includes(agent))) || (s.agent === agent && (s.scope === "agent" || s.session === session)))
 		.sort((a, b) => SCOPE_ORDER[a.scope] - SCOPE_ORDER[b.scope] || Number(Boolean(a.fromExtension)) - Number(Boolean(b.fromExtension)) || a.name.localeCompare(b.name));
 	const seen = new Set<string>();
 	const out: SkillEntry[] = [];
@@ -152,4 +153,360 @@ export function searchSkillsForSlash(skills: SkillEntry[], query: string): Skill
 	const contains = sorted.filter((s) => !s.name.toLowerCase().startsWith(q) && (s.name.toLowerCase().includes(q) || (s.fromExtension ?? "").toLowerCase().includes(q)));
 	const seen = new Set<string>();
 	return [...prefix, ...contains].map(skillLeaf).filter((item) => (seen.has(item.value) ? false : (seen.add(item.value), true)));
+}
+
+export interface CommandHint {
+	name: string;
+	hint?: string;
+}
+
+export interface GhostInput {
+	/** Full composer text (caret assumed to be at the end). */
+	text: string;
+	/** Active skills for the current conversation. */
+	skills: SkillEntry[];
+	/** Built-in slash commands with optional CLI argument hints. */
+	commands?: readonly CommandHint[];
+	/** Currently highlighted (or top) popup suggestion while the slash menu is open. */
+	activeSuggestion?: SkillSuggestion;
+	/** Past inputs in chronological order (oldest first, newest last). */
+	history?: readonly string[];
+}
+
+export interface GhostSuggestion {
+	/** Shadow text shown right after the typed text at the caret. */
+	suffix: string;
+	/** Full replacement text when accepted with Tab or ArrowRight; omitted for passive hints. */
+	accept?: string;
+	/** What produced the ghost suggestion. */
+	source: "command" | "option" | "hint" | "history";
+}
+
+interface HintSlot {
+	raw: string;
+	kind: "flag" | "choice" | "subcommand" | "placeholder";
+	optional: boolean;
+	options: string[];
+	flagNames?: string[];
+	valueSlot?: HintSlot;
+	subcommand?: string;
+	innerSlots?: HintSlot[];
+}
+
+type ParsedHint = { structured: false; raw: string } | { structured: true; slots: HintSlot[] };
+
+const isLiteralOption = (s: string): boolean => Boolean(s) && /^[a-z0-9._-]+$/i.test(s);
+
+/** Split a string on a single-character separator only outside `[...]` and `<...>` brackets. */
+function splitTopLevel(input: string, sep: string): string[] {
+	const parts: string[] = [];
+	let depthSq = 0;
+	let depthAn = 0;
+	let start = 0;
+	for (let i = 0; i < input.length; i++) {
+		const ch = input[i];
+		if (ch === "[") depthSq++;
+		else if (ch === "]" && depthSq > 0) depthSq--;
+		else if (ch === "<") depthAn++;
+		else if (ch === ">" && depthAn > 0) depthAn--;
+		else if (ch === sep && depthSq === 0 && depthAn === 0) {
+			parts.push(input.slice(start, i));
+			start = i + 1;
+		}
+	}
+	parts.push(input.slice(start));
+	return parts;
+}
+
+/** Tokenize a CLI hint into top-level `[...]`, `<...>`, or bare tokens; returns `undefined` on unbalanced brackets. */
+function tokenizeHint(hint: string): string[] | undefined {
+	const tokens: string[] = [];
+	let i = 0;
+	while (i < hint.length) {
+		while (i < hint.length && /\s/.test(hint[i])) i++;
+		if (i >= hint.length) break;
+		const ch = hint[i];
+		if (ch === "[" || ch === "<") {
+			const open = ch;
+			const close = ch === "[" ? "]" : ">";
+			let depth = 0;
+			const start = i;
+			while (i < hint.length) {
+				if (hint[i] === open) depth++;
+				else if (hint[i] === close) {
+					depth--;
+					if (depth === 0) {
+						i++;
+						break;
+					}
+				}
+				i++;
+			}
+			if (depth !== 0) return undefined;
+			tokens.push(hint.slice(start, i));
+		} else {
+			const start = i;
+			while (i < hint.length && !/\s/.test(hint[i])) i++;
+			tokens.push(hint.slice(start, i));
+		}
+	}
+	return tokens;
+}
+
+/** First whitespace index outside `[...]` and `<...>`, or `-1` if none. */
+function firstTopLevelSpace(input: string): number {
+	let depthSq = 0;
+	let depthAn = 0;
+	for (let i = 0; i < input.length; i++) {
+		const ch = input[i];
+		if (ch === "[") depthSq++;
+		else if (ch === "]" && depthSq > 0) depthSq--;
+		else if (ch === "<") depthAn++;
+		else if (ch === ">" && depthAn > 0) depthAn--;
+		else if (/\s/.test(ch) && depthSq === 0 && depthAn === 0) return i;
+	}
+	return -1;
+}
+
+function parseSlot(raw: string): HintSlot {
+	const optional = raw.startsWith("[") && raw.endsWith("]");
+	const required = raw.startsWith("<") && raw.endsWith(">");
+	const inner = (optional || required ? raw.slice(1, -1) : raw).trim();
+
+	// Flag slot: `[--worktree]`, `[--worktree|-w]`, `[--env=staging|prod]`, `[--base <branch>]`, `--dry-run`.
+	if (inner.startsWith("-")) {
+		const ws = firstTopLevelSpace(inner);
+		if (ws > 0) {
+			const head = inner.slice(0, ws).trim();
+			const tail = inner.slice(ws).trim();
+			const flagNames = head.split("|").map((s) => s.trim()).filter((s) => s.startsWith("-"));
+			const tailTokens = tokenizeHint(tail);
+			const valueSlot = tailTokens?.length === 1 ? parseSlot(tailTokens[0]) : undefined;
+			return { raw, kind: "flag", optional, options: flagNames, flagNames, ...(valueSlot ? { valueSlot } : {}) };
+		}
+		const eq = inner.indexOf("=");
+		if (eq > 0) {
+			const flagPart = inner.slice(0, eq).trim();
+			const valPart = inner.slice(eq + 1).trim();
+			const wrapped = (valPart.startsWith("<") && valPart.endsWith(">")) || (valPart.startsWith("[") && valPart.endsWith("]"));
+			const unwrapped = wrapped ? valPart.slice(1, -1).trim() : valPart;
+			const parts = splitTopLevel(unwrapped, "|").map((s) => s.trim());
+			const options =
+				parts.length > 1
+					? parts.filter(isLiteralOption).map((v) => `${flagPart}=${v}`)
+					: wrapped || !isLiteralOption(unwrapped)
+						? [`${flagPart}=`]
+						: [`${flagPart}=${unwrapped}`];
+			return { raw, kind: "flag", optional, options, flagNames: [flagPart] };
+		}
+		const alts = splitTopLevel(inner, "|").map((s) => s.trim()).filter((s) => s.startsWith("-"));
+		return { raw, kind: "flag", optional, options: alts, flagNames: alts };
+	}
+
+	// Choice / enum slot: `[auto|safe|plan]`, `[name | -]`, `<json|yaml>`.
+	const choices = splitTopLevel(inner, "|").map((s) => s.trim());
+	if (choices.length > 1) {
+		const options = choices.filter(isLiteralOption);
+		return { raw, kind: options.length ? "choice" : "placeholder", optional, options };
+	}
+
+	// Nested subcommand slot: `[login [name]]`, `[add <url>]`.
+	if (optional) {
+		const sub = /^([a-z0-9._-]+)\s+([\[<].*)$/i.exec(inner);
+		if (sub) {
+			const innerParsed = parseArgumentHint(sub[2]);
+			if (innerParsed.structured) {
+				return { raw, kind: "subcommand", optional, options: [sub[1]], subcommand: sub[1], innerSlots: innerParsed.slots };
+			}
+		}
+	}
+
+	return { raw, kind: "placeholder", optional, options: [] };
+}
+
+/**
+ * Parse an `argument-hint` string into CLI slots when it uses standard bracket/flag syntax
+ * (`[--flag]`, `[a|b]`, `<arg>`), or mark it as a free-text hint otherwise.
+ */
+export function parseArgumentHint(hint: string): ParsedHint {
+	const raw = hint.trim();
+	if (!raw) return { structured: false, raw: "" };
+	const tokens = tokenizeHint(raw);
+	if (!tokens?.length) return { structured: false, raw };
+	const looksStructured = tokens.every((t) => (t.startsWith("[") && t.endsWith("]")) || (t.startsWith("<") && t.endsWith(">")) || t.startsWith("-"));
+	if (!looksStructured) return { structured: false, raw };
+	return { structured: true, slots: tokens.map(parseSlot) };
+}
+
+/** Resolve the active skill invoked by a leading `/skill:<name>` or `/skill:<pack>:<name>` token. */
+export function findSkillForInvocation(skills: readonly SkillEntry[], token: string): SkillEntry | undefined {
+	const m = /^\/skill:([^\s]+)$/i.exec(token.trim());
+	if (!m || m[1].endsWith(":")) return undefined;
+	const rest = m[1];
+	const colon = rest.indexOf(":");
+	if (colon >= 0) {
+		const packQ = rest.slice(0, colon).toLowerCase();
+		const nameQ = rest.slice(colon + 1).toLowerCase();
+		if (!nameQ) return undefined;
+		return (
+			skills.find((s) => s.fromExtension?.toLowerCase() === packQ && s.name.toLowerCase() === nameQ) ??
+			skills.find((s) => s.fromExtension?.toLowerCase().startsWith(packQ) && s.name.toLowerCase() === nameQ)
+		);
+	}
+	const nameQ = rest.toLowerCase();
+	return skills.find((s) => !s.fromExtension && s.name.toLowerCase() === nameQ) ?? skills.find((s) => s.name.toLowerCase() === nameQ);
+}
+
+/** Match the most recent single-line history entry starting with `text` (case-insensitive). */
+function matchHistory(text: string, history?: readonly string[]): GhostSuggestion | undefined {
+	if (!history?.length) return undefined;
+	const lower = text.toLowerCase();
+	for (let i = history.length - 1; i >= 0; i--) {
+		const h = history[i];
+		if (!h || h.includes("\n") || h.length <= text.length) continue;
+		if (!h.toLowerCase().startsWith(lower)) continue;
+		const suffix = h.slice(text.length);
+		if (!suffix.trim()) continue;
+		return { suffix, accept: text + suffix, source: "history" };
+	}
+	return undefined;
+}
+
+/**
+ * Compute an inline shadow (ghost) suggestion for the composer:
+ *   - On `/` commands and `/skill:` invocations:
+ *     1. Prefix suffix of the active popup suggestion while typing the command / skill name.
+ *     2. Most recent matching history entry after a space (zsh-autosuggestions style).
+ *     3. Token-by-token option completion or remaining shadow hint parsed from `argument-hint`.
+ *   - On regular single-line prompts (2+ non-space chars):
+ *     Most recent matching prompt from session history (zsh-autosuggestions style).
+ */
+export function ghostSuggestion({ text, skills, commands, activeSuggestion, history }: GhostInput): GhostSuggestion | undefined {
+	if (!text || text.includes("\n") || text.startsWith("//")) return undefined;
+
+	if (!text.startsWith("/")) {
+		if (text.trim().length < 2) return undefined;
+		return matchHistory(text, history);
+	}
+
+	// While the slash menu is open, keep inline ghost aligned with the highlighted menu item.
+	if (activeSuggestion) {
+		const full = `/${activeSuggestion.value}`;
+		if (full.toLowerCase().startsWith(text.toLowerCase()) && full.length > text.length) {
+			return {
+				suffix: full.slice(text.length),
+				accept: activeSuggestion.submenu ? full : `${full} `,
+				source: "command",
+			};
+		}
+		return undefined;
+	}
+
+	const spaceIdx = text.search(/\s/);
+	if (spaceIdx < 0) return undefined;
+
+	// History prefix match (newest first), matching zsh-autosuggestions on any `/` or `/skill:` line.
+	const fromHistory = matchHistory(text, history);
+	if (fromHistory) return fromHistory;
+
+	const firstToken = text.slice(0, spaceIdx);
+	const rest = text.slice(spaceIdx);
+	const hint = /^\/skill:/i.test(firstToken)
+		? findSkillForInvocation(skills, firstToken)?.argumentHint
+		: commands?.find((c) => c.name.toLowerCase() === firstToken.slice(1).toLowerCase())?.hint;
+	if (!hint) return undefined;
+
+	const parsed = parseArgumentHint(hint);
+	const trailingSpace = /\s$/.test(rest);
+	const words = rest.trim() ? rest.trim().split(/\s+/) : [];
+	const committed = trailingSpace ? words : words.slice(0, -1);
+	const current = trailingSpace ? "" : (words.at(-1) ?? "");
+
+	if (!parsed.structured) {
+		// Free-text hints only show right after the first space, before the user starts typing prose.
+		return committed.length === 0 && current === "" && parsed.raw ? { suffix: parsed.raw, source: "hint" } : undefined;
+	}
+
+	// Preserve original slot ordering while allowing flags to be provided in any order.
+	interface IndexedSlot {
+		order: number;
+		slot: HintSlot;
+	}
+	let remainingFlags: IndexedSlot[] = [];
+	let remainingPos: IndexedSlot[] = [];
+	parsed.slots.forEach((slot, order) => {
+		if (slot.kind === "flag") remainingFlags.push({ order, slot });
+		else remainingPos.push({ order, slot });
+	});
+
+	let pendingFlagValue: HintSlot | undefined;
+	for (const tok of committed) {
+		const tokLower = tok.toLowerCase();
+		if (pendingFlagValue) {
+			pendingFlagValue = undefined;
+			continue;
+		}
+		const flagIdx = remainingFlags.findIndex(({ slot }) =>
+			slot.flagNames?.some((f) => {
+				const fl = f.toLowerCase();
+				return tokLower === fl || tokLower.startsWith(`${fl}=`);
+			}),
+		);
+		if (flagIdx >= 0) {
+			const matched = remainingFlags.splice(flagIdx, 1)[0].slot;
+			if (matched.valueSlot && !tok.includes("=")) pendingFlagValue = matched.valueSlot;
+			continue;
+		}
+		if (tok.startsWith("-")) continue;
+		if (!remainingPos.length) continue;
+		const head = remainingPos[0];
+		if (head.slot.kind === "subcommand" && head.slot.subcommand?.toLowerCase() === tokLower) {
+			remainingPos.shift();
+			const inner = head.slot.innerSlots ?? [];
+			const innerPos: IndexedSlot[] = [];
+			inner.forEach((slot, idx) => {
+				const entry = { order: head.order + (idx + 1) * 0.01, slot };
+				if (slot.kind === "flag") remainingFlags.push(entry);
+				else innerPos.push(entry);
+			});
+			remainingPos = [...innerPos, ...remainingPos];
+			continue;
+		}
+		// Skip an optional choice slot when the typed token doesn't match any of its literals and a follow-up slot exists.
+		if (head.slot.optional && head.slot.kind === "choice" && !head.slot.options.some((o) => o.toLowerCase() === tokLower) && remainingPos.length > 1) {
+			remainingPos.splice(0, 2);
+			continue;
+		}
+		remainingPos.shift();
+	}
+
+	if (!current) {
+		const ordered = [...remainingFlags, ...remainingPos].sort((a, b) => a.order - b.order).map((x) => x.slot.raw);
+		const parts = pendingFlagValue ? [pendingFlagValue.raw, ...ordered] : ordered;
+		return parts.length ? { suffix: parts.join(" "), source: "hint" } : undefined;
+	}
+
+	const candidates: string[] = [];
+	if (pendingFlagValue) {
+		candidates.push(...pendingFlagValue.options);
+	} else if (current.startsWith("-")) {
+		candidates.push(...remainingFlags.flatMap((x) => x.slot.options));
+		if (remainingPos[0]) candidates.push(...remainingPos[0].slot.options.filter((o) => o.startsWith("-")));
+	} else {
+		if (remainingPos[0]) candidates.push(...remainingPos[0].slot.options);
+		if (remainingPos[0]?.slot.optional && remainingPos[0].slot.kind === "choice" && remainingPos[1]) {
+			candidates.push(...remainingPos[1].slot.options);
+		}
+	}
+
+	const curLower = current.toLowerCase();
+	const match = candidates.find((opt) => opt.toLowerCase().startsWith(curLower) && opt.length > current.length);
+	if (!match) return undefined;
+	const suffix = match.slice(current.length);
+	const completed = text.slice(0, text.length - current.length) + match;
+	return {
+		suffix,
+		accept: match.endsWith("=") ? completed : `${completed} `,
+		source: "option",
+	};
 }
