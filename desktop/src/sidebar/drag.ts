@@ -15,6 +15,18 @@ let dragging: Held[] | undefined;
 
 export const dragActive = () => Boolean(dragging);
 
+/** Conversations currently held in an in-window sidebar drag (read-only view). */
+export const heldDrag = (): readonly Held[] | undefined => dragging;
+
+/** Consume the held sidebar drag on drop outside the sidebar (e.g. onto the composer). */
+export function takeDrag(): Held[] | undefined {
+	const held = dragging;
+	if (!held) return undefined;
+	dragging = undefined;
+	store.clearSelection();
+	return held;
+}
+
 /**
  * A drag of conversations starts: what is held is noted, and several are drawn as a count beside the pointer (with
  * `of`, the group they are dragged as: "Taxes · 3 conversations"). With nothing to hold (a group that is empty), no
@@ -24,7 +36,7 @@ export function startDrag(e: ReactDragEvent, held: Held[], title: string, of?: s
 	if (!held.length) return e.preventDefault();
 	dragging = held;
 	const said = of ? `${of} · ${plural(held.length, "conversation")}` : held.length > 1 ? plural(held.length, "conversation") : title;
-	e.dataTransfer.effectAllowed = "move";
+	e.dataTransfer.effectAllowed = "copyMove";
 	e.dataTransfer.setData("text/plain", said);
 	if (held.length < 2 && !of) return;
 	const ghost = document.createElement("div");

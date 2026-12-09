@@ -1,10 +1,11 @@
+import { ChevronDownIcon } from "lucide-react";
 import type { Meta, StoryObj } from "@storybook/react-vite";
 import { Button } from "@/components/ui/button";
 import type { AskedQuestion } from "../api.ts";
-import { AskedInFull, AskedLines, QuestionCard, QuestionsCard, QuestionTrace } from "./question-card.tsx";
+import { AskedInFull, AskedLines, FoldedQuestionBar, QuestionCard, QuestionsCard, QuestionTrace } from "./question-card.tsx";
 
 // A question put to the owner, and the line it folds into once answered:
-// pine's own (QuestionCard: its setup steps, a sign-in's choice above the composer) and an agent's (QuestionsCard, inline in the chat).
+// pine's own (QuestionCard: its setup steps, a sign-in's choice above the composer) and an agent's (QuestionsCard, collapsible above the composer).
 const meta = {
 	title: "Components/QuestionCard",
 	component: QuestionCard,
@@ -42,22 +43,35 @@ const database: AskedQuestion = { question: "Which database?", header: "Database
 const colors: AskedQuestion = { question: "Which colors should the theme use?", header: "Theme", multiSelect: true, options: [{ label: "green" }, { label: "blue" }, { label: "red" }] };
 const name: AskedQuestion = { question: "What should the new project be called?" };
 
-/** An agent's question, as its turn asked it: the options, the first the one it would pick, and Send. Send posts the label as the owner's message. */
+const fold = <Button variant="ghost" size="icon-xs" aria-label="Hide question"><ChevronDownIcon /></Button>;
+
+/** An agent's question, as its turn asked it: the options, the first the one it would pick, fold chevron, and Send. Send posts the label as the owner's message. */
 export const AgentAsks: Story = {
-	render: () => <QuestionsCard questions={[database]} from="main asks" onSend={() => {}} />,
+	render: () => <QuestionsCard questions={[database]} from="main asks" fold={fold} onSend={() => {}} />,
 };
 
-/** Several questions of one turn: one at a time, "1 / 3" at the top right, Previous, Skip and Next, Send on the last. A question without options says to answer by typing. Send posts one line per question answered, by its number ("Q1: the old one"). */
+/** Several questions of one turn: one at a time, "1 / 3" at the top right beside the fold chevron, Previous, Skip and Next, Send on the last. A question without options says to answer by typing. Send posts one line per question answered, by its number ("Q1: the old one"). */
 export const AgentAsksSeveral: Story = {
-	render: () => <QuestionsCard questions={[database, colors, name]} from="main asks" onSend={() => {}} />,
+	render: () => <QuestionsCard questions={[database, colors, name]} from="main asks" fold={fold} onSend={() => {}} />,
 };
 
 /** In a conversation that has read outside content: a quiet line says so. */
 export const AgentAsksAfterOutsideContent: Story = {
-	render: () => <QuestionsCard questions={[database]} from="main asks" outside onSend={() => {}} />,
+	render: () => <QuestionsCard questions={[database]} from="main asks" outside fold={fold} onSend={() => {}} />,
 };
 
-/** An agent's questions in the thread, numbered in their turn ("Q1 · ..."): one line each once answered, and in full (plain text) when question cards are turned off. Here a message steered into the turn answered the first, and the two asked after it keep their numbers. */
+/** Folded above the composer: shows the question, topic/count badge, who asks, and the choices or remaining topics so the owner can read the chat without losing sight of what is waiting. */
+export const Folded: Story = {
+	render: () => (
+		<div className="flex flex-col gap-3">
+			<FoldedQuestionBar from="main asks" questions={[database]} onExpand={() => {}} />
+			<FoldedQuestionBar from="main asks" questions={[database, colors, name]} onExpand={() => {}} />
+			<FoldedQuestionBar from="main asks" questions={[name]} onExpand={() => {}} />
+		</div>
+	),
+};
+
+/** An agent's questions in the thread, numbered in their turn ("Q1 · ..."): one line each while their card is open or once answered, and in full while the card is folded or turned off. Here a message steered into the turn answered the first, and the two asked after it keep their numbers. */
 export const AgentAskedInThread: Story = {
 	render: () => (
 		<div className="flex flex-col gap-4">

@@ -19,6 +19,7 @@
 import AppKit
 import ApplicationServices
 import Carbon.HIToolbox
+import QuartzCore
 
 struct Fail: Error {
 	let code: String
@@ -488,6 +489,7 @@ func pixels(_ file: URL) -> (Double, Double)? {
 func windowOwner(at p: CGPoint) -> pid_t? {
 	guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else { return nil }
 	for w in list {
+		if let num = (w[kCGWindowNumber as String] as? NSNumber)?.intValue, screenGlow.owns(windowNumber: num) { continue }
 		let layer = (w[kCGWindowLayer as String] as? NSNumber)?.intValue ?? 0
 		guard layer >= 0, ((w[kCGWindowAlpha as String] as? NSNumber)?.doubleValue ?? 1) > 0 else { continue }
 		guard let b = w[kCGWindowBounds as String] as? NSDictionary, let rect = CGRect(dictionaryRepresentation: b), rect.contains(p) else { continue }
@@ -527,6 +529,173 @@ func shrink(_ from: URL, to: URL, edge: Double, area: Double, keep: [CGRect] = [
 	guard CGImageDestinationFinalize(dest) else { throw Fail(code: "failed", message: "the picture could not be written") }
 	return (w, h)
 }
+
+// ---- full-display steering glow ------------------------------------------------------------------
+
+/**
+ * Pmndre green (#5de4c7) faded border drawn around the display pine is actively steering.
+ * Click-through, non-activating, above all apps and Spaces, and excluded from screen captures.
+ */
+final class GlowView: NSView {
+	override var isOpaque: Bool { return false }
+
+	override func draw(_ dirtyRect: NSRect) {
+		guard let ctx = NSGraphicsContext.current?.cgContext else { return }
+		let b = bounds
+		let w = b.width
+		let h = b.height
+		guard w > 4, h > 4 else { return }
+		ctx.clear(b)
+
+		let cs = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+		let r: CGFloat = 93.0 / 255.0
+		let g: CGFloat = 228.0 / 255.0
+		let bl: CGFloat = 199.0 / 255.0
+		let rgba = { (a: CGFloat) -> CGColor in CGColor(colorSpace: cs, components: [r, g, bl, a])! }
+		let colors = [rgba(0.34), rgba(0.12), rgba(0.0)] as CFArray
+		let locs: [CGFloat] = [0.0, 0.35, 1.0]
+		guard let grad = CGGradient(colorsSpace: cs, colors: colors, locations: locs) else { return }
+
+		let d = min(38.0, min(w, h) * 0.25)
+		// Four mitered trapezoids meet cleanly on 45-degree corner diagonals without double-stacking brightness.
+		let edges: [([CGPoint], CGPoint, CGPoint)] = [
+			([CGPoint(x: 0, y: h), CGPoint(x: w, y: h), CGPoint(x: w - d, y: h - d), CGPoint(x: d, y: h - d)], CGPoint(x: 0, y: h), CGPoint(x: 0, y: h - d)),
+			([CGPoint(x: 0, y: 0), CGPoint(x: w, y: 0), CGPoint(x: w - d, y: d), CGPoint(x: d, y: d)], CGPoint(x: 0, y: 0), CGPoint(x: 0, y: d)),
+			([CGPoint(x: 0, y: 0), CGPoint(x: 0, y: h), CGPoint(x: d, y: h - d), CGPoint(x: d, y: d)], CGPoint(x: 0, y: 0), CGPoint(x: d, y: 0)),
+			([CGPoint(x: w, y: 0), CGPoint(x: w, y: h), CGPoint(x: w - d, y: h - d), CGPoint(x: w - d, y: d)], CGPoint(x: w, y: 0), CGPoint(x: w - d, y: 0)),
+		]
+		for (pts, start, end) in edges {
+			ctx.saveGState()
+			ctx.beginPath()
+			ctx.addLines(between: pts)
+			ctx.closePath()
+			ctx.clip()
+			ctx.drawLinearGradient(grad, start: start, end: end, options: [])
+			ctx.restoreGState()
+		}
+
+		ctx.setStrokeColor(rgba(0.36))
+		ctx.setLineWidth(6.0)
+		ctx.stroke(b.insetBy(dx: 3.0, dy: 3.0))
+
+		ctx.setStrokeColor(rgba(0.92))
+		ctx.setLineWidth(2.5)
+		ctx.stroke(b.insetBy(dx: 1.25, dy: 1.25))
+	}
+}
+
+final class ScreenGlow {
+	private var window: NSPanel?
+	private var view: GlowView?
+	private var timer: Timer?
+	private var generation = 0
+
+	func owns(windowNumber: Int) -> Bool {
+		return window != nil && window!.windowNumber == windowNumber
+	}
+
+	private func pickScreen(pid: pid_t?, x: Double?, y: Double?) -> NSScreen? {
+		let screens = NSScreen.screens
+		guard !screens.isEmpty else { return nil }
+		let mainH = screens[0].frame.height
+		let screenAt = { (cx: Double, cy: Double) -> NSScreen? in
+			let pt = NSPoint(x: cx, y: mainH - cy)
+			return screens.first { $0.frame.contains(pt) }
+		}
+		if let x = x, let y = y, let s = screenAt(x, y) { return s }
+		if let pid = pid, pid > 0 {
+			for w in windowsOf(appElement(pid)) {
+				if (copy(w, "AXMinimized") as? Bool) == true { continue }
+				if let f = frame(w), f.width > 1, f.height > 1, let s = screenAt(Double(f.midX), Double(f.midY)) { return s }
+			}
+		}
+		return NSScreen.main ?? screens[0]
+	}
+
+	func show(pid: pid_t?, x: Double?, y: Double?, ms: Int) {
+		if ms <= 0 {
+			hide(immediate: true)
+			return
+		}
+		guard let screen = pickScreen(pid: pid, x: x, y: y) else { return }
+		let frame = screen.frame
+		let win: NSPanel
+		let v: GlowView
+		if let existing = window, let ev = view {
+			win = existing
+			v = ev
+			if win.frame != frame {
+				win.setFrame(frame, display: true)
+				v.frame = NSRect(origin: .zero, size: frame.size)
+				v.needsDisplay = true
+			}
+		} else {
+			win = NSPanel(contentRect: frame, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+			win.isOpaque = false
+			win.backgroundColor = .clear
+			win.hasShadow = false
+			win.hidesOnDeactivate = false
+			win.ignoresMouseEvents = true
+			win.level = .screenSaver
+			win.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
+			win.sharingType = .none
+			win.isReleasedWhenClosed = false
+			win.alphaValue = 0
+			v = GlowView(frame: NSRect(origin: .zero, size: frame.size))
+			v.wantsLayer = true
+			v.autoresizingMask = [.width, .height]
+			win.contentView = v
+			window = win
+			view = v
+		}
+		generation += 1
+		win.orderFrontRegardless()
+		if v.layer?.animation(forKey: "pinePulse") == nil {
+			let pulse = CABasicAnimation(keyPath: "opacity")
+			pulse.fromValue = 1.0
+			pulse.toValue = 0.74
+			pulse.duration = 1.15
+			pulse.autoreverses = true
+			pulse.repeatCount = .infinity
+			pulse.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+			v.layer?.add(pulse, forKey: "pinePulse")
+		}
+		NSAnimationContext.runAnimationGroup { ctx in
+			ctx.duration = 0.18
+			win.animator().alphaValue = 1.0
+		}
+		timer?.invalidate()
+		let gen = generation
+		timer = Timer.scheduledTimer(withTimeInterval: Double(ms) / 1000.0, repeats: false) { [weak self] _ in
+			guard let self = self, self.generation == gen else { return }
+			self.hide(immediate: false)
+		}
+	}
+
+	func hide(immediate: Bool) {
+		timer?.invalidate()
+		timer = nil
+		guard let win = window else { return }
+		generation += 1
+		let gen = generation
+		if immediate {
+			view?.layer?.removeAnimation(forKey: "pinePulse")
+			win.alphaValue = 0
+			win.orderOut(nil)
+			return
+		}
+		NSAnimationContext.runAnimationGroup({ ctx in
+			ctx.duration = 0.42
+			win.animator().alphaValue = 0.0
+		}, completionHandler: { [weak self] in
+			guard let self = self, self.generation == gen else { return }
+			self.view?.layer?.removeAnimation(forKey: "pinePulse")
+			win.orderOut(nil)
+		})
+	}
+}
+
+let screenGlow = ScreenGlow()
 
 // ---- the demo window -----------------------------------------------------------------------------
 
@@ -950,6 +1119,14 @@ func handle(_ cmd: String, _ p: [String: Any]) throws -> [String: Any] {
 		r["w"] = Double(area.width)
 		r["h"] = Double(area.height)
 		return r
+
+	case "glow":
+		let pid = (p["pid"] as? Int).map { pid_t($0) }
+		let x = (p["x"] as? NSNumber)?.doubleValue
+		let y = (p["y"] as? NSNumber)?.doubleValue
+		let ms = (p["ms"] as? Int) ?? 5500
+		screenGlow.show(pid: pid, x: x, y: y, ms: ms)
+		return [:]
 
 	default:
 		throw Fail(code: "failed", message: "unknown command \(cmd)")

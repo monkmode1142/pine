@@ -6,6 +6,7 @@ import type { PineConfig } from "./config.ts";
 import type { Bus, Kv, TaskStore } from "./store.ts";
 import type { Task } from "./types.ts";
 import type { SentQuote } from "./quotes.ts";
+import { type SentReference, stripReferencesNote } from "./references.ts";
 import { errText, type Logger } from "./util.ts";
 
 // Taking back the owner's last message: what is kept so that it can be done, and the two parts of
@@ -86,6 +87,7 @@ export interface UndoResult {
 	/** The message as the owner wrote it. */
 	prompt: string;
 	quotes?: SentQuote[];
+	references?: SentReference[];
 	body?: string;
 	/** How many running tasks were stopped first. */
 	stopped: number;
@@ -106,7 +108,7 @@ export interface UndoResult {
 	 * With `to`: the later messages that still waited their turn and were withdrawn with it, oldest first. Nothing
 	 * a redo brings back holds them, so they are handed back to the owner here, as they wrote them.
 	 */
-	withdrawn?: Array<{ prompt: string; quotes?: SentQuote[]; body?: string }>;
+	withdrawn?: Array<{ prompt: string; quotes?: SentQuote[]; references?: SentReference[]; body?: string }>;
 }
 
 export interface TurnView {
@@ -125,15 +127,22 @@ const KEEP_UNDONE = 20;
  * A message the owner typed into a conversation: the only thing undo takes back. Not one that
  * was steered into a running task: that is part of the task's turn and has no run of its own.
  */
-export const ownerMessage = (t: Task) => t.kind === "prompt" && t.meta.trust === "owner" && t.parent === undefined && !t.session.startsWith("_t") && !t.session.endsWith("~u") && !t.meta.label?.startsWith("steered into");
+export const ownerMessage = (t: Task) => t.kind === "prompt" && t.meta.trust === "owner" && t.parent === undefined && !t.session.startsWith("_t") && !t.session.endsWith("~u") && t.meta.steered === undefined && !t.meta.label?.startsWith("steered into");
 
 /** The message without what pine added to it at the time. */
-export const typed = (prompt: string) => prompt.replace(/\n\n\[files attached by your owner, saved in your workspace: [^\]]*\]$/, "");
+export const typed = (prompt: string) =>
+	stripReferencesNote(prompt)
+		.replace(/\n\n\[your owner points at [^\]]*\]$/, "")
+		.replace(/(?:\n\n)?\[files attached by your owner, saved in your workspace: [^\]]*\]$/, "");
 
 /** What the owner wrote, as a UI shows it: without the frame pine put around the first message of a goal or a swarm. */
 const wrote = (t: Task) => typed(t.meta.quotes?.length ? t.prompt : (t.meta.body ?? t.prompt));
 
-const quotesOf = (t: Task): { quotes?: SentQuote[]; body?: string } => (t.meta.quotes?.length ? { quotes: t.meta.quotes, body: typed(t.meta.body ?? "") } : {});
+const quotesOf = (t: Task): { quotes?: SentQuote[]; references?: SentReference[]; body?: string } => ({
+	...(t.meta.quotes?.length ? { quotes: t.meta.quotes } : {}),
+	...(t.meta.references?.length ? { references: t.meta.references } : {}),
+	...(t.meta.quotes?.length || t.meta.references?.length ? { body: typed(t.meta.body ?? "") } : {}),
+});
 
 const tally = (root: string, files: FileChange[], left: string[]): Restored => ({
 	root,
@@ -519,7 +528,7 @@ export async function undoTo(h: UndoHost, agentId: string, key: string, to: numb
 		// The newest message is taken first, so `to` comes last; one older than it would be a step too far.
 		if (r.task <= to) return { ...r, stopped, restored, note: notes.size ? [...notes].join("; ") : undefined, taken, withdrawn: withdrawn.length ? withdrawn : undefined };
 		// A later message that had not started is kept nowhere a redo looks: it goes back to the owner with the answer.
-		if (r.waiting) withdrawn.unshift({ prompt: r.prompt, ...(r.quotes ? { quotes: r.quotes, body: r.body } : {}) });
+		if (r.waiting) withdrawn.unshift({ prompt: r.prompt, ...(r.quotes ? { quotes: r.quotes, body: r.body } : {}), ...(r.references ? { references: r.references } : {}) });
 	}
 }
 

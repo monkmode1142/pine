@@ -1,8 +1,8 @@
-import { CheckIcon, EyeIcon, MessageCircleQuestionIcon, XIcon } from "lucide-react";
+import { CheckIcon, ChevronUpIcon, EyeIcon, MessageCircleQuestionIcon, XIcon } from "lucide-react";
 import { Trace, TraceDescription, TraceIcon, TraceLine, TraceTitle } from "@/components/ui/trace";
 import { createContext, useContext, useEffect, useId, useRef, useState } from "react";
 import { Badge } from "@/components/ui/badge";
-import { Item, ItemContent, ItemDescription, ItemGroup, ItemMedia, ItemTitle } from "@/components/ui/item";
+import { Item, ItemActions, ItemContent, ItemDescription, ItemGroup, ItemMedia, ItemTitle } from "@/components/ui/item";
 import {
 	Questionnaire,
 	QuestionnaireActions,
@@ -48,15 +48,17 @@ export function QuestionTrace({ question, answer, answered, by, ...props }: Reac
 }
 
 /**
- * Where a card above the composer sits: a stock `ScrollArea` with this class. In a short pane (a split
- * view, a small window) it gets what the thread and the composer leave and scrolls inside, so that the
- * composer is never pushed out of the pane; the column under the thread is a flex column down to it,
- * whose gap stands it apart from the composer. A cut option fades out (stock `scroll-fade-y` on the
- * viewport) rather than ending at a hard edge. The viewport clips what it holds, a field's focus ring
- * too: it is padded by the ring's width (stock `ring-3`), and the slot reaches out by as much, so
- * that the card keeps the column's edges and its ring is whole.
+ * Where a card above the composer sits: a stock `ScrollArea` with this class. Capped at 45dvh
+ * (up to 28rem) so that even on a short window or split pane the thread above stays visible while
+ * long option lists scroll inside, and the composer is never pushed out of the pane. A cut option
+ * fades out (stock `scroll-fade-y` on the viewport) rather than ending at a hard edge. The viewport
+ * clips what it holds, a field's focus ring too: it is padded by the ring's width (stock `ring-3`),
+ * and the slot reaches out by as much, so that the card keeps the column's edges and its ring is whole.
  */
-export const COMPOSER_QUESTION = "-m-[3px] flex min-h-0 min-w-0 flex-col *:data-[slot=scroll-area-viewport]:p-[3px] *:data-[slot=scroll-area-viewport]:scroll-fade-y";
+export const COMPOSER_QUESTION = "-m-[3px] flex max-h-[min(28rem,45dvh)] min-h-0 min-w-0 flex-col *:data-[slot=scroll-area-viewport]:p-[3px] *:data-[slot=scroll-area-viewport]:scroll-fade-y";
+
+/** Scroll container inside a framed `Card` above the composer: caps height and preserves top/bottom focus rings. */
+export const COMPOSER_QUESTION_CARD_SCROLL = "-my-[3px] flex max-h-[min(28rem,45dvh)] min-h-0 min-w-0 flex-col *:data-[slot=scroll-area-viewport]:py-[3px] *:data-[slot=scroll-area-viewport]:scroll-fade-y";
 
 /** One answer a question offers: a label, and a line that says what it means. */
 export interface QuestionCardOption {
@@ -279,7 +281,7 @@ export function answerText(questions: AskedQuestion[], picked: number[][], numbe
 }
 
 /**
- * The questions an agent's latest turn asked, inline in the conversation thread: shadcn's
+ * The questions an agent's latest turn asked, docked above the composer of its conversation: shadcn's
  * `Questionnaire` with one item per question, in the order they were asked, laid out flat as
  * `QuestionCard` is. Each item: the question as its title, its few words and who asks as its
  * description, its options as rows. Several go one by one with Previous, Skip and Next, and stock
@@ -291,7 +293,7 @@ export function answerText(questions: AskedQuestion[], picked: number[][], numbe
  * question without options says to answer by typing. With `outside`, a quiet line says that the
  * conversation has read outside content, which the questions may come from.
  */
-export function QuestionsCard({ questions, numbers, from, outside, autoFocus, onSend }: {
+export function QuestionsCard({ questions, numbers, from, outside, autoFocus, fold, onSend }: {
 	questions: AskedQuestion[];
 	/** Each question's number in its turn (`questionNumbers`), which the answer names; by default their order here. */
 	numbers?: number[];
@@ -301,6 +303,8 @@ export function QuestionsCard({ questions, numbers, from, outside, autoFocus, on
 	outside?: boolean;
 	/** Takes the keyboard as it is shown: the arrows then reach the options, and a digit picks. */
 	autoFocus?: boolean;
+	/** The button that folds the card away, at the top right beside the progress. */
+	fold?: React.ReactNode;
 	onSend: (text: string) => void;
 }) {
 	const several = questions.length > 1;
@@ -311,7 +315,7 @@ export function QuestionsCard({ questions, numbers, from, outside, autoFocus, on
 	// Only as it is shown: the turn goes on after it asked, and the card is drawn again while the owner types below.
 	const [focusFirst] = useState(autoFocus);
 	useEffect(() => {
-		// Without scrolling: keeps the reader's scroll position untouched when they scrolled up to read earlier messages.
+		// Without scrolling: in a short pane the card's slot would otherwise start scrolled, its top cut and faded.
 		if (focusFirst) first.current?.focus({ preventScroll: true });
 	}, [focusFirst]);
 	const lone = !several && !questions[0]?.options?.length;
@@ -319,7 +323,7 @@ export function QuestionsCard({ questions, numbers, from, outside, autoFocus, on
 		<Questionnaire
 			defaultItem="q0"
 			shortcuts="numbers"
-			className={cn(several && "relative")}
+			className={cn((several || fold) && "relative")}
 			onItemChange={(name) => setCurrent(Number(name.slice(1)) || 0)}
 			onSubmit={(e) => {
 				e.preventDefault();
@@ -328,16 +332,19 @@ export function QuestionsCard({ questions, numbers, from, outside, autoFocus, on
 				if (text) onSend(text);
 			}}
 		>
-			{several ? (
+			{several || fold ? (
 				<div className="absolute end-0 top-0 flex items-center gap-2">
-					<QuestionnaireProgress className="min-w-0">
-						{current + 1} / {questions.length}
-					</QuestionnaireProgress>
+					{several ? (
+						<QuestionnaireProgress className="min-w-0">
+							{current + 1} / {questions.length}
+						</QuestionnaireProgress>
+					) : null}
+					{fold}
 				</div>
 			) : null}
 			{questions.map((q, i) => (
 				<QuestionnaireItem key={i} ref={i === 0 ? first : undefined} name={`q${i}`} multiple={q.multiSelect} aria-labelledby={`${id}-${i}`} onStatusChange={(status) => setAnswered((a) => Object.assign([...a], { [i]: status === "answered" }))}>
-					<QuestionnaireTitle id={`${id}-${i}`} className={cn("whitespace-pre-wrap select-text", several && "pe-12")}>
+					<QuestionnaireTitle id={`${id}-${i}`} className={cn("whitespace-pre-wrap select-text", several && "pe-12", fold && (several ? "pe-20" : "pe-8"))}>
 						{q.question}
 					</QuestionnaireTitle>
 					<QuestionnaireDescription>{aboutOf(q, from)}</QuestionnaireDescription>
@@ -382,9 +389,70 @@ export function QuestionsCard({ questions, numbers, from, outside, autoFocus, on
 }
 
 /**
+ * The collapsed summary bar standing in place of a folded question card above the composer (an
+ * agent's open questions, or a sign-in's choice). Shows the question text, topic or question count,
+ * who asks, and the choices or remaining topics so the owner can fold the card to read the chat
+ * without losing sight of what is waiting for an answer.
+ */
+export function FoldedQuestionBar({
+	from,
+	questions,
+	onExpand,
+}: {
+	/** Who asks, such as "main asks". */
+	from: string;
+	questions: ReadonlyArray<{ question: string; header?: string; options?: ReadonlyArray<{ label: string }> }>;
+	onExpand: () => void;
+}) {
+	const first = questions[0];
+	if (!first) return null;
+	const count = questions.length;
+	const badge = count > 1 ? `${count} questions` : first.header;
+	const preview =
+		count > 1
+			? `Also: ${questions
+					.slice(1)
+					.map((q) => q.header || oneLine(q.question))
+					.join(", ")}`
+			: first.options?.length
+				? first.options.map((o) => o.label).join(" · ")
+				: "Answer by typing below";
+	const detail = [from, preview].filter(Boolean).join(" · ");
+	return (
+		<Item
+			variant="outline"
+			size="xs"
+			data-question-toggle
+			aria-expanded={false}
+			className="flex-nowrap cursor-pointer bg-card text-left hover:bg-muted/50"
+			render={<button type="button" onClick={onExpand} />}
+		>
+			<ItemMedia variant="icon">
+				<MessageCircleQuestionIcon />
+			</ItemMedia>
+			<ItemContent className="min-w-0">
+				<ItemTitle className="line-clamp-none flex w-full min-w-0 items-center gap-2">
+					{badge ? (
+						<Badge variant="secondary" className="shrink-0">
+							{badge}
+						</Badge>
+					) : null}
+					<span className="min-w-0 truncate">{oneLine(first.question)}</span>
+				</ItemTitle>
+				<ItemDescription className="line-clamp-1">{detail}</ItemDescription>
+			</ItemContent>
+			<ItemActions className="shrink-0">
+				<ChevronUpIcon className="size-4 shrink-0 text-muted-foreground" />
+			</ItemActions>
+		</Item>
+	);
+}
+
+/**
  * A turn's questions in the conversation, one line each, "Q<n> · <question>" by its number in the
- * turn (`numbers`, by default their order here), once the owner's next message answered them or the
- * agent's next turn left them behind (that message follows in the thread).
+ * turn (`numbers`, by default their order here), so that the owner can refer to it: while their card
+ * is open above the composer (which shows them in full), and once the owner's next message answered
+ * them or the agent's next turn left them behind (that message follows in the thread).
  */
 export function AskedLines({ questions, numbers, ...props }: React.ComponentProps<typeof Trace> & { questions: AskedQuestion[]; numbers?: number[] }) {
 	return (
@@ -400,8 +468,8 @@ export function AskedLines({ questions, numbers, ...props }: React.ComponentProp
 }
 
 /**
- * A turn's open questions in full, read only, in the conversation when interactive question cards
- * are turned off in Settings: each an Item with its number and the question ("Q<n> · ...", as
+ * A turn's open questions in full, read only, in the conversation while their card is folded away
+ * or turned off in Settings: each an Item with its number and the question ("Q<n> · ...", as
  * `AskedLines` numbers it), its few words and who asks, and its options with what each means.
  */
 export function AskedInFull({ questions, numbers, from, ...props }: React.ComponentProps<typeof ItemGroup> & { questions: AskedQuestion[]; numbers?: number[]; from: string }) {

@@ -104,6 +104,8 @@ interface Prefs {
 	questionCards: boolean;
 	/** Whether a new conversation in a git repository starts in a worktree by default (Settings > General). */
 	worktreeByDefault: boolean;
+	/** Whether unattached Agent workspace conversations show a gentle nudge when editing a repo or orphan worktree (Settings > General). */
+	worktreeNudges: boolean;
 	/** How the sidebar indents rows under folders and agents (Settings > General and the sidebar view menu). */
 	sidebarLayout: "curved" | "tree" | "flush";
 	/** Whether GitHub is asked for a newer app when this one starts. */
@@ -131,7 +133,7 @@ interface Prefs {
 }
 
 const prefsFile = () => path.join(app.getPath("userData"), "prefs.json");
-let prefs: Prefs = { keepRunning: false, hosts: [], notify: true, questionCards: true, worktreeByDefault: true, sidebarLayout: "curved", updates: true, autoUpdate: true, commandTried: false, appearance: defaultAppearance(process.platform), access: readAccessPrefs(undefined) };
+let prefs: Prefs = { keepRunning: false, hosts: [], notify: true, questionCards: true, worktreeByDefault: true, worktreeNudges: true, sidebarLayout: "curved", updates: true, autoUpdate: true, commandTried: false, appearance: defaultAppearance(process.platform), access: readAccessPrefs(undefined) };
 
 /** Preferences shape exposed to renderer pages (omits main-process window geometry and snapshots). */
 const publicPrefs = () => ({ ...prefs, bounds: undefined, layout: undefined, envSidebars: undefined, windows: undefined });
@@ -171,6 +173,7 @@ function loadPrefs(): void {
 			notify: raw.notify !== false,
 			questionCards: raw.questionCards !== false,
 			worktreeByDefault: raw.worktreeByDefault !== false,
+			worktreeNudges: raw.worktreeNudges !== false,
 			sidebarLayout: raw.sidebarLayout === "tree" || raw.sidebarLayout === "flush" ? raw.sidebarLayout : "curved",
 			updates: raw.updates !== false,
 			autoUpdate: raw.autoUpdate !== false,
@@ -1830,6 +1833,10 @@ function wire(): void {
 		}
 		if (typeof change.worktreeByDefault === "boolean") {
 			prefs.worktreeByDefault = change.worktreeByDefault;
+			globalChanged = true;
+		}
+		if (typeof change.worktreeNudges === "boolean") {
+			prefs.worktreeNudges = change.worktreeNudges;
 			globalChanged = true;
 		}
 		if (change.sidebarLayout === "curved" || change.sidebarLayout === "tree" || change.sidebarLayout === "flush") {

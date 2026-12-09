@@ -207,6 +207,16 @@ export async function uncommittedDiffStat(dir: string): Promise<{ added: number;
  * `base` later nor a stale local `base` branch behind `origin/<base>` pollute the count.
  */
 export async function worktreeDiffStat(dir: string, base: string, from: string, includeUntracked: boolean): Promise<{ added: number; removed: number }> {
+	return diffStatAgainst(dir, await branchBase(dir, base, from), includeUntracked);
+}
+
+/**
+ * The commit a worktree's branch left its base at: the closest merge-base with `HEAD` across the
+ * local base branch, its upstream and `origin/<base>`, falling back to `base` and then `from` as
+ * given, and to `HEAD` when none is found. What the side bar's line counts and the code panel's
+ * "Since base" both measure from.
+ */
+export async function branchBase(dir: string, base: string, from: string): Promise<string> {
 	let ref = "HEAD";
 	const branchRefs =
 		base && !base.startsWith("-") && !base.includes("..") && !base.includes("@{")
@@ -245,7 +255,7 @@ export async function worktreeDiffStat(dir: string, base: string, from: string, 
 			}
 		}
 	}
-	return diffStatAgainst(dir, ref, includeUntracked);
+	return ref;
 }
 
 /** Parse `git status --porcelain=v2 --branch -z` output into a single-line git summary. */
@@ -303,11 +313,21 @@ async function repository(root: string): Promise<{ top: string; branch: string }
 	return { top: realish(top.out.trim()), branch: branch.code === 0 ? branch.out.trim() : "" };
 }
 
-/** What differs from the last commit in a folder: changed, added, deleted and new files, with line counts. */
-export async function changes(root: string): Promise<{ repo: boolean; branch?: string; top?: string; files: Change[]; more: boolean }> {
+/** A full commit sha, as git prints one: what `since` must be, so that no ref or flag gets through. */
+export const isSha = (s: string): boolean => /^[0-9a-f]{40,}$/i.test(s);
+
+/**
+ * What differs from the last commit in a folder: changed, added, deleted and new files, with line
+ * counts. With `since`, a commit the daemon worked out itself (`branchBase`, never one a client
+ * named), what differs from there: everything the branch changed, committed or not.
+ */
+export async function changes(root: string, from: { since?: string } = {}): Promise<{ repo: boolean; branch?: string; top?: string; files: Change[]; more: boolean }> {
 	const repo = await repository(root);
 	if (!repo) return { repo: false, files: [], more: false };
-	const status = await git(repo.top, ["status", "--porcelain=v1", "-z", "--", root]);
+	const since = from.since && isSha(from.since) ? from.since : undefined;
+	if (from.since && !since) return { repo: true, branch: repo.branch, top: repo.top, files: [], more: false };
+	// Since a base, a new folder is listed file by file, as the side bar's count reads it (`diffStatAgainst`).
+	const status = await git(repo.top, ["status", "--porcelain=v1", "-z", ...(since ? ["--untracked-files=all"] : []), "--", root]);
 	const files: Change[] = [];
 	const parts = status.out.split("\0");
 	for (let i = 0; i < parts.length; i++) {
@@ -317,33 +337,56 @@ export async function changes(root: string): Promise<{ repo: boolean; branch?: s
 		const file = entry.slice(3);
 		// A rename is followed by the name it had before.
 		if (xy.includes("R") || xy.includes("C")) i++;
+		// Since a base, tracked files come from the diff below; git status adds only the new ones.
+		if (since && xy !== "??") continue;
 		const code = xy === "??" ? "?" : xy.includes("D") ? "D" : xy.includes("A") ? "A" : xy.includes("R") ? "R" : "M";
 		files.push({ path: file, status: code });
 	}
-	const hasHead = (await git(repo.top, ["rev-parse", "--verify", "--quiet", "HEAD"])).code === 0;
-	const counts = await git(repo.top, ["diff", "--numstat", "-z", "--no-ext-diff", "--no-textconv", ...(hasHead ? ["HEAD"] : []), "--", root]);
+	if (since) {
+		// The working tree against the base: the branch's commits and what is not committed yet, in one.
+		// Without renames, so that each path stands alone (a rename is a delete and an add).
+		const named = await git(repo.top, ["diff", "--name-status", "-z", "--no-renames", "--no-ext-diff", "--no-textconv", since, "--", root]);
+		const tracked: Change[] = [];
+		const tokens = named.out.split("\0");
+		for (let i = 0; i + 1 < tokens.length; i += 2) {
+			const code = tokens[i].charAt(0);
+			if (!code) continue;
+			tracked.push({ path: tokens[i + 1], status: code === "A" || code === "D" ? code : "M" });
+		}
+		// A file of the base the branch stopped tracking but kept on disk is both deleted and new: one row,
+		// the deletion, which is what the branch will commit.
+		const known = new Set(tracked.map((f) => f.path));
+		files.splice(0, files.length, ...tracked, ...files.filter((f) => !known.has(f.path)));
+	}
+	const more = files.length > 300;
+	const shown = files.slice(0, 300);
+	const hasHead = !since && (await git(repo.top, ["rev-parse", "--verify", "--quiet", "HEAD"])).code === 0;
+	const counts = await git(repo.top, ["diff", "--numstat", "-z", "--no-ext-diff", "--no-textconv", ...(since ? ["--no-renames", since] : hasHead ? ["HEAD"] : []), "--", root]);
+	const byPath = new Map(shown.map((f) => [f.path, f]));
 	for (const line of counts.out.split("\0")) {
 		const m = /^(\d+|-)\t(\d+|-)\t(.+)$/.exec(line);
-		const file = m && files.find((f) => f.path === m[3]);
+		const file = m && byPath.get(m[3]);
 		if (m && file && m[1] !== "-") Object.assign(file, { added: Number(m[1]), removed: Number(m[2]) });
 	}
 	// A new file has no counts from git; its lines are all new.
-	for (const f of files) {
+	for (const f of shown) {
 		if (f.status !== "?" || f.path.endsWith("/")) continue;
 		try {
 			const full = inside(repo.top, f.path);
 			if (!full) continue;
 			const st = fs.lstatSync(full);
-			if (st.isFile() && st.size < 1_000_000) f.added = fs.readFileSync(full, "utf8").split("\n").length - 1;
+			// Since a base, counted as the side bar counts (a last line without a newline is a line, a binary file none).
+			if (st.isFile() && st.size < 1_000_000) f.added = since ? countTextLines(fs.readFileSync(full)) : fs.readFileSync(full, "utf8").split("\n").length - 1;
 		} catch {
 			// gone since
 		}
 	}
-	return { repo: true, branch: repo.branch, top: repo.top, files: files.slice(0, 300), more: files.length > 300 };
+	return { repo: true, branch: repo.branch, top: repo.top, files: shown, more };
 }
 
-/** The diff of one file against the last commit. A file git does not know yet is shown as all new. */
-export async function diffOf(root: string, file: string): Promise<{ diff: string; truncated: boolean } | undefined> {
+/** The diff of one file against the last commit (or `since`). A file git does not know yet is shown as all new. */
+export async function diffOf(root: string, file: string, from: { since?: string } = {}): Promise<{ diff: string; truncated: boolean } | undefined> {
+	if (from.since && !isSha(from.since)) return undefined;
 	const repo = await repository(root);
 	if (!repo || !file || file.includes("\0") || path.isAbsolute(file)) return undefined;
 	const base = realish(root);
@@ -354,8 +397,8 @@ export async function diffOf(root: string, file: string): Promise<{ diff: string
 	if (!isInside(top, target) && target !== top) return undefined;
 	const rel = path.relative(top, target);
 	if (!rel || rel.startsWith("..") || path.isAbsolute(rel)) return undefined;
-	const hasHead = (await git(repo.top, ["rev-parse", "--verify", "--quiet", "HEAD"])).code === 0;
-	let r = await git(repo.top, ["diff", "--no-ext-diff", "--no-textconv", ...(hasHead ? ["HEAD"] : []), "--", rel]);
+	const hasHead = !from.since && (await git(repo.top, ["rev-parse", "--verify", "--quiet", "HEAD"])).code === 0;
+	let r = await git(repo.top, ["diff", "--no-ext-diff", "--no-textconv", ...(from.since ? ["--no-renames", from.since] : hasHead ? ["HEAD"] : []), "--", rel]);
 	if (!r.out.trim()) {
 		try {
 			if (!fs.lstatSync(resolved).isFile()) return { diff: "", truncated: false };

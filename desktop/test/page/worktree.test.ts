@@ -112,6 +112,37 @@ test("a conversation moves into a worktree of its folder, on a branch of pine's 
 	assert.equal(back.worktree?.branch, branch);
 });
 
+test("Changes offers Since base only in a worktree: the branch's committed and uncommitted files, from where it left its base; the default range stays All changes", sandboxed, async (t) => {
+	const folder = repository(t);
+	const p = await openPage({ agents: { main: {} } });
+	t.after(() => p.close());
+	const { changeRanges, changesRange } = await p.load<typeof import("../../src/model.ts")>("model.ts");
+	const tab = await inFolder(p, folder);
+	assert.deepEqual(changeRanges(tab), ["changes", "turn"], "a folder has no base to compare with");
+	await p.store.command("code-changes");
+	assert.equal(p.store.codeView, "changes", "the Changes view opens on All changes, as before");
+	// The panel's view is kept across tabs: "Since base" on a tab without a worktree shows All changes.
+	assert.equal(changesRange("base", tab), "changes");
+
+	const branch = await intoWorktree(p, tab);
+	assert.deepEqual(changeRanges(tab), ["changes", "base", "turn"]);
+	assert.equal(changesRange("base", tab), "base");
+	const tree = path.join(folder, ".pine", "worktrees", branch.slice(5));
+	// A local wip commit and a clean tree: All changes is empty, Since base is not.
+	fs.writeFileSync(path.join(tree, "src", "index.ts"), "export const answer = 43;\n");
+	gitIn(tree, "commit", "-qam", "wip: answer");
+	fs.writeFileSync(path.join(tree, "NOTES.md"), "draft\n");
+	assert.deepEqual((await p.api.changes(tab.agent, tab.session)).files.map((f) => f.path), ["NOTES.md"]);
+	const since = await p.api.changes(tab.agent, tab.session, "base");
+	assert.equal(since.since?.base, "main");
+	assert.deepEqual(since.files.map((f) => [f.path, f.status, f.added, f.removed]), [["src/index.ts", "M", 1, 1], ["NOTES.md", "?", 1, undefined]]);
+	const diff = await p.api.diff(tab.agent, tab.session, "src/index.ts", "base");
+	assert.ok(diff.diff.includes("+export const answer = 43;"), diff.diff);
+
+	await p.store.command("code-base");
+	assert.equal(p.store.codeView, "base");
+});
+
 test("a worktree's work is merged into what the folder has checked out, and merged it is discarded without a warning", sandboxed, async (t) => {
 	const folder = repository(t);
 	const p = await openPage({ agents: { main: {} } });
@@ -561,7 +592,7 @@ test("branchOf reports folder and worktree branches, copyText writes the clipboa
 	assert.equal(await p.store.copyText(wtTab.folder!, "Copied the path."), true);
 	assert.deepEqual(copied, [branch, wtTab.folder!]);
 
-	// Direct single-worktree action (from the header LocationMenu) merges without opening a picker.
+	// Direct single-worktree action (from the footer repo menu) merges without opening a picker.
 	gitIn(folder, "checkout", "--", "src/index.ts");
 	const tree = worktreeOf(wtTab)!.path;
 	fs.writeFileSync(path.join(tree, "DIRECT.md"), "direct\n");
@@ -570,7 +601,7 @@ test("branchOf reports folder and worktree branches, copyText writes the clipboa
 	const info = (await p.api.worktree("main", wtTab.session)).worktree!;
 	assert.equal(info.ahead, 1);
 	await p.store.runWorktreeAction("main", wtTab.session, info, "merge", wtTab);
-	assert.equal(p.store.picker, undefined, "merging directly from the header menu opens no picker");
+	assert.equal(p.store.picker, undefined, "merging directly from the footer menu opens no picker");
 	assert.equal(fs.readFileSync(path.join(folder, "DIRECT.md"), "utf8"), "direct\n");
 });
 

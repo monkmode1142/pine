@@ -46,7 +46,7 @@ const failed = () => {
 const short = (files) => files.map((f) => path.relative(root, f)).join(", ");
 
 try {
-	const env = { ...process.env, TMPDIR: temp, TEMP: temp, TMP: temp, PINE_DESKTOP_FAILED: failedList };
+	const env = { ...process.env, TMPDIR: temp, TEMP: temp, TMP: temp, PINE_DESKTOP_FAILED: failedList, PINE_STANDARD_SKILLS_DIR: process.env.PINE_STANDARD_SKILLS_DIR ?? path.join(temp, "no-standard-skills") };
 	let code = await run(given, env);
 	const files = failed();
 	if (code !== 0 && plain && !leaving && files.length && files.length <= 4) {

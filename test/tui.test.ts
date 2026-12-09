@@ -626,4 +626,31 @@ test("tui: when all model slots are full, status line shows queued position and 
 	await Promise.all([t.h.pine.agents.wait(holder.id), t.h.pine.agents.wait(other.id)]);
 });
 
+test("tui: per-agent notify suppresses terminal bell and OSC 9 for muted agents while other agents still notify", async (tc) => {
+	const t = await open({ agents: { main: {}, quiet: { agent: { notify: false } } } });
+	tc.after(() => t.close());
+	await t.ready();
+
+	// Unfocus the terminal so background notifications fire.
+	t.term.type(["\x1b[O"]);
+
+	// Open the muted agent's tab and finish a turn: no OSC 9 notification should be written.
+	t.send("/agent quiet");
+	await t.tabsAre("main·main", "quiet·main");
+	const beforeQuiet = t.term.written.length;
+	t.send(mockMsg([{ text: "silent-worker" }]));
+	await t.sees("silent-worker");
+	await done(t.h, 1);
+
+	// Switch back to main (notify: true by default) and finish a turn: OSC 9 notification fires.
+	t.term.type([KEY.tab]);
+	await t.inFront("main·main");
+	const beforeMain = t.term.written.length;
+	assert.ok(!t.term.written.slice(beforeQuiet, beforeMain).includes("\x1b]9;"), "muted agent must not emit OSC 9 notification");
+	t.send(mockMsg([{ text: "noisy-worker" }]));
+	await t.sees("noisy-worker");
+	await until(() => t.term.written.slice(beforeMain).includes("\x1b]9;pine: main is done"), 4000, "unmuted agent should emit OSC 9 notification");
+});
+
+
 

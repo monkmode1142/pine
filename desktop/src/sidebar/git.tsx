@@ -98,7 +98,7 @@ export function gitTitle(git: GitBrief, kind: "folder" | "worktree"): string {
 /**
  * Git indicator for a folder header (`ProjectLine`):
  * - With a PR: secondary `<Badge>` pill (`[⎇ #312 ●]`, matching worktree PR chips) so pills stay reserved for PRs and worktrees.
- * - Without a PR: calm bare metadata (`⎇ next`, `⎇ main ↓71 ●`) in `text-faint` without a pill background (matching `location-menu`),
+ * - Without a PR: calm bare metadata (`⎇ next`, `⎇ main ↓71 ●`) in `text-faint` without a pill background,
  *   hiding completely below `@[240px]/row` when the folder is clean with no sync so no orphan branch icon remains.
  * Right-aligned on the exact same vertical rail as worktree `GitCounts`.
  */

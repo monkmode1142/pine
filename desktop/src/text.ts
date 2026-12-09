@@ -181,6 +181,17 @@ export const eventBody = (prompt: string) =>
 		.replace(/^\[event on [^\n]*\]\n/, "")
 		.replace(/^Event [^\n]*:\n/, "");
 
+/** A usable label for an event task, recovering the source/topic from pine's prompt frame when missing or legacy `steered into #...`. */
+export function eventLabel(label: unknown, prompt: string): string {
+	if (typeof label === "string" && label.trim() && !/^steered into #\d+$/i.test(label.trim())) return label.trim();
+	const sub = /^\[You are subscribed to the event source "([^"]+)"/.exec(prompt);
+	const topic = /\[event on ([^\s\]]+)/.exec(prompt)?.[1] ?? /^Event ([^\s:]+):/m.exec(prompt)?.[1];
+	if (sub && topic) return `${sub[1]}: ${topic}`;
+	if (sub) return sub[1];
+	if (topic) return topic;
+	return typeof label === "string" && label.trim() ? label.trim() : "event";
+}
+
 export function taskSummary(status: string, stats: Stats | undefined, error?: string): string {
 	return [status, ...(stats ? [took(stats.ms), plural(stats.tools.length, "tool call"), `${count(stats.input + (stats.cached ?? 0))}↑ ${count(stats.output)}↓`, speedText(speedOf(stats.timing))] : []), ...(error ? [error] : [])].filter(Boolean).join(" · ");
 }

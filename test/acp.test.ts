@@ -6,7 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { promisify } from "node:util";
-import { cannotRun, harnessRoots, pickEffort, promptUsageOf, readAcp, stopText, systemDelta, toolsPrint } from "../src/acp.ts";
+import { cannotRun, DEFAULT_REPLAY_CHARS, harnessRoots, MAX_REPLAY_CHARS, pickEffort, promptUsageOf, readAcp, replayChars, resolveToolDeclarations, sanitizeAcpSchema, stopText, systemDelta, toolsPrint, transcript, windowOf } from "../src/acp.ts";
 import { pineOwn } from "../src/actions.ts";
 import { bwrapArgs } from "../src/sandbox-linux.ts";
 import { checkPath, grantable, realish, rootsFor } from "../src/security.ts";
@@ -1735,4 +1735,270 @@ test("acp: idle timer does not kill harness while a released STILL_RUNNING tool 
 	const r2 = await h.pine.agents.wait(t2.id);
 	assert.equal(r2.status, "cancelled");
 	await until(() => h.pine.agents.acp.running().length === 0, 5000, "idle timer kills harness after cancelling a released tool");
+});
+
+test("resolveToolDeclarations passes { tools } without messages through onPayload", async () => {
+	const base = [{ name: "pine_sources", description: "short", parameters: { type: "object", properties: {}, additionalProperties: true } }] as any[];
+	assert.deepEqual(await resolveToolDeclarations(base, undefined, {} as any), base);
+	let seen: any;
+	const resolved = await resolveToolDeclarations(
+		base,
+		(payload) => {
+			seen = payload;
+			return {
+				tools: [
+					{
+						name: "pine_sources",
+						description: "expanded description",
+						input_schema: { type: "object", properties: { action: { type: "string", enum: ["subscribe"] } }, required: ["action"] },
+					},
+				],
+			};
+		},
+		{} as any,
+	);
+	assert.equal("messages" in seen, false, "synthetic payload omits messages so steady()/slotted() no-op");
+	assert.equal(resolved[0].description, "expanded description");
+	assert.deepEqual((resolved[0].parameters as any).required, ["action"]);
+	assert.deepEqual((resolved[0].parameters as any).properties.action.enum, ["subscribe"]);
+
+	// In-place mutation returning undefined is honored.
+	const mutated = await resolveToolDeclarations(
+		base,
+		(payload: any) => {
+			payload.tools[0].description = "mutated in place";
+		},
+		{} as any,
+	);
+	assert.equal(mutated[0].description, "mutated in place");
+
+	// Throwing hook falls back to raw tools and notifies onError.
+	let caught: unknown;
+	const fallback = await resolveToolDeclarations(
+		base,
+		() => {
+			throw new Error("boom");
+		},
+		{} as any,
+		(err) => {
+			caught = err;
+		},
+	);
+	assert.equal(fallback, base);
+	assert.match(String(caught), /boom/);
+});
+
+test("ACP tools/list exposes real family schemas instead of empty placeholders", { skip: skip ?? false }, async (t) => {
+	const script = `
+		const fs = require("node:fs");
+		const path = require("node:path");
+		const out = path.join(process.env.HOME, "tools-list.json");
+		let buf = "";
+		const send = (m) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...m }) + "\\n");
+		async function handle(m) {
+			if (m.method === "initialize") return { protocolVersion: 1, agentCapabilities: { mcpCapabilities: { http: true } } };
+			if (m.method === "session/new") {
+				const url = m.params.mcpServers[0].url;
+				const r = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} }) });
+				const j = await r.json();
+				fs.writeFileSync(out, JSON.stringify(j.result.tools));
+				return { sessionId: "s1", models: { currentModelId: "default", availableModels: [{ modelId: "default", name: "Default" }] } };
+			}
+			if (m.method === "session/prompt") {
+				send({ method: "session/update", params: { sessionId: "s1", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "ok" } } } });
+				return { stopReason: "end_turn" };
+			}
+		}
+		process.stdin.setEncoding("utf8");
+		process.stdin.on("data", (c) => {
+			buf += c;
+			for (let i = buf.indexOf("\\n"); i >= 0; i = buf.indexOf("\\n")) {
+				const line = buf.slice(0, i).trim(); buf = buf.slice(i + 1);
+				if (!line) continue;
+				const msg = JSON.parse(line);
+				if (msg.method) handle(msg).then((result) => msg.id != null && send({ id: msg.id, result: result ?? null }), (e) => msg.id != null && send({ id: msg.id, error: { code: -32603, message: String(e) } }));
+			}
+		});
+	`;
+	const files = {
+		"acp/acp.json": JSON.stringify({ harnesses: { schemaprobe: { name: "Schema Probe", dir: path.dirname(STANDIN), command: process.execPath, args: ["-e", script] } } }),
+	};
+	const h = await harness({ files, agents: { main: { agent: { model: "acp-schemaprobe/default" } } } });
+	t.after(() => h.close());
+	const task = h.pine.agents.submit({ agent: "main", session: "s", trust: "owner", prompt: "hi" });
+	const res = await h.pine.agents.wait(task.id);
+	assert.equal(res.status, "done", res.error ?? "expected done");
+	const listed = JSON.parse(fs.readFileSync(path.join(h.home, "acp", "schemaprobe", "home", "tools-list.json"), "utf8")) as Array<{ name: string; inputSchema: any }>;
+	const lists = listed.find((x) => x.name === "pine_list");
+	const sources = listed.find((x) => x.name === "pine_sources");
+	assert.ok(lists, "pine_list declared");
+	assert.ok(sources, "pine_sources declared");
+	assert.ok(lists.inputSchema.properties?.what, "pine_list has real 'what' property instead of empty {}");
+	assert.deepEqual(lists.inputSchema.required, ["what"]);
+	assert.ok(sources.inputSchema.properties?.action, "pine_sources has real 'action' property instead of empty {}");
+	assert.deepEqual(sources.inputSchema.required, ["action"]);
+});
+
+test("acp: tools/list strips regex pattern and patternProperties without touching properties named pattern or data keywords", { skip }, async (t) => {
+	const raw = {
+		type: "object",
+		properties: {
+			merchantKey: { type: "string", pattern: "^(?:entity:[a-z]+|descriptor:(?! )[^\\p{Ll}]+)$" },
+			// Property literally named "pattern" (like grep/find) must stay untouched.
+			pattern: { type: "string", description: "regex to search for" },
+			nested: { allOf: [{ type: "string", pattern: "(?<=a)b" }] },
+			meta: { type: "object", patternProperties: { "^(?!_).*": { type: "string" } }, additionalProperties: false },
+			sample: { type: "object", default: { pattern: "(?!keep-data)" }, enum: [{ pattern: "(?!keep-enum)" }] },
+		},
+	};
+	const clean = sanitizeAcpSchema(raw) as any;
+	assert.equal(clean.properties.merchantKey.pattern, undefined);
+	assert.equal(clean.properties.merchantKey.type, "string");
+	assert.deepEqual(clean.properties.pattern, { type: "string", description: "regex to search for" });
+	assert.equal(clean.properties.nested.allOf[0].pattern, undefined);
+	assert.equal(clean.properties.meta.patternProperties, undefined);
+	assert.equal(clean.properties.meta.additionalProperties, undefined);
+	assert.deepEqual(clean.properties.sample.default, { pattern: "(?!keep-data)" });
+	assert.deepEqual(clean.properties.sample.enum, [{ pattern: "(?!keep-enum)" }]);
+	assert.equal(raw.properties.merchantKey.pattern, "^(?:entity:[a-z]+|descriptor:(?! )[^\\p{Ll}]+)$", "input schema not mutated");
+
+	const extPath = "ext/re2.mjs";
+	const ext = `export default function (pi) {
+	pi.registerTool({
+		name: "re2_lookup",
+		label: "Lookup",
+		description: "Lookup entity.",
+		parameters: {
+			type: "object",
+			properties: {
+				merchantKey: { type: "string", pattern: "^(?:entity:[a-z]+|descriptor:(?! )[^\\\\p{Ll}]+)$" },
+				pattern: { type: "string", description: "search regex" },
+			},
+		},
+		execute: async () => ({ content: [{ type: "text", text: "ok" }], details: {} }),
+	});
+}
+`;
+	const h = await harness({
+		files: { ...acpFiles(), [extPath]: ext },
+		agents: { main: { agent: { model: "acp-standin/fast", mode: "auto", extensions: [`../../${extPath}`] } } },
+	});
+	t.after(() => h.close());
+
+	const r = await h.pine.agents.wait(h.pine.agents.submit({ agent: "main", session: "s", trust: "owner", prompt: acp([{ list: "full" }, { say: "listed" }]) }).id);
+	assert.equal(r.status, "done", r.error ?? "expected done");
+	const tool = record(h).find((e) => e.kind === "tools")?.tools?.find((x: any) => x.name === "re2_lookup");
+	assert.ok(tool, "re2_lookup present in tools/list");
+	assert.equal(tool.inputSchema?.properties?.merchantKey?.pattern, undefined);
+	assert.equal(tool.inputSchema?.properties?.pattern?.description, "search regex");
+});
+
+test("acp: replay transcript is bounded, starts on a user turn, clamps oversized summaries/messages, and gates read_conversation hint", () => {
+	const user = (text: string) => ({ role: "user" as const, content: [{ type: "text" as const, text }], timestamp: 0 });
+	const you = (text: string) => ({ role: "assistant" as const, content: [{ type: "text" as const, text }], timestamp: 0 }) as any;
+	const summary = user("The conversation history before this point was compacted into the following summary:\n\n<summary>\nSUMMARY-OF-OLD\n</summary>");
+	const long = Array.from({ length: 6000 }, (_, i) => (i % 2 ? you(`answer ${i} ${"x".repeat(1000)}`) : user(`ask ${i} ${"y".repeat(1000)}`)));
+	const told = transcript([summary, ...long, user("NEWEST-ASK")], 50_000, "main");
+	assert.ok(told.length <= 50_000 + 200, `bounded: ${told.length}`);
+	assert.ok(told.startsWith("[user]\nThe conversation history before this point was compacted"), "pi's summary comes first");
+	assert.match(told, /SUMMARY-OF-OLD[\s\S]*read_conversation with name "main" and "before"[\s\S]*NEWEST-ASK$/, "then what is left out, then the newest");
+	assert.doesNotMatch(told, /ask 0 /, "the oldest is left out");
+	// After the gap notice, replay starts on a user turn rather than an orphaned assistant answer.
+	const afterGap = told.slice(told.indexOf('read_conversation with name "main" and "before" reads further back.\n\n') + 'read_conversation with name "main" and "before" reads further back.\n\n'.length);
+	assert.ok(afterGap.startsWith("[user]\n"), `starts on user turn, got: ${afterGap.slice(0, 40)}`);
+
+	// Sessions without read_conversation omit the tool hint.
+	const noRecall = transcript([summary, ...long, user("NEWEST-ASK")], 50_000);
+	assert.doesNotMatch(noRecall, /read_conversation/);
+
+	// An oversized compaction summary is clamped so it never starves the newest messages.
+	const hugeSummary = user(`The conversation history before this point was compacted: ${"s".repeat(20_000)} END-SUM`);
+	const withHugeSummary = transcript([hugeSummary, user("OLD"), user("LATEST-TURN")], 2000, "main");
+	assert.ok(withHugeSummary.length <= 2200 && withHugeSummary.includes("END-SUM") && withHugeSummary.endsWith("LATEST-TURN"), withHugeSummary.slice(0, 120));
+
+	// A single newest message over the whole budget is clamped with head + tail without splitting surrogate pairs.
+	const huge = transcript([user("OLD"), user(`HEAD-${"😀".repeat(5_000)}-TAIL`)], 1000, "main");
+	assert.ok(huge.length < 1200 && huge.includes("[user]\nHEAD-") && huge.includes("[…]") && huge.endsWith("-TAIL") && !huge.includes("OLD"), huge.slice(0, 80));
+	assert.doesNotMatch(huge, /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/, "clamped message has no lone UTF-16 surrogates");
+	// What fits is told whole, as before.
+	assert.equal(transcript([user("a"), you("b")], 1000, "main"), "[user]\na\n\n[you]\nb");
+});
+
+test("acp: replay budget scales to the target model's learned window and ignores stale windows from other models", () => {
+	assert.equal(replayChars(undefined), DEFAULT_REPLAY_CHARS);
+	assert.equal(replayChars(0), DEFAULT_REPLAY_CHARS);
+	assert.equal(replayChars(8_000), 6_000);
+	assert.equal(replayChars(128_000), 96_000);
+	assert.equal(replayChars(200_000), 150_000);
+	assert.equal(replayChars(1_000_000), MAX_REPLAY_CHARS);
+
+	const notes = {
+		old: { at: 100, model: "big-model", context: { window: 1_000_000 } },
+		newer: { at: 200, model: "small-model", context: { window: 128_000 } },
+		updated: { at: 300, model: "big-model", context: { window: 512_000 } },
+	};
+	assert.equal(windowOf(notes, "big-model"), 512_000);
+	assert.equal(windowOf(notes, "small-model"), 128_000);
+	assert.equal(windowOf(notes, "unseen-model"), undefined);
+	assert.equal(windowOf(notes, "default"), undefined);
+	assert.equal(replayChars(windowOf(notes, "unseen-model")), DEFAULT_REPLAY_CHARS);
+});
+
+test("acp: switching models clears stale context before saving session notes and bounds replay to the target model's learned window", { skip }, async (t) => {
+	const h = await harness({
+		files: acpFiles(),
+		agents: { main: { agent: { model: "acp-standin/smart" } } },
+	});
+	t.after(() => h.close());
+
+	// Turn 1 on "smart" learns a 200k window and records it in sessions.json.
+	const r1 = await h.pine.agents.run({
+		agent: "main",
+		session: "s",
+		trust: "owner",
+		prompt: `one ${acp([{ usage: { used: 10_000, size: 200_000 } }, { say: "smart-ok" }])}`,
+	});
+	assert.equal(r1.status, "done", r1.error ?? "");
+	const notesPath = path.join(h.home, "acp", "standin", "sessions.json");
+	const after1 = JSON.parse(fs.readFileSync(notesPath, "utf8")) as Record<string, { model?: string; context?: { window: number } }>;
+	assert.equal(windowOf(after1 as any, "smart"), 200_000);
+
+	// Switch the same session to "fast" without emitting a usage_update: "smart"'s 200k window must not leak onto "fast".
+	await h.pine.agents.setSessionModel("main", "s", "acp-standin/fast");
+	const r2 = await h.pine.agents.run({
+		agent: "main",
+		session: "s",
+		trust: "owner",
+		prompt: `two ${acp([{ say: "fast-ok" }])}`,
+	});
+	assert.equal(r2.status, "done", r2.error ?? "");
+	const after2 = JSON.parse(fs.readFileSync(notesPath, "utf8")) as Record<string, { model?: string; context?: { window: number } }>;
+	assert.equal(windowOf(after2 as any, "fast"), undefined, "switching models must not persist the previous model's window under the new model");
+	const stats = h.pine.tasks.get(r2.id)!.meta.stats;
+	assert.equal(stats?.context, undefined, "stale context from previous model is cleared on model switch");
+
+	// Teach "fast" a small 4k window (~3,000 char replay budget), then corrupt the resume print and restart so a fresh session replays using the persisted window.
+	const r3 = await h.pine.agents.run({
+		agent: "main",
+		session: "s",
+		trust: "owner",
+		prompt: `three ${"A".repeat(4_000)} ${acp([{ usage: { used: 1_000, size: 4_000 } }, { say: "B".repeat(4_000) }])}`,
+	});
+	assert.equal(r3.status, "done", r3.error ?? "");
+	const notes = JSON.parse(fs.readFileSync(notesPath, "utf8")) as Record<string, any>;
+	for (const n of Object.values(notes)) n.print = "mismatch";
+	fs.writeFileSync(notesPath, JSON.stringify(notes));
+	await h.restart();
+
+	const r4 = await h.pine.agents.run({
+		agent: "main",
+		session: "s",
+		trust: "owner",
+		prompt: `four ${acp([{ say: "replayed" }])}`,
+	});
+	assert.equal(r4.status, "done", r4.error ?? "");
+	const lastPrompt = record(h).filter((e) => e.kind === "prompt").at(-1);
+	assert.ok(lastPrompt?.text?.includes("You are taking up a conversation"), "fresh session received a replay block");
+	assert.match(lastPrompt.text, /earlier message.*left out here/, "replay truncated using fast's learned 4k window");
+	assert.ok(lastPrompt.text.length < 4_500, `replay stayed within fast's 4k-window budget, got ${lastPrompt.text.length}`);
 });

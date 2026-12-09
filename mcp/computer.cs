@@ -44,6 +44,8 @@ static class Native {
 
 	[StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left, Top, Right, Bottom; }
 	[StructLayout(LayoutKind.Sequential)] public struct POINT { public int X, Y; }
+	[StructLayout(LayoutKind.Sequential)] public struct SIZE { public int cx, cy; }
+	[StructLayout(LayoutKind.Sequential, Pack = 1)] public struct BLENDFUNCTION { public byte BlendOp, BlendFlags, SourceConstantAlpha, AlphaFormat; }
 
 	[StructLayout(LayoutKind.Sequential)] public struct MOUSEINPUT { public int dx; public int dy; public uint mouseData; public uint dwFlags; public uint time; public IntPtr dwExtraInfo; }
 	[StructLayout(LayoutKind.Sequential)] public struct KEYBDINPUT { public ushort wVk; public ushort wScan; public uint dwFlags; public uint time; public IntPtr dwExtraInfo; }
@@ -85,6 +87,14 @@ static class Native {
 	[DllImport("user32.dll")] public static extern bool SystemParametersInfo(uint action, uint param, ref uint value, uint ini);
 	[DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
 	[DllImport("user32.dll")] public static extern bool SetProcessDpiAwarenessContext(IntPtr value);
+	[DllImport("user32.dll")] public static extern bool UpdateLayeredWindow(IntPtr hwnd, IntPtr hdcDst, ref POINT pptDst, ref SIZE psize, IntPtr hdcSrc, ref POINT pptSrc, uint crKey, ref BLENDFUNCTION pblend, uint dwFlags);
+	[DllImport("user32.dll")] public static extern bool SetWindowDisplayAffinity(IntPtr hwnd, uint affinity);
+	[DllImport("user32.dll")] public static extern IntPtr GetDC(IntPtr hwnd);
+	[DllImport("user32.dll")] public static extern int ReleaseDC(IntPtr hwnd, IntPtr hdc);
+	[DllImport("gdi32.dll")] public static extern IntPtr CreateCompatibleDC(IntPtr hdc);
+	[DllImport("gdi32.dll")] public static extern bool DeleteDC(IntPtr hdc);
+	[DllImport("gdi32.dll")] public static extern IntPtr SelectObject(IntPtr hdc, IntPtr obj);
+	[DllImport("gdi32.dll")] public static extern bool DeleteObject(IntPtr obj);
 	[DllImport("dwmapi.dll")] public static extern int DwmGetWindowAttribute(IntPtr hwnd, int attr, out RECT value, int size);
 	[DllImport("dwmapi.dll")] public static extern int DwmGetWindowAttribute(IntPtr hwnd, int attr, out int value, int size);
 	[DllImport("kernel32.dll")] public static extern uint GetCurrentThreadId();
@@ -98,6 +108,224 @@ static class Native {
 	[DllImport("kernel32.dll", CharSet = CharSet.Unicode)] public static extern bool Process32NextW(IntPtr snapshot, ref PROCESSENTRY32 entry);
 	[DllImport("advapi32.dll")] public static extern bool OpenProcessToken(IntPtr process, uint access, out IntPtr token);
 	[DllImport("advapi32.dll")] public static extern bool GetTokenInformation(IntPtr token, int cls, out int info, int size, out int returned);
+}
+
+/**
+ * Pmndre green (#5de4c7) faded border drawn around the display pine is actively steering.
+ * Click-through, non-activating, layered, and excluded from screen captures.
+ */
+class GlowForm : System.Windows.Forms.Form {
+	public bool ExcludedFromCapture;
+	private Bitmap layer;
+	private Rectangle lastBounds;
+	private System.Windows.Forms.Timer anim;
+	private int phase; // 0 = hidden, 1 = showing, 2 = fading out
+	private long startTick;
+	private long fadeStartTick;
+	private long hideAtTick;
+	private byte currentAlpha;
+	private byte fadeFromAlpha;
+	private bool masked;
+
+	public GlowForm() {
+		FormBorderStyle = System.Windows.Forms.FormBorderStyle.None;
+		ShowInTaskbar = false;
+		TopMost = true;
+		StartPosition = System.Windows.Forms.FormStartPosition.Manual;
+		anim = new System.Windows.Forms.Timer();
+		anim.Interval = 30;
+		anim.Tick += OnTick;
+	}
+
+	protected override bool ShowWithoutActivation { get { return true; } }
+
+	protected override System.Windows.Forms.CreateParams CreateParams {
+		get {
+			System.Windows.Forms.CreateParams cp = base.CreateParams;
+			// WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW
+			cp.ExStyle |= 0x00080000 | 0x00000020 | 0x00000008 | 0x08000000 | 0x00000080;
+			return cp;
+		}
+	}
+
+	protected override void OnHandleCreated(EventArgs e) {
+		base.OnHandleCreated(e);
+		try {
+			// WDA_EXCLUDEFROMCAPTURE (Windows 10 2004+): invisible to screen capture.
+			ExcludedFromCapture = Native.SetWindowDisplayAffinity(Handle, 0x00000011u);
+		} catch (Exception) {
+			ExcludedFromCapture = false;
+		}
+	}
+
+	private void EnsureBitmap(Rectangle b) {
+		if (layer != null && lastBounds.Width == b.Width && lastBounds.Height == b.Height) return;
+		if (layer != null) { layer.Dispose(); layer = null; }
+		int w = Math.Max(4, b.Width), h = Math.Max(4, b.Height);
+		Bitmap bmp = new Bitmap(w, h, PixelFormat.Format32bppPArgb);
+		using (Graphics g = Graphics.FromImage(bmp)) {
+			g.Clear(Color.Transparent);
+			g.SmoothingMode = SmoothingMode.AntiAlias;
+			int d = Math.Max(4, Math.Min(38, Math.Min(w, h) / 4));
+			ColorBlend blend = new ColorBlend(3);
+			blend.Colors = new Color[] { Color.FromArgb(87, 93, 228, 199), Color.FromArgb(31, 93, 228, 199), Color.FromArgb(0, 93, 228, 199) };
+			blend.Positions = new float[] { 0f, 0.35f, 1f };
+
+			DrawEdge(g, new Point[] { new Point(0, 0), new Point(w, 0), new Point(w - d, d), new Point(d, d) }, new Point(0, 0), new Point(0, d), blend);
+			DrawEdge(g, new Point[] { new Point(0, h), new Point(w, h), new Point(w - d, h - d), new Point(d, h - d) }, new Point(0, h), new Point(0, h - d), blend);
+			DrawEdge(g, new Point[] { new Point(0, 0), new Point(0, h), new Point(d, h - d), new Point(d, d) }, new Point(0, 0), new Point(d, 0), blend);
+			DrawEdge(g, new Point[] { new Point(w, 0), new Point(w, h), new Point(w - d, h - d), new Point(w - d, d) }, new Point(w, 0), new Point(w - d, 0), blend);
+
+			using (Pen halo = new Pen(Color.FromArgb(92, 93, 228, 199), 6f)) g.DrawRectangle(halo, 3f, 3f, w - 6f, h - 6f);
+			using (Pen edge = new Pen(Color.FromArgb(235, 93, 228, 199), 2.5f)) g.DrawRectangle(edge, 1.25f, 1.25f, w - 2.5f, h - 2.5f);
+		}
+		layer = bmp;
+		lastBounds = b;
+	}
+
+	private static void DrawEdge(Graphics g, Point[] pts, Point start, Point end, ColorBlend blend) {
+		using (GraphicsPath path = new GraphicsPath()) {
+			path.AddPolygon(pts);
+			using (LinearGradientBrush brush = new LinearGradientBrush(start, end, Color.Transparent, Color.Transparent)) {
+				brush.InterpolationColors = blend;
+				g.FillPath(brush, path);
+			}
+		}
+	}
+
+	private void PushLayer(byte alpha) {
+		currentAlpha = alpha;
+		if (layer == null || !IsHandleCreated) return;
+		IntPtr screenDc = Native.GetDC(IntPtr.Zero);
+		IntPtr memDc = Native.CreateCompatibleDC(screenDc);
+		IntPtr hBmp = IntPtr.Zero;
+		IntPtr oldBmp = IntPtr.Zero;
+		try {
+			hBmp = layer.GetHbitmap(Color.FromArgb(0));
+			oldBmp = Native.SelectObject(memDc, hBmp);
+			Native.SIZE sz = new Native.SIZE { cx = lastBounds.Width, cy = lastBounds.Height };
+			Native.POINT src = new Native.POINT { X = 0, Y = 0 };
+			Native.POINT dst = new Native.POINT { X = lastBounds.X, Y = lastBounds.Y };
+			Native.BLENDFUNCTION bf = new Native.BLENDFUNCTION { BlendOp = 0, BlendFlags = 0, SourceConstantAlpha = masked ? (byte)0 : alpha, AlphaFormat = 1 };
+			Native.UpdateLayeredWindow(Handle, screenDc, ref dst, ref sz, memDc, ref src, 0, ref bf, 2u);
+		} finally {
+			if (oldBmp != IntPtr.Zero) Native.SelectObject(memDc, oldBmp);
+			if (hBmp != IntPtr.Zero) Native.DeleteObject(hBmp);
+			Native.DeleteDC(memDc);
+			Native.ReleaseDC(IntPtr.Zero, screenDc);
+		}
+	}
+
+	private static long NowMs() { return Stopwatch.GetTimestamp() * 1000L / Stopwatch.Frequency; }
+
+	public void ShowOn(Rectangle bounds, int ms) {
+		EnsureBitmap(bounds);
+		lastBounds = bounds;
+		long now = NowMs();
+		if (phase != 1) startTick = now;
+		hideAtTick = now + ms;
+		phase = 1;
+		if (!Visible) Native.ShowWindow(Handle, 4); // SW_SHOWNOACTIVATE
+		PushLayer(Math.Max(currentAlpha, (byte)32));
+		if (!anim.Enabled) anim.Start();
+	}
+
+	public void HideNow() {
+		anim.Stop();
+		phase = 0;
+		currentAlpha = 0;
+		if (Visible) {
+			PushLayer(0);
+			Hide();
+		}
+	}
+
+	public void SetMasked(bool on) {
+		masked = on;
+		if (phase != 0 && Visible) PushLayer(currentAlpha);
+	}
+
+	private void OnTick(object sender, EventArgs e) {
+		long now = NowMs();
+		if (phase == 1) {
+			if (now >= hideAtTick) {
+				phase = 2;
+				fadeStartTick = now;
+				fadeFromAlpha = currentAlpha;
+				return;
+			}
+			long elapsed = Math.Max(0, now - startTick);
+			double fade = Math.Min(1.0, elapsed / 180.0);
+			double pulse = 0.87 + 0.13 * Math.Cos((elapsed / 1150.0) * Math.PI);
+			PushLayer((byte)Math.Round(255.0 * fade * pulse));
+		} else if (phase == 2) {
+			double t = Math.Min(1.0, Math.Max(0, now - fadeStartTick) / 420.0);
+			byte a = (byte)Math.Round(fadeFromAlpha * (1.0 - t));
+			if (t >= 1.0 || a == 0) HideNow();
+			else PushLayer(a);
+		}
+	}
+
+	protected override void Dispose(bool disposing) {
+		if (disposing) {
+			if (anim != null) anim.Dispose();
+			if (layer != null) layer.Dispose();
+		}
+		base.Dispose(disposing);
+	}
+}
+
+static class ScreenGlow {
+	private static readonly object gate = new object();
+	private static GlowForm form;
+	private static ManualResetEvent ready;
+
+	private static GlowForm Ensure() {
+		lock (gate) {
+			if (form != null) return form;
+			ready = new ManualResetEvent(false);
+			Thread t = new Thread(delegate() {
+				GlowForm f = new GlowForm();
+				IntPtr unused = f.Handle;
+				form = f;
+				ready.Set();
+				System.Windows.Forms.Application.Run();
+			});
+			t.IsBackground = true;
+			t.SetApartmentState(ApartmentState.STA);
+			t.Start();
+			ready.WaitOne(3000);
+			return form;
+		}
+	}
+
+	public static void Show(Rectangle bounds, int ms) {
+		try {
+			GlowForm f = Ensure();
+			if (f == null || f.IsDisposed) return;
+			f.BeginInvoke(new System.Windows.Forms.MethodInvoker(delegate() { f.ShowOn(bounds, ms); }));
+		} catch (Exception) { }
+	}
+
+	public static void Hide() {
+		try {
+			GlowForm f = form;
+			if (f == null || f.IsDisposed) return;
+			f.BeginInvoke(new System.Windows.Forms.MethodInvoker(delegate() { f.HideNow(); }));
+		} catch (Exception) { }
+	}
+
+	/** Hides the overlay during screen capture only when Windows lacks WDA_EXCLUDEFROMCAPTURE. */
+	public static bool Mask(bool on) {
+		try {
+			GlowForm f = form;
+			if (f == null || f.IsDisposed || f.ExcludedFromCapture) return false;
+			f.Invoke(new System.Windows.Forms.MethodInvoker(delegate() { f.SetMasked(on); }));
+			return true;
+		} catch (Exception) {
+			return false;
+		}
+	}
 }
 
 static class Helper {
@@ -719,9 +947,14 @@ static class Helper {
 	}
 
 	static Bitmap FromScreen(Native.RECT r) {
-		Bitmap b = new Bitmap(r.Right - r.Left, r.Bottom - r.Top, PixelFormat.Format32bppArgb);
-		using (Graphics g = Graphics.FromImage(b)) g.CopyFromScreen(r.Left, r.Top, 0, 0, b.Size, CopyPixelOperation.SourceCopy);
-		return b;
+		bool hid = ScreenGlow.Mask(true);
+		try {
+			Bitmap b = new Bitmap(r.Right - r.Left, r.Bottom - r.Top, PixelFormat.Format32bppArgb);
+			using (Graphics g = Graphics.FromImage(b)) g.CopyFromScreen(r.Left, r.Top, 0, 0, b.Size, CopyPixelOperation.SourceCopy);
+			return b;
+		} finally {
+			if (hid) ScreenGlow.Mask(false);
+		}
 	}
 
 	static Native.RECT Clip(Native.RECT r) {
@@ -771,6 +1004,20 @@ static class Helper {
 			l.Add(d);
 		}
 		return l;
+	}
+
+	static Rectangle PickScreen(int pid, bool hasPt, double x, double y) {
+		if (hasPt) return System.Windows.Forms.Screen.FromPoint(new Point((int)Math.Round(x), (int)Math.Round(y))).Bounds;
+		if (pid > 0) {
+			foreach (IntPtr h in WindowsOf(pid)) {
+				if (Native.IsIconic(h)) continue;
+				Native.RECT f = Frame(h);
+				if (f.Right - f.Left > 1 && f.Bottom - f.Top > 1) {
+					return System.Windows.Forms.Screen.FromPoint(new Point((f.Left + f.Right) / 2, (f.Top + f.Bottom) / 2)).Bounds;
+				}
+			}
+		}
+		return System.Windows.Forms.Screen.PrimaryScreen.Bounds;
 	}
 
 	// ---- opening an app --------------------------------------------------------------------------
@@ -1235,6 +1482,16 @@ static class Helper {
 			} finally {
 				if (picture != null) picture.Dispose();
 			}
+		}
+
+		case "glow": {
+			int pid = Int(p, "pid", 0);
+			int ms = Int(p, "ms", 5500);
+			bool hasPt = p.ContainsKey("x") && p.ContainsKey("y") && p["x"] != null && p["y"] != null;
+			double x = hasPt ? Num(p, "x") : 0, y = hasPt ? Num(p, "y") : 0;
+			if (ms <= 0) ScreenGlow.Hide();
+			else ScreenGlow.Show(PickScreen(pid, hasPt, x, y), ms);
+			return r;
 		}
 
 		default:

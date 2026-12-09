@@ -13,7 +13,7 @@ import { mainAgentId, type PineConfig, purposeOf, RESERVED_TOPICS } from "./conf
 import { type Approvals, timingSafeEqual } from "./security.ts";
 import type { Bus, QuestionState, State, TaskStore } from "./store.ts";
 import { addServer, listServers, removeServer } from "./mcp-config.ts";
-import { changes, diffOf, DownloadError, type DownloadPlan, listDir, MAX_EDIT, prepareDownload, prepareHomeDownload, readText, findFiles, grepFiles, homeFile, homePlaces, homeTree } from "./workspace-view.ts";
+import { branchBase, changes, diffOf, DownloadError, git, isSha, type DownloadPlan, listDir, MAX_EDIT, prepareDownload, prepareHomeDownload, readText, findFiles, grepFiles, homeFile, homePlaces, homeTree } from "./workspace-view.ts";
 import { isDesignPreset, type DesignPreset } from "./design.ts";
 import { isDesignExportFormat } from "./design-export.ts";
 import {
@@ -41,6 +41,7 @@ import type { Router } from "./router.ts";
 import type { SourceHost } from "./sources.ts";
 import { pineVersion } from "./service.ts";
 import { readQuotes } from "./quotes.ts";
+import { readReferences } from "./references.ts";
 import type { Scheduler } from "./timers.ts";
 import type { PineEvent } from "./types.ts";
 import { errText, type Logger, matchesAny, topicMatches } from "./util.ts";
@@ -291,7 +292,7 @@ export class HttpServer {
 					const problems = await this.manager.modelProblems();
 					const mainId = mainAgentId(this.cfg);
 					const onboarded = this.manager.onboarded();
-					return send(200, Object.values(this.cfg.agents).map((a) => ({ id: a.id, main: a.id === mainId, description: purposeOf(a), ...(a.color ? { color: a.color } : {}), ...(a.initials ? { initials: a.initials } : {}), scroll: a.scroll, workspace: a.workspace, model: a.model ?? this.cfg.defaults.model, ...(a.model ? { ownModel: true } : {}), ...(a.id === mainId && onboarded ? { onboarded: true } : {}), thinking: a.thinking, mode: a.mode, delegates: a.delegates, ...(problems[a.id] ? { modelProblem: problems[a.id] } : {}) })));
+					return send(200, Object.values(this.cfg.agents).map((a) => ({ id: a.id, main: a.id === mainId, description: purposeOf(a), ...(a.color ? { color: a.color } : {}), ...(a.initials ? { initials: a.initials } : {}), scroll: a.scroll, notify: a.notify, workspace: a.workspace, model: a.model ?? this.cfg.defaults.model, ...(a.model ? { ownModel: true } : {}), ...(a.id === mainId && onboarded ? { onboarded: true } : {}), thinking: a.thinking, mode: a.mode, delegates: a.delegates, ...(problems[a.id] ? { modelProblem: problems[a.id] } : {}) })));
 				}
 				if (url.pathname === "/tasks") return send(200, this.tasks.list({ agent: q.get("agent") ?? undefined, session: q.get("session") ?? undefined, status: (q.get("status") as any) ?? undefined, limit: num("limit") }));
 				if (url.pathname === "/models") return send(200, await this.manager.availableModels());
@@ -362,6 +363,7 @@ export class HttpServer {
 						if (sub === "goal") return send(200, { goal: this.manager.goals.get(needAgent(), session) });
 						if (sub === "swarm") return send(200, { swarm: this.manager.swarms.get(needAgent(), session) });
 						if (sub === "worktree") return send(200, { worktree: (await this.manager.worktreeStatus(needAgent(), session)) ?? null });
+						if (sub === "nudge") return send(200, { nudge: this.manager.worktreeNudgeOf(needAgent(), session) });
 						if (sub === "bookmarks") return send(200, this.manager.bookmarksOf(needAgent(), session));
 						if (sub === "design") return send(200, this.manager.designOf(needAgent(), session));
 						if (sub === "folders") return send(200, this.manager.folders(needAgent(), q.get("in") || undefined));
@@ -379,7 +381,12 @@ export class HttpServer {
 							const root = this.manager.viewRoot(agentId, session);
 							if (!root) throw new HttpError(404, "no such agent");
 							const rel = q.get("path") ?? "";
-							const found = parts[3] === "find" ? { files: await findFiles(root, (q.get("q") ?? "").slice(0, 200)) } : parts[3] === "grep" ? { files: await grepFiles(root, (q.get("q") ?? "").slice(0, 200)) } : parts[3] === "changes" ? { root, ...(await changes(root)), worktree: await this.worktreeLine(agentId, session) } : parts[3] === "diff" ? await diffOf(root, rel) : parts[3] === "tree" ? listDir(root, rel) : parts[3] === "file" ? readText(root, rel, q.has("max") ? Math.max(1, Math.min(MAX_EDIT, Math.floor(num("max") || 0))) : undefined) : undefined;
+							// Which changes: from HEAD (no range), or from where a worktree's branch left its base.
+							const range = q.get("range");
+							if (range !== null && range !== "base") throw new HttpError(400, `range must be "base" or left out: got ${JSON.stringify(range)}`);
+							const since = range === "base" && (parts[3] === "changes" || parts[3] === "diff") ? await this.sinceBase(agentId, session) : undefined;
+							const from = since ? { since: since.sha } : {};
+							const found = parts[3] === "find" ? { files: await findFiles(root, (q.get("q") ?? "").slice(0, 200)) } : parts[3] === "grep" ? { files: await grepFiles(root, (q.get("q") ?? "").slice(0, 200)) } : parts[3] === "changes" ? { root, ...(await changes(root, from)), worktree: await this.worktreeLine(agentId, session), ...(since ? { since } : {}) } : parts[3] === "diff" ? await diffOf(root, rel, from) : parts[3] === "tree" ? listDir(root, rel) : parts[3] === "file" ? readText(root, rel, q.has("max") ? Math.max(1, Math.min(MAX_EDIT, Math.floor(num("max") || 0))) : undefined) : undefined;
 							if (!found) throw new HttpError(404, "nothing there");
 							return send(200, found);
 						}
@@ -485,10 +492,12 @@ export class HttpServer {
 			if (parts[0] === "agents" && parts[2] === "prompt" && parts.length === 3) {
 				const quotes = body.quotes === undefined ? undefined : readQuotes(body.quotes);
 				if (typeof quotes === "string") throw new HttpError(400, quotes);
-				// A message may be files alone: a picture with nothing to say about it.
-				if (typeof body.prompt !== "string" || (!body.prompt && !quotes?.length && !(Array.isArray(body.attachments) && body.attachments.length))) throw new HttpError(400, "prompt required");
+				const references = body.references === undefined ? undefined : readReferences(body.references);
+				if (typeof references === "string") throw new HttpError(400, references);
+				// A message may be files, quotes, or conversation references alone.
+				if (typeof body.prompt !== "string" || (!body.prompt && !quotes?.length && !references?.length && !(Array.isArray(body.attachments) && body.attachments.length))) throw new HttpError(400, "prompt required");
 				// "steer": if the conversation is working, the message goes into that work instead of waiting behind it.
-				const task = this.manager.submit({ agent: parts[1], prompt: body.prompt, session: body.session, trust: "owner", kind: "prompt", priority: 10, attachments: Array.isArray(body.attachments) ? body.attachments : undefined, whenBusy: body.whenBusy === "steer" ? "steer" : undefined, mentions: Array.isArray(body.mentions) ? body.mentions : undefined, quotes: quotes?.length ? quotes : undefined, via: body.via === "app" ? "app" : undefined });
+				const task = this.manager.submit({ agent: parts[1], prompt: body.prompt, session: body.session, trust: "owner", kind: "prompt", priority: 10, attachments: Array.isArray(body.attachments) ? body.attachments : undefined, whenBusy: body.whenBusy === "steer" ? "steer" : undefined, mentions: Array.isArray(body.mentions) ? body.mentions : undefined, quotes: quotes?.length ? quotes : undefined, references: references?.length ? references : undefined, via: body.via === "app" ? "app" : undefined });
 				if (body.wait === false) return send(202, { task: task.id, steered: task.meta.steered });
 				res.setTimeout(0);
 				res.once("close", () => !res.writableEnded && body.cancelOnDisconnect && this.manager.cancel(task.id));
@@ -581,7 +590,7 @@ export class HttpServer {
 				// What it is for is the first paragraph of its instructions; `description`, where a client still sends it, becomes that paragraph.
 				const instructions = typeof body.id === "string" ? instructionsWith(body.id, body.description, body.instructions) : "";
 				if (typeof body.id !== "string" || !instructions) throw new HttpError(400, "id and instructions required: who the agent is and how it works, the first paragraph saying what it is for");
-				const spec = { id: body.id, instructions, model: typeof body.model === "string" ? body.model : undefined, tools: Array.isArray(body.tools) ? body.tools.map(String) : undefined, color: typeof body.color === "string" ? body.color : undefined };
+				const spec = { id: body.id, instructions, model: typeof body.model === "string" ? body.model : undefined, tools: Array.isArray(body.tools) ? body.tools.map(String) : undefined, color: typeof body.color === "string" ? body.color : undefined, ...(body.notify !== undefined ? { notify: body.notify as boolean } : {}) };
 				// What is wrong with the owner's values is theirs to correct, not a failure of the daemon.
 				try {
 					checkNewAgent(this.cfg, spec);
@@ -943,13 +952,15 @@ export class HttpServer {
 					throw new HttpError(409, errText(e));
 				}
 			}
-			// A conversation's worktree (src/worktrees.ts): made, merged, brought up to date and discarded by the owner alone.
-			if (parts[0] === "agents" && parts[2] === "worktree" && (parts.length === 3 || (parts.length === 4 && ["merge", "update", "remove"].includes(parts[3])))) {
+			// A conversation's worktree (src/worktrees.ts): made, adopted, merged, brought up to date and discarded by the owner alone.
+			if (parts[0] === "agents" && parts[2] === "worktree" && (parts.length === 3 || (parts.length === 4 && ["adopt", "merge", "update", "remove"].includes(parts[3])))) {
 				if (!this.cfg.agents[parts[1]]) throw new HttpError(404, "no such agent");
 				if (typeof body.session !== "string" || !body.session) throw new HttpError(400, "session: the conversation's name");
 				if (parts[3] === "merge" && body.how !== undefined && body.how !== "merge" && body.how !== "squash") throw new HttpError(400, 'how: "merge" (the default) or "squash"');
+				if (parts[3] === "adopt" && (typeof body.path !== "string" || !body.path.trim())) throw new HttpError(400, "path: the worktree folder path");
 				try {
 					if (parts.length === 3) return send(200, await this.manager.makeWorktree(parts[1], body.session, { name: typeof body.name === "string" ? body.name : undefined, base: typeof body.base === "string" ? body.base : undefined }));
+					if (parts[3] === "adopt") return send(200, await this.manager.adoptWorktree(parts[1], body.session, body.path));
 					if (parts[3] === "merge") return send(200, await this.manager.mergeWorktree(parts[1], body.session, body.how === "squash" ? "squash" : "merge", typeof body.message === "string" ? body.message : undefined));
 					if (parts[3] === "update") return send(200, await this.manager.updateWorktree(parts[1], body.session));
 					return send(200, await this.manager.discardWorktree(parts[1], body.session, { keepBranch: body.keepBranch === true }));
@@ -958,6 +969,14 @@ export class HttpServer {
 					if (Array.isArray(files)) return send(409, { error: errText(e), conflicts: files });
 					throw new HttpError(409, errText(e));
 				}
+			}
+			// Dismiss a passive worktree/repo nudge for a conversation.
+			if (parts[0] === "agents" && parts[2] === "nudge" && parts[3] === "dismiss" && parts.length === 4) {
+				if (!this.cfg.agents[parts[1]]) throw new HttpError(404, "no such agent");
+				const session = typeof body.session === "string" && body.session ? body.session : "main";
+				const paths = Array.isArray(body.paths) ? body.paths.filter((p: unknown): p is string => typeof p === "string" && p.length > 0) : undefined;
+				this.manager.dismissWorktreeNudge(parts[1], session, paths);
+				return send(200, { ok: true });
 			}
 			// The owner's hand on a board: a task or a note of their own, and what becomes of a task.
 			if ((parts[0] === "boards" && parts.length === 3) || (parts[0] === "agents" && parts[2] === "boards" && parts[3] === "post" && parts.length === 4)) {
@@ -1020,6 +1039,20 @@ export class HttpServer {
 		await this.manager.reloadModels();
 		const chosen = probe && !(probe as { signIn?: string }).signIn ? await settleModel(this.cfg, this.manager, this.log, `acp-${id}`) : undefined;
 		return { probe, chosen };
+	}
+
+	/**
+	 * The commit a conversation's worktree branch left its base at, worked out here from the
+	 * worktree's record (`branchBase`, what the side bar counts from) and never taken from the
+	 * request. A conversation that is not in a worktree has none.
+	 */
+	private async sinceBase(agent: string, session: string): Promise<{ base: string; sha: string }> {
+		const tree = this.manager.worktreeOf(agent, session);
+		if (!tree) throw new HttpError(404, "this conversation does not work in a worktree, so it has no base to compare with");
+		const ref = await branchBase(tree.path, tree.base, tree.from);
+		const sha = ref === "HEAD" ? (await git(tree.path, ["rev-parse", "--verify", "--quiet", "HEAD"])).out.trim() : ref;
+		if (!isSha(sha)) throw new HttpError(404, "the worktree's branch has no commit to compare with");
+		return { base: tree.base, sha };
 	}
 
 	/** What the code pane says of a conversation's worktree beside its changes: its branch, and how far it is from its base. */

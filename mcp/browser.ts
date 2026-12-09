@@ -344,6 +344,18 @@ export function changedTab(before: Tabs, now: Tabs): number | undefined {
 const LOOKS = ["browser_snapshot", "browser_take_screenshot", "browser_console_messages", "browser_find", "browser_network_requests", "browser_network_request"];
 const looksOnly = (params: any) => LOOKS.includes(String(params?.name)) || (params?.name === "browser_tabs" && params?.arguments?.action === "list");
 
+/** Calls that actively steer a page (takeover & input, not read-only lookups, waits, or closing). */
+export function isBrowserSteering(params: any): boolean {
+	const name = String(params?.name ?? "");
+	if (!name || looksOnly(params) || isWindowTool(name) || isChromeTool(name)) return false;
+	if (name === "browser_close" || name === "browser_wait_for") return false;
+	if (name === "browser_tabs" && params?.arguments?.action === "close") return false;
+	return true;
+}
+
+/** How long the pmndre green viewport glow lingers after the last steering call, in milliseconds. */
+const GLOW_MS = 5500;
+
 // ---- the owner's own window: what it is shown, and what the owner does in it ------------------------
 
 /** What the owner did in the picture of a page. Places are in the picture's own points, which are the page's. */
@@ -469,6 +481,49 @@ const OWNER_HAND = `async (page) => {
 		else if (o.do === "reload") await page.reload({ timeout: 15000 }).catch(() => {});
 		else if (o.do === "size") await page.setViewportSize({ width: o.w, height: o.h });
 	}
+	return true;
+}`;
+
+/**
+ * The pmndre green (#5de4c7) viewport glow for standalone headed windows (browser_show): fixed
+ * server-owned script taking only numeric/boolean parameters, never exposed to the agent.
+ */
+const AGENT_GLOW = `async (page) => {
+	const glow = __GLOW__;
+	await page.evaluate(({ ms, mask }) => {
+		let c = globalThis.__pineGlow;
+		if (typeof mask === "boolean") {
+			if (c && c.host.isConnected) c.host.style.visibility = mask ? "hidden" : "";
+			return;
+		}
+		if (!c || !c.host.isConnected) {
+			if (!ms || ms <= 0) return;
+			const host = document.createElement("div");
+			host.setAttribute("aria-hidden", "true");
+			host.style.cssText = "all:initial;position:fixed;left:0;top:0;width:0;height:0;z-index:2147483647;pointer-events:none";
+			const root = host.attachShadow({ mode: "closed" });
+			const sheet = new CSSStyleSheet();
+			sheet.replaceSync(
+				"@keyframes pine-pulse{0%,100%{opacity:1}50%{opacity:.72}}" +
+					".g{position:fixed;inset:0;pointer-events:none;box-sizing:border-box;border:2.5px solid rgba(93,228,199,.92);box-shadow:inset 0 0 12px 2px rgba(93,228,199,.45),inset 0 0 36px 8px rgba(93,228,199,.22);opacity:0;transition:opacity 240ms ease}" +
+					".g.on{opacity:1;animation:pine-pulse 2.2s ease-in-out infinite}",
+			);
+			root.adoptedStyleSheets = [sheet];
+			const el = document.createElement("div");
+			el.className = "g";
+			root.append(el);
+			document.documentElement.append(host);
+			c = globalThis.__pineGlow = { host, el, timer: 0 };
+		}
+		if (typeof ms === "number") {
+			clearTimeout(c.timer);
+			if (ms <= 0) c.el.classList.remove("on");
+			else {
+				c.el.classList.add("on");
+				c.timer = setTimeout(() => c.el.classList.remove("on"), ms);
+			}
+		}
+	}, glow).catch(() => {});
 	return true;
 }`;
 
@@ -654,6 +709,10 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 	let embedded = false;
 	/** The owner's hand was in the browser since the agent last looked. */
 	let shared = false;
+	/** Whether the standalone headed window currently has the steering glow painted on it. */
+	let glowShown = false;
+	/** Whether the glow was masked for the in-flight screenshot and must be restored afterwards. */
+	let maskedGlow = false;
 	/** The address of the page that is open, to open it again after a restart. */
 	let page: string | undefined;
 	/** The client's first message, said again to a browser that is started later. */
@@ -705,6 +764,10 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 		if (tabs) lastTabs = tabs;
 		return tabs;
 	};
+	const paintGlow = async (ms: number | null, mask: boolean | null) => {
+		if (ms && ms > 0) glowShown = true;
+		await ask("tools/call", { name: "browser_run_code_unsafe", arguments: { code: AGENT_GLOW.replace("__GLOW__", () => literal({ ms, mask })) } }, 5000).catch(() => {});
+	};
 	/**
 	 * With a window, the owner uses the same browser. Before a call of the agent's, look whether
 	 * the tabs are still as the agent last saw them. If not, the agent is moved to the tab that
@@ -714,7 +777,17 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 	const guarded = async (msg: any) => {
 		const now = seen ? await tabsNow() : undefined;
 		const front = now && seen ? changedTab(seen, now) : undefined;
-		if (!now || front === undefined) return write(msg);
+		const dispatch = async (payload: any) => {
+			if (headed && !hosted) {
+				if (isBrowserSteering(msg.params) && page !== undefined && msg.params?.name !== "browser_navigate") await paintGlow(GLOW_MS, null);
+				else if (msg.params?.name === "browser_take_screenshot" && glowShown) {
+					await paintGlow(null, true);
+					maskedGlow = true;
+				}
+			}
+			write(payload);
+		};
+		if (!now || front === undefined) return void (await dispatch(msg));
 		if (front !== now.current) await call("browser_tabs", { action: "select", index: front });
 		const tab = now.tabs[front];
 		const where = `${tab.title || "a page"} (${tab.url})`;
@@ -722,9 +795,9 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 			// The note is this server's own and stays here: Playwright's server answers only a message
 			// that is exactly a request, and one with a field more it drops without a word.
 			msg.notice = `The browser has changed since you last looked (your owner uses this window too). You are now on: ${where}.`;
-			return write({ jsonrpc: msg.jsonrpc, id: msg.id, method: msg.method, params: msg.params });
+			return void (await dispatch({ jsonrpc: msg.jsonrpc, id: msg.id, method: msg.method, params: msg.params }));
 		}
-		const page = await call("browser_snapshot", {});
+		const snap = await call("browser_snapshot", {});
 		seen = await tabsNow();
 		answered({
 			jsonrpc: "2.0",
@@ -733,7 +806,7 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 				content: [
 					{
 						type: "text",
-						text: `Not done: the browser is not where you left it. Your owner uses the same window and has probably opened this page: ${where}.\nIf what your owner asked for can be done on this page or this site, do it here. For anything else open a new tab (browser_tabs with action "new") instead of leaving their page. This is the page now:\n\n${page.text}`,
+						text: `Not done: the browser is not where you left it. Your owner uses the same window and has probably opened this page: ${where}.\nIf what your owner asked for can be done on this page or this site, do it here. For anything else open a new tab (browser_tabs with action "new") instead of leaving their page. This is the page now:\n\n${snap.text}`,
 					},
 				],
 			},
@@ -802,6 +875,8 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 		await gone;
 		headed = window;
 		hosted = host;
+		glowShown = false;
+		maskedGlow = false;
 		child = start();
 		if (hello) {
 			await ask("initialize", hello.params);
@@ -888,7 +963,7 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 			return void write({ jsonrpc: current.jsonrpc, id: current.id, method: current.method, params: current.params });
 		}
 		const closed = current?.params?.name === "browser_close" && !msg.result?.isError;
-		if (closed) ((page = undefined), (lastTabs = undefined));
+		if (closed) ((page = undefined), (lastTabs = undefined), (glowShown = false), (maskedGlow = false));
 		if (closed && inChrome && hosted) void io.bye?.(hosted).catch(() => {});
 		for (const part of msg.result?.content ?? []) if (part.type === "text" && typeof part.text === "string") part.text = inlineFiles(part.text, io.scratch);
 		if (msg.result?.content && io.refused.length && msg.result.isError) msg.result.content.push({ type: "text", text: `pine: the browser was refused ${io.refused.at(-1)}` });
@@ -906,7 +981,11 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 		// What the tabs are after the agent's own call is what it has seen. (A closed browser is not asked: asking would open it again.)
 		// Without a window the agent has now seen what the owner's hand left: nothing is compared again until it moves.
 		if ((!headed && !hosted) || closed) return (seen = undefined), (shared = false), answered(msg);
-		void tabsNow().then((tabs) => {
+		void tabsNow().then(async (tabs) => {
+			if (headed && !hosted) {
+				if (maskedGlow) ((maskedGlow = false), await paintGlow(null, false));
+				else if (!msg.result?.isError && isBrowserSteering(current.params) && page !== undefined) await paintGlow(GLOW_MS, null);
+			}
 			// A tab that came or changed while the agent only looked was not its doing, and it was not told (the owner's
 			// hand, between this server's look before the call and the call): what it has seen stays, and its next call is told.
 			const unseen = looksOnly(current.params) && !current.notice && seen !== undefined && tabs !== undefined && changedTab(seen, tabs) !== undefined;

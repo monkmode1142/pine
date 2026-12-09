@@ -107,3 +107,25 @@ export const Mermaid: Story = {
 		].join("\n"),
 	},
 };
+
+/** Fenced markdown blocks default to highlighted source and toggle to a sanitized rendered preview. */
+export const MarkdownFence: Story = {
+	args: {
+		text: [
+			"Concrete GitHub changelog example:",
+			"",
+			'````markdown title="CHANGELOG.md"',
+			"## v0.14.0 — 2026-12-09",
+			"",
+			"### Highlights",
+			"",
+			"- **Top bar agent picker & search popover** — [#269](https://github.com/pmndrs/pine/pull/269)",
+			"- **Inline chat questionnaires** — [#268](https://github.com/pmndrs/pine/pull/268)",
+			"",
+			"```markdown",
+			"# Nested fence stays plain source",
+			"```",
+			"````",
+		].join("\n"),
+	},
+};

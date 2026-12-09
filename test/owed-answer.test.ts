@@ -252,5 +252,14 @@ test("owed answer: ACP notice-only and post-refusal empty turns fail via stopTex
 	const lit = await h.pine.agents.run({ agent: "main", session: "d2", trust: "owner", prompt: "@@REF:dellit@@" });
 	assert.equal(lit.status, "done", lit.error ?? "");
 	assert.match(lit.text, /\[pine: literal model text\]/);
+
+	// 6. Non-owed ACP event turn (no reply/notify) that only logs an own-tool notice stays done (matching non-ACP models).
+	const quietEvent = await h.pine.agents.run({ agent: "worker", session: "e1", trust: "owner", kind: "event", prompt: usedOnly });
+	assert.equal(quietEvent.status, "done", quietEvent.error ?? "");
+
+	// 7. Multi-step ACP prompt that already ran a pine tool in step 1 and only logs an own-tool notice in step 2 stays done.
+	const toolThenNotice = acp([{ call: "write", args: { path: "note.txt", content: "ok" } }, { native: { title: "Read file", kind: "read" } }]);
+	const multiStep = await h.pine.agents.run({ agent: "worker", session: "o4", trust: "owner", prompt: toolThenNotice });
+	assert.equal(multiStep.status, "done", multiStep.error ?? "");
 	await h.close();
 });
