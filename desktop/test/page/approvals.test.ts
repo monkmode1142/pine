@@ -148,7 +148,7 @@ test("a request that needs a value only the owner has names it, has a dialog of 
 	assert.equal(read("agents", "main", "agent.json").mcp?.keyed, undefined);
 });
 
-test("a question of the agent's opens no dialog: it is an inline card in the chat, and its answer is the owner's next message", async (t) => {
+test("a question of the agent's opens no dialog: it is a card above the composer, and its answer is the owner's next message", async (t) => {
 	const p = await openPage({ agents: { main: {} } });
 	t.after(() => p.close());
 	const tab = p.tab();
@@ -159,7 +159,7 @@ test("a question of the agent's opens no dialog: it is an inline card in the cha
 	await p.until(() => p.answers().length === 1 && !tab.busy, "the turn to end without the answer");
 	assert.equal(p.store.asking, undefined, "no dialog opens for a question");
 	assert.equal(tab.approvals.size, 0, "a question is no approval");
-	assert.equal(p.store.cardAbove(tab), undefined, "agent questions live inline in the chat, not above the composer");
+	assert.equal(p.store.cardAbove(tab), "questions");
 	assert.equal(p.store.waits(tab), true);
 	// The card holds all the agent wrote: the question, its header, each option with what it means.
 	const card = p.store.shownQuestions(tab)!;
@@ -172,7 +172,7 @@ test("a question of the agent's opens no dialog: it is an inline card in the cha
 	await p.until(() => p.answers().length === 2 && !tab.busy, "the answer to the pick");
 	assert.equal(tab.items.filter((i) => i.t === "user").at(-1)!.text, "the new one");
 	assert.ok(heard(p, "the new one"), "the answer starts a turn of its own");
-	assert.equal(p.store.shownQuestions(tab), undefined);
+	assert.equal(p.store.cardAbove(tab), undefined);
 	assert.equal(p.store.waits(tab), false);
 });
 

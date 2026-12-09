@@ -196,6 +196,38 @@ are verified on the maintainer's Mac and by the first push to `next`. A TestFlig
 sideloaded one are signed by different teams and so hold different Keychain keys: the manual says
 so (`docs/references/mobile.md`).
 
+## Visual changelog & PR media
+
+UI pull requests include clean captures (demo/throwaway state, no private conversations or keys)
+under `## Screenshots` (`.github/pull_request_template.md`). Name comparisons with `Before` /
+`After` in the `alt` attribute or filename so the gallery strip prefers the `After` view; add
+`<!-- changelog-ignore -->` on an image line (or `<!-- changelog-ignore-pr -->` in the body) to
+keep a debug capture out of release notes.
+
+`scripts/changelog.mjs` extracts PR numbers from the commits entering a release, reads embedded
+`https://` images from those PR bodies via `gh api`, and renders a mobile-safe inline thumbnail
+strip (`<p>` with wrapped `<img width="210">`, no `<table>`). `scripts/release.mjs` prepends it
+to the GitHub Release notes alongside `--generate-notes` (failures are skipped so an API hiccup
+never blocks a release).
+
+To preview or update `CHANGELOG.md` before moving `main` forward (optionally with a release reel):
+
+```bash
+npm run changelog -- --version v0.79.0
+npm run changelog -- --version v0.79.0 --write \
+  --reel-poster https://.../v0.79.0-reel.webp \
+  --reel-video https://.../v0.79.0-reel.mp4
+```
+
+Optional PR demo reels: the repository ships `.agents/skills/pr-reel/` (invoke `/skill:pr-reel`;
+`device-reel` is pinned in `skills-lock.json` and restored on demand via `npx skills install` into
+gitignored `.agents/skills/device-reel/`). All defaults are overridable from
+the prompt: 3D capture in Blender EEVEE Next (`nocturne-desk`, fetching the default CC-BY-4.0 laptop
+GLB on demand into gitignored `.scratch/reel-assets/` with SHA-256 verification, or using
+`PINE_REEL_LAPTOP_GLB`), or 2D `ffmpeg` capture (`2d`, also used automatically when Blender is not
+installed), published to a GitHub Gist as an MP4 plus clickable `sheet.jpg` thumbnail under
+`## Screenshots`. Plain static screenshots remain completely valid.
+
 ## npm publishing
 
 Publishing needs no stored secret: on npmjs.com the package names this repository and

@@ -26,7 +26,7 @@
 import { createCodePlugin } from "@streamdown/code";
 import type { HighlightResult } from "@streamdown/code";
 import { ArrowRightIcon, ChevronRightIcon, FileCodeIcon, PlayIcon } from "lucide-react";
-import { Children, createContext, createElement, isValidElement, memo, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Children, createContext, createElement, isValidElement, memo, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import rehypeRaw from "rehype-raw";
 import rehypeSanitize from "rehype-sanitize";
 import type { GrammarState } from "shiki/core";
@@ -36,10 +36,12 @@ import { Block, type BlockProps, defaultComponents, Streamdown, useIsCodeFenceIn
 import { CodeBlock, CodeBlockActions, CodeBlockContent, CodeBlockCopyButton, CodeBlockHeader, CodeBlockLine, CodeBlockTitle } from "@/components/ui/code-block";
 import { ImageLightboxAttachment, ImageLightboxTrigger } from "@/components/image-lightbox";
 import { DiffBlock } from "@/components/diff-block";
+import { MarkdownBlock } from "@/components/markdown-block";
 import { MermaidBlock } from "@/components/mermaid-block";
 import { PINE_CODE_THEME } from "@/lib/code-theme";
 import { getLoadedHighlighter, hasFastHighlighter, loadHighlighter, type LineHighlighter } from "@/lib/highlighter";
 import { needsRawHtml, parsePlainParagraph, parseStandaloneFence } from "@/lib/markdown-fast";
+import { canPreviewMarkdown } from "@/lib/markdown-preview";
 import { isMermaidLanguage, looksLikeMermaid } from "@/lib/mermaid-safe";
 import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
@@ -126,6 +128,8 @@ export interface Where {
 const WhereContext = createContext<Where | undefined>(undefined);
 /** Where a link that is not a web address goes, for text that is pine's own (the manual: a link to another of its files). Unset in an answer. */
 const FollowContext = createContext<Follow | undefined>(undefined);
+/** Nesting depth of embedded Markdown previews so inner markdown fences stay plain code blocks. */
+const MarkdownDepthContext = createContext(0);
 
 /** Links of text that is pine's own: which of them it takes (`can`), and where one goes (`go`). */
 export interface Follow {
@@ -512,14 +516,16 @@ function useCodeLines(code: string, language: string, incomplete: boolean): Reac
 
 /**
  * A block of code in an answer: unified diffs share `DiffBlock` with the Changes panel, Mermaid
- * diagrams draw as inert themed SVGs (`MermaidBlock`), and every other language uses the stock Code
- * Block with pine's highlighter theme (`PINE_CODE_THEME`).
+ * diagrams draw as inert themed SVGs (`MermaidBlock`), Markdown fences (`md`/`markdown`/`mdx` at
+ * top level) offer a one-click rendered preview (`MarkdownBlock`), and every other language uses
+ * the stock Code Block with pine's highlighter theme (`PINE_CODE_THEME`).
  * A block of shell commands in a conversation also has a Run button, which runs it in a terminal of
  * this computer: where the app uses another machine's pine, there is none, and while the block is
  * still being written it waits.
  */
 const AnswerCode = memo(function AnswerCode({ code, language, file, incomplete: incompleteProp }: { code: string; language: string; file?: string; incomplete?: boolean }) {
 	const where = useContext(WhereContext);
+	const depth = useContext(MarkdownDepthContext);
 	const ctxIncomplete = useIsCodeFenceIncomplete();
 	const incomplete = incompleteProp ?? ctxIncomplete;
 	if (language === "diff" || language === "patch") return <DiffBlock text={code} language={language} file={file} />;
@@ -531,7 +537,33 @@ const AnswerCode = memo(function AnswerCode({ code, language, file, incomplete: 
 		const { onCopy, onAttach } = lightboxActions("", where);
 		return <MermaidBlock code={code} language="mermaid" file={file} incomplete={incomplete} onCopy={onCopy} onAttach={onAttach} fallback={<HighlightedCode code={code} language={language} file={file} incomplete={incomplete} />} />;
 	}
+	if (canPreviewMarkdown(language, depth)) {
+		return <AnswerMarkdown code={code} language={language} file={file} incomplete={incomplete} />;
+	}
 	return <HighlightedCode code={code} language={language} file={file} incomplete={incomplete} />;
+});
+
+const AnswerMarkdown = memo(function AnswerMarkdown({ code, language, file, incomplete: incompleteProp }: { code: string; language: string; file?: string; incomplete?: boolean }) {
+	const where = useContext(WhereContext);
+	const follow = useContext(FollowContext);
+	const depth = useContext(MarkdownDepthContext);
+	const ctxIncomplete = useIsCodeFenceIncomplete();
+	const incomplete = incompleteProp ?? ctxIncomplete;
+	const lines = useCodeLines(code, language, incomplete);
+	// Drop `arrived` so audio inside a previewed markdown fence never auto-plays.
+	const previewWhere = useMemo(
+		() => (where ? { agent: where.agent, session: where.session, id: where.id } : undefined),
+		[where?.agent, where?.session, where?.id],
+	);
+	const renderPreview = useCallback(
+		() => (
+			<MarkdownDepthContext.Provider value={depth + 1}>
+				<Markdown text={code} where={previewWhere} follow={follow} />
+			</MarkdownDepthContext.Provider>
+		),
+		[code, depth, follow, previewWhere],
+	);
+	return <MarkdownBlock code={code} language={language} file={file} incomplete={incomplete} sourceLines={lines} renderPreview={renderPreview} />;
 });
 
 const HighlightedCode = memo(function HighlightedCode({ code, language, file, incomplete: incompleteProp }: { code: string; language: string; file?: string; incomplete?: boolean }) {

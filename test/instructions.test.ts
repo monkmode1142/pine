@@ -239,7 +239,7 @@ test("steady: Anthropic top-level payload.system keeps static context cached, mo
 		const leafOpenAi: any = { key: "sub2", perm: "main:main", trust: "owner", leaf: true, ephemeral: true, answers: new Set(["subagent"]) };
 		const subOpenAi = await (h.pine.agents as any).steady(agent, leafOpenAi, {
 			model: "gpt-test",
-			tools: [{ type: "function", function: { name: "read" } }],
+			tools: [{ name: "read", input_schema: { type: "object" } }],
 			messages: [
 				{ role: "system", content: "OPENAI-SUB-PROMPT" },
 				{ role: "user", content: "subtask" },
@@ -247,6 +247,47 @@ test("steady: Anthropic top-level payload.system keeps static context cached, mo
 		});
 		assert.equal(subOpenAi.messages[0].content, "OPENAI-SUB-PROMPT", "wire-shape mismatch does not clobber OpenAI string system prompt");
 		assert.equal(subOpenAi.system, undefined);
+
+		// A sub-agent running a different model/provider must not inherit parent's Anthropic system/tools.
+		const leafOtherModel: any = { key: "sub3", perm: "main:main", trust: "owner", leaf: true, ephemeral: true, answers: new Set(["subagent"]) };
+		const subOtherModel = await (h.pine.agents as any).steady(
+			agent,
+			leafOtherModel,
+			{
+				model: "claude-sonnet-4-6",
+				system: [{ type: "text", text: "SONNET-PROMPT" }],
+				tools: [{ name: "read", input_schema: { type: "object" } }],
+				messages: [{ role: "user", content: "subtask" }],
+			},
+			{ model: { api: "anthropic-messages", provider: "anthropic" } },
+		);
+		assert.match(subOtherModel.system[0].text, /^SONNET-PROMPT/, "different model does not inherit parent's declared system");
+
+		// A sub-agent after a mid-conversation static rule append (non-retaking) or in a worktree with its own AGENTS.md keeps its fresh static rules instead of parent's stale copy.
+		fs.appendFileSync(path.join(h.workspace("main"), "SOUL.md"), "APPENDED-RULE\n");
+		const leafAfterAppend: any = { key: "sub4", perm: "main:main", trust: "owner", leaf: true, ephemeral: true, answers: new Set(["subagent"]) };
+		const subAfterAppend = await (h.pine.agents as any).steady(agent, leafAfterAppend, {
+			model: "claude-opus-4-6",
+			system: [{ type: "text", text: "FRESH-SUB-PROMPT" }],
+			tools: [{ name: "read", input_schema: { type: "object" } }],
+			messages: [{ role: "user", content: "subtask" }],
+		});
+		assert.match(subAfterAppend.system[0].text, /APPENDED-RULE/, "ephemeral sub-agent sees appended static rule instead of parent's stale frozen system");
+		assert.deepEqual(subAfterAppend.tools, parentTools, "sub-agent still shares compatible parent tool declarations");
+
+		// Bedrock Converse payloads carry top-level system + messages with ContentBlock[] and must be left untouched.
+		const bedrockOut = await (h.pine.agents as any).steady(
+			agent,
+			parentLive,
+			{
+				modelId: "anthropic.claude-sonnet-4-6",
+				system: [{ text: "BEDROCK-BASE" }, { cachePoint: { type: "default" } }],
+				toolConfig: { tools: [] },
+				messages: [{ role: "user", content: [{ text: "hello" }] }],
+			},
+			{ model: { api: "bedrock-converse-stream", provider: "amazon-bedrock" } },
+		);
+		assert.equal(bedrockOut, undefined, "steady() does not mutate Bedrock Converse payloads");
 	} finally {
 		await h.close();
 	}

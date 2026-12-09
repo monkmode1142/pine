@@ -20,6 +20,7 @@ export function agentItems(a: AgentInfo): MenuEntry[] {
 		{ id: "sep-own", label: "", separator: true },
 		{ id: "rename", label: "Rename…" },
 		{ id: "color", label: "Avatar…" },
+		{ id: "notify", label: a.notify === false ? "Turn On Notifications" : "Mute Notifications" },
 		{ id: "settings", label: "Agent Settings…" },
 		// The main agent administers pine and stays.
 		...(a.main ? [] : [{ id: "sep-remove", label: "", separator: true }, { id: "remove", label: `Remove ${a.id}…`, danger: true }]),
@@ -35,6 +36,7 @@ export async function agentPicked(a: AgentInfo, picked: string | undefined | nul
 	if (picked === "folder") await pickFolder(a.id);
 	if (picked === "group") await s.newGroup(a.id);
 	if (picked === "rename" || picked === "color") edit(picked);
+	if (picked === "notify") await s.notifyAgent(a.id, a.notify === false);
 	if (picked === "settings") s.openSettings("agents", a.id);
 	if (picked === "remove") await s.removeAgent(a.id);
 }

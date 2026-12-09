@@ -1,4 +1,4 @@
-import { FolderPlusIcon, GitBranchIcon, PaletteIcon, PencilLineIcon, SettingsIcon, StarIcon, StarOffIcon, Trash2Icon, XIcon } from "lucide-react";
+import { BellIcon, BellOffIcon, FolderPlusIcon, GitBranchIcon, PaletteIcon, PencilLineIcon, SettingsIcon, StarIcon, StarOffIcon, Trash2Icon, XIcon } from "lucide-react";
 import { type RefObject, useEffect, useRef, useState } from "react";
 import { useResizeObserver } from "usehooks-ts";
 import { cn } from "cn";
@@ -202,6 +202,10 @@ function AgentActions({ a, close, onEdit }: { a: AgentInfo; close: () => void; o
 			<CommandItem forceMount value="new group" data-agent-action="group" onSelect={() => (close(), void s.newGroup(a.id))}><FolderPlusIcon />New group…</CommandItem>
 			<CommandItem forceMount value="rename" data-agent-action="rename" onSelect={() => onEdit("rename")}><PencilLineIcon />Rename…</CommandItem>
 			<CommandItem forceMount value="color" data-agent-action="color" onSelect={() => onEdit("color")}><PaletteIcon />Avatar…</CommandItem>
+			<CommandItem forceMount value={a.notify === false ? "turn on notifications unmute" : "mute notifications"} data-agent-action="notify" onSelect={() => (close(), void s.notifyAgent(a.id, a.notify === false))}>
+				{a.notify === false ? <BellIcon /> : <BellOffIcon />}
+				{a.notify === false ? "Turn on notifications" : "Mute notifications"}
+			</CommandItem>
 			<CommandItem forceMount value="agent settings" data-agent-action="settings" onSelect={() => (close(), s.openSettings("agents", a.id))}><SettingsIcon />Agent settings…</CommandItem>
 			{a.main ? null : <CommandItem forceMount value="remove" data-agent-action="remove" data-variant="destructive" onSelect={() => (close(), void s.removeAgent(a.id))}><Trash2Icon />Remove {a.id}…</CommandItem>}
 		</CommandGroup>

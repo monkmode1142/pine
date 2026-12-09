@@ -38,12 +38,61 @@ const goes = (url: string) => /^(https?:|about:blank|about:srcdoc)/i.test(url);
 /** What a session of a tab may not ask for: other targets and the browser. Chromium refuses most of it there already. */
 const NOT_IN_A_TAB = /^(Browser\.|Target\.(createTarget|attachToTarget|attachToBrowserTarget|getTargets|exposeDevToolsProtocol|createBrowserContext|disposeBrowserContext|getBrowserContexts|setRemoteLocations|autoAttachRelated|closeTarget|activateTarget)$)/;
 
+/** The isolated world the steering glow is drawn in: apart from the page's own scripts and Playwright's. */
+const WORLD = "pine-pointer";
+/** CDP methods that actively steer a page (takeover & input, not read-only snapshots or screenshots). */
+const STEER = /^(Input\.(dispatchMouseEvent|dispatchKeyEvent|insertText)|Page\.(navigate|navigateToHistoryEntry|reload|handleJavaScriptDialog))$/;
+/** How long the pmndre green viewport glow lingers after the last steering command, in milliseconds. */
+const GLOW_MS = 5500;
+
+/** Runs in the page's isolated world (WORLD) to draw or mask the pmndre green (#5de4c7) viewport glow. */
+const PAINT_GLOW = `function(glowMs, mask) {
+	let c = globalThis.pineGlow;
+	if (typeof mask === "boolean") {
+		if (c && c.host.isConnected) c.host.style.visibility = mask ? "hidden" : "";
+		return;
+	}
+	if (!c || !c.host.isConnected) {
+		if (glowMs <= 0) return;
+		const host = document.createElement("div");
+		host.setAttribute("aria-hidden", "true");
+		host.style.cssText = "all:initial;position:fixed;left:0;top:0;width:0;height:0;z-index:2147483647;pointer-events:none";
+		const root = host.attachShadow({ mode: "closed" });
+		const sheet = new CSSStyleSheet();
+		sheet.replaceSync(
+			"@keyframes pine-pulse{0%,100%{opacity:1}50%{opacity:.72}}" +
+				".g{position:fixed;inset:0;pointer-events:none;box-sizing:border-box;border:2.5px solid rgba(93,228,199,.92);box-shadow:inset 0 0 12px 2px rgba(93,228,199,.45),inset 0 0 36px 8px rgba(93,228,199,.22);opacity:0;transition:opacity 240ms ease}" +
+				".g.on{opacity:1;animation:pine-pulse 2.2s ease-in-out infinite}",
+		);
+		root.adoptedStyleSheets = [sheet];
+		const el = document.createElement("div");
+		el.className = "g";
+		root.append(el);
+		document.documentElement.append(host);
+		c = globalThis.pineGlow = { host, el, timer: 0 };
+	}
+	if (typeof glowMs === "number") {
+		clearTimeout(c.timer);
+		if (glowMs <= 0) c.el.classList.remove("on");
+		else {
+			c.el.classList.add("on");
+			c.timer = setTimeout(() => c.el.classList.remove("on"), glowMs);
+		}
+	}
+}`;
+
 interface Tab {
 	/** Chromium's own id of the page target, which Playwright takes for its main frame's id. */
 	id: string;
 	view: WebContentsView;
 	/** The session Playwright knows this tab by. */
 	session: string;
+	/** Isolated world executionContextId for the steering glow in the current document. */
+	world?: number;
+	/** Serialized overlay updates for this tab. */
+	drawing: Promise<void>;
+	/** Epoch ms until which the glow persists across main-frame navigations. */
+	glowUntil: number;
 }
 
 interface Room {
@@ -273,11 +322,18 @@ export class BrowserHost {
 			}
 			throw new Error("browser session closed");
 		}
-		const tab: Tab = { id, view, session: `pine-${++this.n}` };
+		const tab: Tab = { id, view, session: `pine-${++this.n}`, drawing: Promise.resolve(), glowUntil: 0 };
 		room.tabs.push(tab);
 		wc.debugger.on("message", (_e, method: string, params: any, sessionId?: string) => {
 			if (method === "Target.attachedToTarget" && params?.sessionId) room.inner.set(params.sessionId, tab);
 			if (method === "Target.detachedFromTarget" && params?.sessionId) room.inner.delete(params.sessionId);
+			if (!sessionId && method === "Page.frameNavigated" && !params?.frame?.parentId) {
+				tab.world = undefined;
+				const left = tab.glowUntil - Date.now();
+				if (left > 200) void this.paintGlow(tab, left, null);
+			}
+			// Never leak the overlay's isolated world to Playwright.
+			if (method === "Runtime.executionContextCreated" && params?.context?.name === WORLD) return;
 			this.send(room, { method, params, sessionId: sessionId || tab.session });
 		});
 		// The page closed itself (window.close()), or its renderer is gone for good.
@@ -313,6 +369,32 @@ export class BrowserHost {
 		}
 	}
 
+	private paintGlow(tab: Tab, glowMs: number | null, mask: boolean | null): Promise<void> {
+		const next = tab.drawing.then(() => this.drawGlow(tab, glowMs, mask)).catch(() => {});
+		tab.drawing = next;
+		return next;
+	}
+
+	private async drawGlow(tab: Tab, glowMs: number | null, mask: boolean | null): Promise<void> {
+		const wc = tab.view.webContents;
+		if (wc.isDestroyed() || !wc.debugger.isAttached()) return;
+		const args = [{ value: glowMs }, { value: mask }];
+		const call = (executionContextId: number) => wc.debugger.sendCommand("Runtime.callFunctionOn", { functionDeclaration: PAINT_GLOW, executionContextId, arguments: args, silent: true });
+		if (tab.world !== undefined) {
+			try {
+				await call(tab.world);
+				return;
+			} catch {
+				tab.world = undefined;
+			}
+		}
+		if (mask !== null) return;
+		const { frameTree } = await wc.debugger.sendCommand("Page.getFrameTree");
+		const { executionContextId } = await wc.debugger.sendCommand("Page.createIsolatedWorld", { frameId: frameTree.frame.id, worldName: WORLD });
+		tab.world = executionContextId;
+		await call(executionContextId);
+	}
+
 	private async message(room: Room, ws: WebSocket, data: Buffer): Promise<void> {
 		if (room.ws !== ws) return;
 		let m: { id?: number; method?: string; params?: any; sessionId?: string };
@@ -334,6 +416,18 @@ export class BrowserHost {
 				if (NOT_IN_A_TAB.test(m.method)) return fail(`${m.method} is not available here`);
 				if (m.method === "Page.navigate" && typeof m.params?.url === "string" && !goes(m.params.url)) {
 					return fail("Page.navigate refused: only http(s) and about:blank URLs are allowed");
+				}
+				if (own && STEER.test(m.method)) {
+					tab.glowUntil = Date.now() + GLOW_MS;
+					void this.paintGlow(tab, GLOW_MS, null);
+				}
+				if (own && m.method === "Page.captureScreenshot" && tab.world !== undefined) {
+					await this.paintGlow(tab, null, true);
+					try {
+						return reply(await tab.view.webContents.debugger.sendCommand(m.method, m.params ?? {}));
+					} finally {
+						await this.paintGlow(tab, null, false);
+					}
 				}
 				return reply(await tab.view.webContents.debugger.sendCommand(m.method, m.params ?? {}, inner ? m.sessionId : undefined));
 			}

@@ -1,5 +1,5 @@
-import { ChevronDownIcon, ClipboardListIcon, FolderIcon, FolderOpenIcon, GitBranchIcon, GitBranchPlusIcon, GitForkIcon, HomeIcon, type LucideIcon, RotateCcwIcon, ShieldCheckIcon, ShieldIcon, TargetIcon, UsersIcon, XIcon } from "lucide-react";
-import { type ComponentProps, type ReactNode, useRef, useState } from "react";
+import { ChevronDownIcon, ClipboardListIcon, CopyIcon, ExternalLinkIcon, FolderIcon, FolderOpenIcon, GitBranchIcon, GitBranchPlusIcon, GitCommitHorizontalIcon, GitForkIcon, GitMergeIcon, HomeIcon, type LucideIcon, RotateCcwIcon, RotateCwIcon, ShieldCheckIcon, ShieldIcon, SquareTerminalIcon, TargetIcon, Trash2Icon, UsersIcon, XIcon } from "lucide-react";
+import { type ComponentProps, type ReactNode, useEffect, useRef, useState } from "react";
 import { useMediaQuery } from "usehooks-ts";
 import { cn } from "cn";
 import { Alert, AlertAction, AlertDescription, AlertTitle } from "@/components/ui/alert";
@@ -14,15 +14,14 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { HoverTooltip } from "@/components/hover-tooltip";
-import { CopyMenuItem, useWorktreeInfo, WorktreeMenuItems } from "@/components/location-menu";
 import { ModelEffortPicker } from "@/components/model-effort-picker";
 import { SCROLL_LIST_CLASS, ScrollContent } from "@/components/scroll-content";
-import { api } from "../api.ts";
+import { api, type WorktreeInfo } from "../api.ts";
 import { bridge } from "../bridge.ts";
 import { SHOW_IN } from "../FileActions.tsx";
-import { type DraftLoop, store, type Tab, useModel } from "../model.ts";
+import { type DraftLoop, store, type Tab, useModel, useSignal } from "../model.ts";
 import { baseName, MODES, tilde } from "../text.ts";
-import { worktreeSummary } from "../worktree-actions.ts";
+import { type WorktreeAction, worktreeActions, worktreeSafeToDiscard, worktreeSummary } from "../worktree-actions.ts";
 
 const BRANCH_LIST_CLASS = cn(SCROLL_LIST_CLASS, "*:data-[slot=scroll-area-viewport]:max-h-52");
 
@@ -299,8 +298,15 @@ function FolderMenu({ tab, folder, isDraft }: { tab: Tab; folder?: string; isDra
 	const s = store;
 	const [open, setOpen] = useState(false);
 	const known = s.knownFolders();
+	const suggested = (tab.nudge?.candidates ?? [])
+		.map((c) => c.repo)
+		.filter((dir, i, arr) => Boolean(dir) && arr.indexOf(dir) === i && !known.includes(dir));
+	const folders = [...suggested, ...known];
 	const showIn = SHOW_IN[s.platform] ?? SHOW_IN.darwin;
 	const locked = !isDraft && (Boolean(tab.worktree) || tab.busy);
+	useSignal("open-folder-menu", () => {
+		if (s.active === tab && !locked) setOpen(true);
+	});
 	const browse = async () => {
 		const picked = s.remote
 			? await s.pick({ title: `Folder on ${s.remote}`, items: [], free: true, placeholder: folder || `/path/on/${s.remote}` })
@@ -330,7 +336,7 @@ function FolderMenu({ tab, folder, isDraft }: { tab: Tab; folder?: string; isDra
 							<span className="min-w-0 flex-1 truncate">Agent workspace</span>
 							<span className="shrink-0 text-xs text-muted-foreground">default</span>
 						</DropdownMenuRadioItem>
-						{known.map((dir) => (
+						{folders.map((dir) => (
 							<DropdownMenuRadioItem key={dir} value={dir} disabled={locked} closeOnClick title={tilde(dir)}>
 								<FolderIcon />
 								<span className="min-w-0 flex-1 truncate">{baseName(dir)}</span>
@@ -345,13 +351,27 @@ function FolderMenu({ tab, folder, isDraft }: { tab: Tab; folder?: string; isDra
 						<FolderOpenIcon />
 						{s.remote ? `Enter path on ${s.remote}…` : "Browse…"}
 					</DropdownMenuItem>
-					{!isDraft && folder && !s.remote ? (
-						<DropdownMenuItem data-folder-option="reveal" onClick={() => void bridge.reveal(folder)}>
-							<FolderIcon />
-							{showIn}
-						</DropdownMenuItem>
-					) : null}
 				</DropdownMenuGroup>
+				{folder ? (
+					<>
+						<DropdownMenuSeparator />
+						<DropdownMenuGroup>
+							<CopyMenuItem action="copy-path" label="Copy path" value={folder} display={tilde(folder)} onCopy={() => void s.copyText(folder, "Copied the path.")} />
+							{!isDraft && !s.remote ? (
+								<DropdownMenuItem data-folder-option="reveal" onClick={() => void bridge.reveal(folder)}>
+									<ExternalLinkIcon />
+									{showIn}
+								</DropdownMenuItem>
+							) : null}
+							{!isDraft ? (
+								<DropdownMenuItem data-action="terminal" onClick={() => void s.command("code-terminal")}>
+									<SquareTerminalIcon />
+									Open terminal
+								</DropdownMenuItem>
+							) : null}
+						</DropdownMenuGroup>
+					</>
+				) : null}
 			</DropdownMenuContent>
 		</DropdownMenu>
 	);
@@ -496,6 +516,9 @@ function ActiveRepoMenu({ tab, branch }: { tab: Tab; branch?: string }) {
 				<DropdownMenuGroup>
 					<DropdownMenuLabel className="truncate">{heading}</DropdownMenuLabel>
 					{shownBranch ? <CopyMenuItem action="copy-branch" label="Copy branch" value={shownBranch} onCopy={() => void s.copyText(shownBranch, `Copied ${shownBranch}.`)} /> : null}
+					{wt?.repo && wt.repo !== (tab.folder ?? wt.path) ? (
+						<CopyMenuItem action="copy-repo" label="Copy repository path" value={wt.repo} display={tilde(wt.repo)} onCopy={() => void s.copyText(wt.repo, "Copied the repository path.")} />
+					) : null}
 				</DropdownMenuGroup>
 				{wt ? (
 					<>
@@ -521,4 +544,157 @@ function ActiveRepoMenu({ tab, branch }: { tab: Tab; branch?: string }) {
 			</DropdownMenuContent>
 		</DropdownMenu>
 	);
+}
+
+/** Inline worktree actions (merge, squash, update, commit, discard/keep) for the active repo menu. */
+function WorktreeMenuItems({
+	info,
+	loading,
+	onWorktreeAction,
+	onManageWorktree,
+}: {
+	info: WorktreeInfo | null | undefined;
+	loading?: boolean;
+	onWorktreeAction?: (info: WorktreeInfo, action: WorktreeAction) => void;
+	onManageWorktree?: () => void;
+}) {
+	if (loading) {
+		return (
+			<div className="flex flex-col gap-1 px-2.5 py-1.5" aria-busy>
+				<Skeleton className="h-6 w-2/3" />
+				<Skeleton className="h-6 w-1/2" />
+			</div>
+		);
+	}
+	if (info && onWorktreeAction) {
+		const actions = worktreeActions(info);
+		const primary = actions.filter((a) => a !== "discard" && a !== "keep");
+		const closing = actions.filter((a) => a === "discard" || a === "keep");
+		const safe = worktreeSafeToDiscard(info);
+		return (
+			<>
+				{primary.length ? (
+					<DropdownMenuGroup>
+						{primary.includes("merge") ? (
+							<DropdownMenuItem data-action="worktree-merge" onClick={() => onWorktreeAction(info, "merge")}>
+								<GitMergeIcon />
+								<span>Merge into {info.base}</span>
+							</DropdownMenuItem>
+						) : null}
+						{primary.includes("squash") ? (
+							<DropdownMenuItem data-action="worktree-squash" onClick={() => onWorktreeAction(info, "squash")}>
+								<GitMergeIcon />
+								<span>Squash into {info.base}</span>
+							</DropdownMenuItem>
+						) : null}
+						{primary.includes("update") ? (
+							<DropdownMenuItem data-action="worktree-update" onClick={() => onWorktreeAction(info, "update")}>
+								<RotateCwIcon />
+								<span>Update from {info.base}</span>
+							</DropdownMenuItem>
+						) : null}
+						{primary.includes("commit") ? (
+							<DropdownMenuItem data-action="worktree-commit" onClick={() => onWorktreeAction(info, "commit")}>
+								<GitCommitHorizontalIcon />
+								<span>Ask the agent to commit</span>
+							</DropdownMenuItem>
+						) : null}
+					</DropdownMenuGroup>
+				) : null}
+				{primary.length && closing.length ? <DropdownMenuSeparator /> : null}
+				{closing.length ? (
+					<DropdownMenuGroup>
+						{closing.includes("discard") ? (
+							<DropdownMenuItem
+								data-action="worktree-discard"
+								variant={safe ? "default" : "destructive"}
+								onClick={() => onWorktreeAction(info, "discard")}
+							>
+								<Trash2Icon />
+								<span>{safe ? "Discard worktree" : "Discard worktree…"}</span>
+							</DropdownMenuItem>
+						) : null}
+						{closing.includes("keep") ? (
+							<DropdownMenuItem data-action="worktree-keep" onClick={() => onWorktreeAction(info, "keep")}>
+								<GitBranchIcon />
+								<span>Discard, keep branch</span>
+							</DropdownMenuItem>
+						) : null}
+					</DropdownMenuGroup>
+				) : null}
+			</>
+		);
+	}
+	if (onManageWorktree) {
+		return (
+			<DropdownMenuGroup>
+				<DropdownMenuItem data-action="worktree-manage" onClick={onManageWorktree}>
+					<GitBranchIcon />
+					<span>Manage worktree…</span>
+				</DropdownMenuItem>
+			</DropdownMenuGroup>
+		);
+	}
+	return null;
+}
+
+/** Two-line copy menu item for branches and paths in the footer folder/repo menus. */
+function CopyMenuItem({ action, label, value, display, onCopy }: { action: string; label: string; value: string; display?: string; onCopy: () => void }) {
+	return (
+		<DropdownMenuItem data-action={action} onClick={onCopy}>
+			<CopyIcon />
+			<Item size="xs" className="min-w-0 flex-1">
+				<ItemContent className="min-w-0">
+					<ItemTitle>{label}</ItemTitle>
+					<ItemDescription className="truncate font-mono" title={value}>
+						{display ?? value}
+					</ItemDescription>
+				</ItemContent>
+			</Item>
+		</DropdownMenuItem>
+	);
+}
+
+/** Manages live worktree status fetching on menu open with stale-request cancellation. */
+function useWorktreeInfo(
+	worktree: { branch: string; path: string } | undefined,
+	loadWorktree: (() => Promise<WorktreeInfo | null | undefined>) | undefined,
+	preloaded?: WorktreeInfo | null,
+) {
+	const [loaded, setLoaded] = useState<WorktreeInfo | null | undefined>(preloaded);
+	const [loading, setLoading] = useState(false);
+	const seq = useRef(0);
+	const info = preloaded !== undefined ? preloaded : loaded;
+
+	useEffect(() => {
+		seq.current++;
+		setLoaded(preloaded);
+		setLoading(false);
+	}, [worktree?.branch, worktree?.path, preloaded]);
+
+	const onOpenChange = (next: boolean) => {
+		if (!next) {
+			seq.current++;
+			setLoading(false);
+			return;
+		}
+		if (worktree && preloaded === undefined && loadWorktree) {
+			const id = ++seq.current;
+			setLoading(true);
+			void loadWorktree().then(
+				(res) => {
+					if (seq.current !== id) return;
+					setLoaded(res);
+					setLoading(false);
+				},
+				() => {
+					if (seq.current !== id) return;
+					setLoaded(undefined);
+					setLoading(false);
+				},
+			);
+		}
+	};
+
+	return { info, loading, onOpenChange };
 }

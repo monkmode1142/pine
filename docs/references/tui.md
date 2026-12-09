@@ -97,7 +97,7 @@ Type `/` to open autocomplete; keep typing to filter.
 | `/untaint` | Clear this conversation's `outside content` mark without resetting its history |
 | `/undo`, `/redo` | Take back your last message and revert its file changes, or redo until you send a new message ([coding.md](coding.md#taking-a-message-back)) |
 | `/compact` | Queue compaction: summarises older history to free context. Shows an inline `⟲ … ▸ view summary` link once done; clicking opens the summary tab |
-| `/notify [on\|off]` | Terminal bell + OSC 9 notification when done, failed, or waiting for approval in the background (on by default; Terminal.app rings only) |
+| `/notify [on\|off]` | Terminal bell + OSC 9 notification when done, failed, or waiting for approval in the background (on by default; Terminal.app rings only; agents with `notify: false` stay silent) |
 | `/copy` | Copy the agent's last answer as Markdown |
 | `/export [copy] [full]` | Save as `pine-<agent>-<session>-<date>.md` in the start directory; `copy` copies to clipboard; `full` adds thoughts, tool calls, and compaction summaries |
 | `/folder [path\|none]` | Open a folder for this conversation; `none` (`off`, `-`) closes it |

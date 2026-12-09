@@ -88,7 +88,7 @@ Pine calls `pine service` ([commands.md](commands.md)) on startup:
   tray indicator such as stock GNOME without AppIndicator, launching Pine again reopens the running
   app), **Home folder** (default `~/.pine`), **Notifications** (when no Pine window is focused;
   sanitized plain text; plain approvals include **Allow once** / **Always here** / **Deny** buttons
-  and auto-dismiss when handled), and **Answer questions with a card** (saved in `prefs.json`).
+  and auto-dismiss when handled; individual agents can also be muted in **Settings > Agents > [agent] > Overview**, the sidebar agent menu, or via `set_notifications`), and **Answer questions with a card** (saved in `prefs.json`).
 
 ## Window layout and sidebar
 
@@ -135,7 +135,7 @@ filters persist per window separately for All agents and each single agent):
 - **Color menus & row actions**: Hovering or focusing a section row shows `+` (opens a lazy draft
   for that agent, group, or folder) and `⋯`. Right-click or `⋯` on an **agent** offers New
   Conversation, Open a Folder…, New Group…, Rename…, **Avatar…** (avatar color & 1–2 char initials),
-  Agent Settings…, and Remove… (non-main). On a **folder**: New Conversation, New Worktree, Rename…,
+  **Mute / Turn On Notifications**, Agent Settings…, and Remove… (non-main). On a **folder**: New Conversation, New Worktree, Rename…,
   **Color…** (tints the folder section), Pin/Unpin.
 - **Active sub-agents**: Running sub-tasks (sub-agents and one-off delegated runs) nest directly
   under their parent conversation row with a pulsing dot and live elapsed timer; click to inspect
@@ -172,9 +172,9 @@ filters persist per window separately for All agents and each single agent):
 
 ### Header, scrolling, and transcript
 
-- **Breadcrumb header**: Displays a clickable path (`worktree / folder / group › parent branch ›
-  title`), bookmark count, and context usage. Clicking a `pine/<name>` worktree chip opens merge,
-  squash, update, commit, or discard actions.
+- **Breadcrumb header**: Displays a clickable path (`group › parent branch › title`), bookmark
+  count, and context usage. Where a conversation works (folder, branch, and worktree actions) lives
+  in the permanent footer bar below the composer.
 - **First-prompt hover card**: Hovering or focusing the conversation title opens a HoverCard with
   the full opening prompt, timestamp, quotes, and attachments whenever it contains unseen text or
   media; clicking jumps back to the first message.
@@ -194,6 +194,13 @@ filters persist per window separately for All agents and each single agent):
 - **Quotes & bookmarks**: Select text in an answer for **Quote** (adds badge above composer; click
   to jump), **Reply** (inline per-quote reply), or **Bookmark** (private saved list; survives
   renames and carries to branches).
+- **Conversation references**: Attach up to 10 other conversations as chips above the composer via
+  sidebar right-click (**Copy Reference**, **Reference Here**, or multi-select **Reference N
+  Here**), dragging a sidebar conversation or open chat tab onto the composer, pasting
+  `pine://conversation/<agent>/<session>` URL(s), or typing `@` (with **Files** above
+  **Conversations**). Hover a chip for a last-message preview; click to open it. Only the reference
+  is sent (not the transcript), granting scoped read-only `read_conversation` access from the
+  referencing conversation; `~u` (incognito) threads cannot be referenced.
 
 ### Composer and input controls
 
@@ -204,17 +211,18 @@ below the input before sending. Closing an unsent draft leaves no empty session 
 | Control / Key | Behavior |
 |---|---|
 | Input bar (`+`, stash, mic, Send/Stop) | `+` / drop / paste attaches up to 10 files (20 MB each; click chip to insert `@name`; dropping a folder opens it locally). Shows `outside content` + **Trust thread** once tainted (clears taint on owner threads without resetting; unavailable on `~u` threads). |
-| Permanent footer bar (left) | **Folder** (`Agent workspace`, known folders, or `Browse…`; right-click for Copy Branch/Path, Show in Finder/Explorer/Files, Change Folder…) and, in a Git repo, checkout mode (`Local` or `Worktree` with `Branch from` before sending; worktree actions or `Move into a worktree` once active). |
+| Permanent footer bar (left) | **Folder** (`Agent workspace`, known folders, `Browse…`, `Copy path`, `Show in Finder`/`Explorer`/`Files`, `Open terminal`) and, in a Git repo, checkout mode (`Local` or `Worktree` with `Branch from` before sending; `Copy branch`, `Copy repository path`, worktree actions, or `Move into a worktree` once active). |
 | Permanent footer bar (right) | `ModelEffortPicker` (searchable model list, segmented reasoning effort, **Connect a model**) and **Mode** menu (`auto`, `plan`, `safe`, `manual`, `bypass`; `⇧⇥` cycles when empty; includes **Trust thread** when tainted). |
-| **Stash** (`⇧⌘S` / `/stash`) | Saves current draft, quotes, replies, and attachments as a badge above the input. Click to restore (auto-stashing current text). Clears on app quit. |
+| **Stash** (`⇧⌘S` / `/stash`) | Saves current draft, quotes, replies, conversation references, and attachments as a badge above the input. Click to restore (auto-stashing current text). Clears on app quit. |
 | **Dictate** (`⌃R` / `/voice [lang]`) | Local on-device speech-to-text into the composer (`↩` or typing stops; `esc` discards). Uses this computer's microphone even on remote pines. |
-| **Send** / **Stop** / **Queued** | `↩` sends (steers active run with **send now**, **edit**, **cancel** before read); `⌥↩` queues for after current run; `⇧↩` newline; `↑`/`↓` input history; `esc` or Stop cancels active work; `/` commands; `@` files. When waiting for a free agent/model slot, a live queued indicator shows position in line and busy slots (on tab, sidebar, and composer) and can be cancelled or withdrawn immediately. |
+| **Send** / **Stop** / **Queued** | `↩` sends (steers active run with **send now**, **edit**, **cancel** before read); `⌥↩` queues for after current run; `⇧↩` newline; `↑`/`↓` input history; `esc` or Stop cancels active work; `/` commands; `@` files and conversations. When waiting for a free agent/model slot, a live queued indicator shows position in line and busy slots (on tab, sidebar, and composer) and can be cancelled or withdrawn immediately. |
 
 ### Question cards and approvals
 
-- **Question cards**: Open `question` calls render as an interactive card inline in the
-  conversation (so earlier messages stay freely scrollable; digits, arrows, Space, `↩` pick when
-  input is empty; multi-question paging with Next/Previous/Skip; switch to plain read-only text in
+- **Question cards**: Open `question` calls render in a collapsible card above the input (capped in
+  height so the conversation stays visible on short windows; digits, arrows, Space, `↩` pick when
+  input is empty; multi-question paging with Next/Previous/Skip; fold with the corner chevron into
+  a compact summary bar showing the question, count/topic, and choices, or turn cards off in
   Settings > General). Typing in the input answers in your own words.
 - **Grouped approvals**: Concurrent approvals in one conversation combine into one dialog (**N
   approvals needed**) with `critical`, `after outside content`, and `for this conversation` badges,
@@ -249,7 +257,7 @@ All TUI commands ([tui.md](tui.md)) work in the composer and palette:
 | Command / Shortcut | Action |
 |---|---|
 | `/untaint` | Clear outside-content mark (**Trust thread**) without resetting. |
-| `/code [tab\|off]` / `⌥⌘B` | Toggle Code panel (`changes`, `turn`, `files`, `terminal`, `browser`, `design`, `output`, `agent`, `running`, `board`, `off`). |
+| `/code [tab\|off]` / `⌥⌘B` | Toggle Code panel (`changes`, `base`, `turn`, `files`, `terminal`, `browser`, `design`, `output`, `agent`, `running`, `board`, `off`). |
 | `/terminal` / `` ⌃` `` | Open Terminal tab in Code panel. |
 | `/browser` / `⇧⌘B` | Open Browser tab in Code panel. |
 | `/design [ws\|off]` / `⇧⌘U` | Open Design tab in Code panel ([design.md](design.md)). |
@@ -267,7 +275,7 @@ agent steps show at the top. Tabs appear in this order:
 
 | Tab | Contents |
 |---|---|
-| `Changes` | **All changes** (git diff since HEAD, commits ahead for worktrees) and **Last turn** diff with **Undo**. |
+| `Changes` | **All changes** (git diff since HEAD, commits ahead for worktrees), **Since base** (worktrees only: everything the branch changed since its base, committed or not), and **Last turn** diff with **Undo**. |
 | `Files` | Directory tree, filename/full-text search (respects `.gitignore`, skips `node_modules`), and code editor. Git-modified files are color-coded; workspace instruction files (`AGENTS.md`, `SOUL.md`, `TOOLS.md`, `MEMORY.md`) appear grey and cannot be deleted, cut, or renamed. |
 | `Terminal` | Local login shell (`$SHELL`, PowerShell on Windows) in the folder. Hidden on remote pines. |
 | `Browser` | Conversation's embedded browser (`⇧⌘B`; "The browser"). |
@@ -353,9 +361,9 @@ skills, sources, schedules, routes, and machines.
 |---|---|---|
 | Core | `General` | **Appearance & conversations**: theme, window blur/backdrop & background opacity (macOS Off/Subtle/Medium/Strong, Windows 11 Off/Mica/Acrylic, Linux transparent compositor toggle), **Sidebar layout** (`Curved rail`/`Straight rail`/`Flush`), notifications, question cards, default worktree for repos, `ui.toolCalls`. **App & pine**: updates, daemon status/restart, Keep pine running, `pine` CLI link, home folder, Worth a look (`pine check`). **Agent defaults**: `defaults.model`, `defaults.mode`, `defaults.thinking`. |
 | Core | `Models` | **Providers**: missing-model alerts, `defaults.model`, browser OAuth subscriptions, API keys, local model servers (incl. Pinecone) with per-model concurrency (`limits.models`). **ACP**: install/sign-in/refresh/remove Agent Client Protocol CLIs ([acp.md](acp.md)). **Decision models**: typed-question models for routes. |
-| Core | `Agents` | Shared home instructions (`AGENTS.md`, `TOOLS.md`, `USER.md`) and per-agent pages with tabs: **Overview** (avatar/initials, name, model/reasoning, scroll behavior, `subagents.wait`, workspace & `designs/` path/clear), **Instructions** (`AGENTS.md`, `SOUL.md`, `TOOLS.md`, read-only `MEMORY.md`), **Permissions** (mode, shell net, built-ins, delegates, route `listen` list, extra folders), **Capabilities** (skills + writable skill folders, MCP, sources, schedules, routes), and **Cleanup** (per-agent overrides). |
+| Core | `Agents` | Shared home instructions (`AGENTS.md`, `TOOLS.md`, `USER.md`) and per-agent pages with tabs: **Overview** (avatar/initials, name, model/reasoning, scroll behavior, `subagents.wait`, `standardSkills`, per-agent notifications, workspace & `designs/` path/clear), **Instructions** (`AGENTS.md`, `SOUL.md`, `TOOLS.md`, read-only `MEMORY.md`), **Permissions** (mode, shell net, built-ins, delegates, route `listen` list, extra folders), **Capabilities** (skills + writable skill folders, MCP, sources, schedules, routes), and **Cleanup** (per-agent overrides). |
 | Capabilities | `Tools & Web` | **Web search** (`defaults.search`, Brave/Keenable API keys validated on save), **Browser** (`defaults.browser`, browser install, Chrome/Brave/Edge extension), and shared **MCP servers** (+ **Agents' own** links). |
-| Capabilities | `Skills` | Shared skills (create/edit/delete) and **Agents' own** links. |
+| Capabilities | `Skills` | **Standard skills** (`defaults.standardSkills` for `~/.agents/skills` and project `.agents/skills` / `.claude/skills`), shared skills (create/edit/delete), and **Agents' own** links. |
 | Capabilities | `Extensions` | Installed extensions (check updates, install from npm/git/path, remove) and **In pi** migration list ([extensions.md](extensions.md)). |
 | Capabilities | `Events` | Sub-tabs for shared **Sources** (typed forms + secret fields, subscribe/remove), **Schedules**, and **Routes** (read-only if using advanced features). |
 | System | `Safety & Limits` | **Security & approvals** (`security.*`), **Limits & timeouts** (`limits.*`, `defaults.bashTimeoutSec`, `defaults.taskTimeoutSec`), and **More agent defaults** (`defaults.subagentWait`, `defaults.introduce`, goal/swarm judges). |
