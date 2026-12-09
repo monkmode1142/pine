@@ -65,6 +65,7 @@ Topics are slash-separated levels. In patterns, `+` matches one level (`cam/+/mo
 | `board/<name>/task`, `/note`, `/done`, `/failed`, `/blocked` | A named `global` or `agent` board changes ([boards.md](boards.md)) | `owner` if posted from an untainted owner conversation, else `untrusted` |
 | `state/<key>` | Shared state value changes (`{ value, previous }`) | Writer's trust (`owner` from control API, owner's unrestricted `state_set`, or owner-trusted route; else `untrusted`) |
 | `agent/<id>/started`, `/done`, `/failed`, `/goal`, `/swarm`, `/undone`, `/redone` | Task, goal, swarm, or undo state changes | `untrusted` |
+| `agent/<id>/bound` | Session runtime bound extensions (`extensions`, `errors?`), active `model`/`thinking`, `mode`, `ephemeral`, `origin?` (persisted for conversations, live-only for ephemeral runs) | `untrusted` |
 | `agent/<id>/tool` | Tool call starts or ends (live only, not stored). `question` start carries `asked` | `untrusted` |
 | `approval/requested`, `approval/decided` | Approval requested or decided | `untrusted` |
 | `question/asked` | Agent calls `question` (`id`, `agent`, `session`, `task`, `at`, `question`, `header`, `options`, `multiSelect`, `outside`) | `untrusted` |

@@ -62,7 +62,7 @@ HTTP API served by the pine daemon (default `http://127.0.0.1:7463`, configured 
 | Endpoint | Purpose |
 |---|---|
 | `GET /agents/<id>/sessions` | Conversation list: `session`, `name?`, task count, last use, `pinned`, `tab`, `folder`, `model`/`thinking`/`mode` overrides, removal date, `branch`, `worktree`, `group` |
-| `GET /agents/<id>/open?session=` | Combined snapshot for opening a conversation in a UI (history, state, overrides, folder, worktree, bookmarks, design, etc.) |
+| `GET /agents/<id>/open?session=` | Combined snapshot for opening a conversation in a UI (history, state, overrides, folder, worktree, bookmarks, design, live bound `extensions?`/`extensionErrors?`, etc.) |
 | `GET /agents/<id>/live?session=` | In-flight live events for an active turn in that conversation |
 | `POST /agents/<id>/pin` | `{ session, pinned? }`: pin (`pinned !== false`) or unpin |
 | `POST /agents/<id>/rename` | `{ session, to }`: rename conversation (works while busy); returns `{ session, name }` |

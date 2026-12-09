@@ -333,3 +333,81 @@ test("extension skills (including Claude plugin packs) are readable read-only, i
 	assert.match(autoResults[2], /pine's own configuration|closed/i, "non-skill package files stay closed in auto mode");
 	assert.match(autoResults[3], /pine's own configuration|closed/i, "another agent's extension skill stays closed in auto mode");
 });
+
+test("binding a session emits agent/<id>/bound and exposes resolved extensions on /agents/<id>/open", async (t) => {
+	const stuff = tmp(t, "pine-bound-");
+	const npm = fakeNpm(stuff, { "pi-web-tools": { version: "1.4.2", description: "Search and fetch." } });
+	standIn.npm = npm.command;
+	t.after(() => void (standIn.npm = undefined));
+
+	// Managed agent-scoped local package, manual global file, and a broken manual file that must not appear as bound.
+	const pack = path.join(stuff, "pack");
+	fs.mkdirSync(path.join(pack, "extensions"), { recursive: true });
+	fs.writeFileSync(path.join(pack, "package.json"), JSON.stringify({ name: "demo-pack", version: "0.3.0" }));
+	fs.writeFileSync(path.join(pack, "extensions", "hello.ts"), HELLO("from_pack"));
+	const manualExt = path.join(stuff, "manual.ts");
+	fs.writeFileSync(manualExt, HELLO("from_manual"));
+	const brokenExt = path.join(stuff, "broken.ts");
+	fs.writeFileSync(brokenExt, "export default 'not a function';\n");
+
+	const h = await harness({
+		pine: { http: { port: 0 }, extensions: [manualExt, brokenExt] },
+		agents: { main: { agent: { mode: "safe" } } },
+	});
+	t.after(() => h.close());
+	const a = api(h);
+
+	assert.equal((await a.post("/extensions", { source: "npm:pi-web-tools" })).status, 200);
+	assert.equal((await a.post("/extensions", { source: pack, agent: "main" })).status, 200);
+
+	// Before any turn binds a runtime, /open omits live bound extensions.
+	const beforeOpen = (await a.get("/agents/main/open?session=main")).body;
+	assert.equal(beforeOpen.extensions, undefined);
+
+	// Run one turn to bind extensions.
+	await h.pine.agents.run({ agent: "main", prompt: mockMsg([{ text: "ready" }]), ...owner });
+
+	const events = (await a.get("/events?topic=agent/main/bound")).body as any[];
+	assert.equal(events.length, 1);
+	const ev = events[0];
+	assert.equal(ev.trust, "untrusted");
+	assert.equal(ev.source, "agent:main");
+	assert.equal(ev.payload.agent, "main");
+	assert.equal(ev.payload.session, "main");
+	assert.equal(ev.payload.ephemeral, false);
+	assert.equal(typeof ev.payload.model, "string");
+	assert.equal(ev.payload.mode, "safe");
+
+	const bound = ev.payload.extensions as any[];
+	assert.deepEqual(
+		bound.map((x) => ({ source: x.source, kind: x.kind, name: x.name, version: x.version, scope: x.scope, managed: x.managed, files: x.files })),
+		[
+			{ source: manualExt, kind: "file", name: "manual", version: undefined, scope: "global", managed: false, files: ["manual.ts"] },
+			{ source: "npm:pi-web-tools@1.4.2", kind: "npm", name: "pi-web-tools", version: "1.4.2", scope: "global", managed: true, files: ["extensions/tool.ts"] },
+			{ source: "./local/pack", kind: "local", name: "demo-pack", version: "0.3.0", scope: "agent", managed: true, files: ["extensions/hello.ts"] },
+		],
+	);
+
+	// Broken extensions and pine's internal inline factories are excluded; load errors are reported.
+	assert.ok(!bound.some((x) => String(x.source).includes("broken") || String(x.source).startsWith("<inline")));
+	assert.ok(Array.isArray(ev.payload.errors) && ev.payload.errors.some((e: any) => String(e.path).includes("broken.ts")), `expected load error for broken.ts: ${JSON.stringify(ev.payload.errors)}`);
+
+	// /agents/<id>/open exposes the exact same live bound manifest and load errors (including unnormalized session names).
+	const afterOpen = (await a.get("/agents/main/open?session=main")).body;
+	assert.deepEqual(afterOpen.extensions, bound);
+	assert.deepEqual(afterOpen.extensionErrors, ev.payload.errors);
+	assert.deepEqual((await a.get("/agents/main/open?session=___main")).body.extensions, bound);
+
+	// Removing an extension refreshes the session; the next turn emits an updated bound manifest.
+	assert.equal((await a.post("/extensions/remove", { source: "npm:pi-web-tools@1.4.2" })).status, 200);
+	await h.pine.agents.run({ agent: "main", prompt: mockMsg([{ text: "again" }]), ...owner });
+	const eventsAfter = (await a.get("/events?topic=agent/main/bound")).body as any[];
+	assert.equal(eventsAfter.length, 2);
+	const latest = eventsAfter[eventsAfter.length - 1].payload.extensions as any[];
+	assert.ok(!latest.some((x) => x.name === "pi-web-tools"));
+	assert.deepEqual((await a.get("/agents/main/open?session=main")).body.extensions, latest);
+
+	// Negative security invariant: callers cannot spoof daemon-only agent/<id>/bound via POST /events.
+	const spoof = await a.post("/events", { topic: "agent/main/bound", payload: { extensions: [] } });
+	assert.equal(spoof.status, 400);
+});
