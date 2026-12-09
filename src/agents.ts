@@ -1339,7 +1339,7 @@ export class AgentManager {
 				JSON.stringify(oldRt.getModel(provider, id)) !== JSON.stringify(newRt.getModel(provider, id));
 			if (!changed) continue;
 			if (live.current) live.stale = true;
-			else await this.dispose(live);
+			else await this.dispose(live, true);
 		}
 	}
 
@@ -2754,7 +2754,7 @@ export class AgentManager {
 		}
 		this.gitCache = undefined;
 		// The session is made anew with the next message: another place to start, another sandbox, other instruction files.
-		for (const live of [...this.lives.values()]) if (live.agent.id === agentId && live.perm === `${agentId}:${key}` && !live.current) await this.dispose(live);
+		for (const live of [...this.lives.values()]) if (live.agent.id === agentId && live.perm === `${agentId}:${key}` && !live.current) await this.dispose(live, true);
 		this.log.info(folder ? `the conversation ${session} of ${agentId} works in ${folder}` : `the conversation ${session} of ${agentId} works in the agent's own workspace again`);
 		// Another UI that shows this conversation says where it works too (a worktree is a folder: making and discarding one end here).
 		this.conversationChanged("folder", agentId, key);
@@ -6289,7 +6289,7 @@ export class AgentManager {
 				if (live.tainted) this.taints.set(task.id, live.tainted);
 				live.current = undefined;
 				live.lastUsed = Date.now();
-				if (live.ephemeral || live.stale || this.stopping) await this.dispose(live);
+				if (live.ephemeral || live.stale || this.stopping) await this.dispose(live, !live.ephemeral && live.stale);
 				else this.armIdle(live);
 			}
 		}
@@ -7305,8 +7305,8 @@ export class AgentManager {
 		for (const live of [...this.lives.values()]) {
 			if (!match(live)) continue;
 			if (live.current) live.stale = true;
-			else if (background) void this.dispose(live).catch((e) => this.log.warn(`could not refresh ${live.agent.id}/${live.key}: ${errText(e)}`));
-			else await this.dispose(live);
+			else if (background) void this.dispose(live, true).catch((e) => this.log.warn(`could not refresh ${live.agent.id}/${live.key}: ${errText(e)}`));
+			else await this.dispose(live, true);
 		}
 	}
 
@@ -9348,7 +9348,7 @@ export class AgentManager {
 		live.idleTimer.unref?.();
 	}
 
-	private async dispose(live: Live): Promise<void> {
+	private async dispose(live: Live, keepAcp = false): Promise<void> {
 		clearTimeout(live.idleTimer);
 		// A one-off run takes its permissions with it; a sub-agent's belong to its conversation and stay.
 		if (live.ephemeral && live.perm === `${live.agent.id}:${live.key}`) {
@@ -9358,6 +9358,9 @@ export class AgentManager {
 		const id = `${live.agent.id}:${live.key}`;
 		if (this.lives.get(id) === live) this.lives.delete(id);
 		for (const [word, o] of this.openWords) if (o.live === live) this.openWords.delete(word);
+		// Its program session goes now, not after the await below: a new turn of the same conversation must not pick up a session that is about to close.
+		const acpSession = live.session?.sessionId;
+		if (acpSession && !keepAcp && !this.stopping) this.acp.forget(acpSession, !live.ephemeral);
 		try {
 			// The runtime, not the session, shuts extensions down; that is what stops MCP server processes.
 			await live.runtime?.dispose();

@@ -652,11 +652,18 @@ export class AcpHost {
 		this.noticeOnly.clear();
 	}
 
-	/** Forget a conversation's session: its next turn opens a new one and hands the program the conversation so far. */
-	forget(piSession: string): void {
+	/**
+	 * Forget a conversation's session: a program that can close it closes it now, keeping its resume note unless a one-off.
+	 * One that cannot close it, or cannot resume a conversation that goes on, keeps it open: a new session would lose its context.
+	 */
+	forget(piSession: string, keepNote = true): void {
 		this.noticeOnly.delete(piSession);
 		const s = this.bySess.get(piSession);
-		if (s) this.close(s);
+		const can = s?.proc.caps?.agentCapabilities?.sessionCapabilities;
+		if (!s || !can?.close || (keepNote && !can.resume)) return;
+		if (keepNote) this.note(s);
+		else this.unnote(s);
+		void this.close(s);
 	}
 
 	/**
