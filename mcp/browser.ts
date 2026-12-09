@@ -86,6 +86,11 @@ interface BrowserOptions {
 	chromeFile?: string;
 	/** Set by pine with chromeFile: this conversation's browser is the owner's own whenever that one is there. */
 	chrome?: boolean;
+	/**
+	 * Set by pine, not by the owner: a folder in pine's home for caching Playwright's `tools/list`
+	 * so idle sessions never spawn `@playwright/mcp` until a browser tool is called. Agents cannot write there.
+	 */
+	cacheDir?: string | null;
 	browser?: string;
 	executablePath?: string;
 	caps?: string;
@@ -680,7 +685,11 @@ export interface BrowserServer {
 	chrome?(): Promise<string | undefined>;
 	/** Tells the owner's own browser at `host` that the agent is done there: the tabs pine opened are closed, the owner's stay. */
 	bye?(host: string): Promise<void>;
+	/** Optional cache file and key for Playwright's `tools/list` so idle sessions never spawn `@playwright/mcp` until a browser tool is called. */
+	toolsCache?: { file: string; key: string };
 }
+
+const MCP_PROTOCOL_VERSIONS = new Set(["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"]);
 
 /**
  * Pixels for one point of a page while the owner's own window may show the browser: the picture is
@@ -697,7 +706,7 @@ const KEYS = /^[\x20-\x7e]{1,40}$/;
  * are refused, calls run one after another, and the browser is restarted when its window is to
  * appear or to go. Returns what takes the client's lines.
  */
-export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string): void; close(): void; child(): ChildProcess; view: BrowserView } {
+export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string): void; close(): void; child(): ChildProcess | undefined; view: BrowserView } {
 	let headed = !!o.headed;
 	/** The Pine app's own browser this one is now (io.host), while the app runs: a page in its window, which the owner uses too. */
 	let hosted: string | undefined;
@@ -732,14 +741,69 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 		const c = io.launch(headed, hosted);
 		c.on("exit", () => {
 			if (retired.delete(c)) return;
+			if (child === c) child = undefined;
 			for (const answer of own.values()) answer({ error: { message: "the browser ended" } });
 			io.ended();
 		});
 		onLines(c.stdout!, (line) => fromBrowser(c, line));
 		return c;
 	};
-	let child = start();
-	const write = (msg: unknown) => child.stdin!.write(`${JSON.stringify(msg)}\n`);
+	let child: ChildProcess | undefined;
+	let starting: Promise<ChildProcess> | undefined;
+	const write = (msg: unknown) => child!.stdin!.write(`${JSON.stringify(msg)}\n`);
+	const filterTools = (raw: any[]) => [...raw.filter((t: any) => toolAllowed(t.name, o)), ...[...WINDOW_TOOLS, ...CHROME_TOOLS].filter((t) => toolAllowed(t.name, o))];
+	const readToolsCache = (): any[] | undefined => {
+		if (!io.toolsCache) return undefined;
+		try {
+			if (!fs.lstatSync(io.toolsCache.file).isFile()) return undefined;
+			const parsed = JSON.parse(fs.readFileSync(io.toolsCache.file, "utf8"));
+			return parsed && parsed.key === io.toolsCache.key && Array.isArray(parsed.tools) && parsed.tools.every((t: any) => t && typeof t.name === "string") ? parsed.tools : undefined;
+		} catch {
+			return undefined;
+		}
+	};
+	const writeToolsCache = (tools: any[]): void => {
+		if (!io.toolsCache || !tools.length) return;
+		try {
+			fs.mkdirSync(path.dirname(io.toolsCache.file), { recursive: true, mode: 0o700 });
+			const tmp = `${io.toolsCache.file}.${process.pid}.tmp`;
+			fs.writeFileSync(tmp, JSON.stringify({ key: io.toolsCache.key, tools }), { mode: 0o600 });
+			fs.renameSync(tmp, io.toolsCache.file);
+		} catch {}
+	};
+	const retireChild = (): void => {
+		const old = child;
+		child = undefined;
+		if (!old) return;
+		retired.add(old);
+		try {
+			old.stdin?.end();
+			old.kill();
+		} catch {}
+	};
+	const boot = async (): Promise<ChildProcess> => {
+		const c = start();
+		child = c;
+		if (hello) {
+			try {
+				const init = await ask("initialize", hello.params);
+				if (init?.error) throw new Error(String(init.error.message ?? "initialize failed"));
+				write({ jsonrpc: "2.0", method: "notifications/initialized" });
+			} catch (err) {
+				if (child === c) retireChild();
+				throw err;
+			}
+		}
+		return c;
+	};
+	const ensureChild = (): Promise<ChildProcess> => {
+		if (child) return Promise.resolve(child);
+		if (starting) return starting;
+		starting = boot().finally(() => {
+			starting = undefined;
+		});
+		return starting;
+	};
 
 	/** A request of this server's own; the answer does not go to the client. */
 	const ask = (method: string, params: unknown, ms = 30_000) =>
@@ -821,8 +885,15 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 		if (inFlight.job) return void inFlight.job();
 		if (isWindowTool(String(inFlight.params?.name))) return void turn(inFlight);
 		if (isChromeTool(String(inFlight.params?.name))) return void place(inFlight);
-		if (headed || hosted || shared) return void guarded(inFlight);
-		write(inFlight);
+		if (!child && inFlight.params?.name === "browser_close") {
+			return void answered({ jsonrpc: "2.0", id: inFlight.id, result: { content: [{ type: "text", text: "No open page." }] } });
+		}
+		const run = () => {
+			if (headed || hosted || shared) return void guarded(inFlight);
+			write(inFlight);
+		};
+		if (!child) return void ensureChild().then(run).catch((e) => answered({ jsonrpc: "2.0", id: inFlight.id, result: { content: [{ type: "text", text: `The browser could not start: ${e instanceof Error ? e.message : String(e)}` }], isError: true } }));
+		run();
 	};
 	/** The local addresses a page reached for by itself and was refused, that the agent has not been told yet: each once, a few at a time. */
 	const told = new Set<string>();
@@ -868,20 +939,18 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 	/** Ends the browser and starts it again, with a window or without, or as the app's (`host`). */
 	const restart = async (window: boolean, host: string | undefined) => {
 		const old = child;
-		const gone = new Promise((r) => old.once("exit", r));
-		retired.add(old);
-		await ask("tools/call", { name: "browser_close", arguments: {} }, 5000);
-		old.kill();
-		await gone;
+		if (old) {
+			const gone = new Promise((r) => old.once("exit", r));
+			retired.add(old);
+			await ask("tools/call", { name: "browser_close", arguments: {} }, 5000);
+			old.kill();
+			await gone;
+		}
 		headed = window;
 		hosted = host;
 		glowShown = false;
 		maskedGlow = false;
-		child = start();
-		if (hello) {
-			await ask("initialize", hello.params);
-			write({ jsonrpc: "2.0", method: "notifications/initialized" });
-		}
+		await boot();
 	};
 
 	/** browser_show and browser_hide. The login goes along in a file that exists only for the restart. */
@@ -956,7 +1025,7 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 			}
 		}
 		if (mine) return mine(msg);
-		if (listIds.delete(msg.id) && Array.isArray(msg.result?.tools)) msg.result.tools = [...msg.result.tools.filter((t: any) => toolAllowed(t.name, o)), ...[...WINDOW_TOOLS, ...CHROME_TOOLS].filter((t) => toolAllowed(t.name, o))];
+		if (listIds.delete(msg.id) && Array.isArray(msg.result?.tools)) msg.result.tools = filterTools(msg.result.tools);
 		// A page that is still loading its fonts makes a screenshot give up after five seconds. Once more does it.
 		if (current?.params?.name === "browser_take_screenshot" && msg.result?.isError && !current.again && /Timeout/.test(textOf(msg))) {
 			current.again = true;
@@ -980,7 +1049,12 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 		if (!current) return io.send(msg);
 		// What the tabs are after the agent's own call is what it has seen. (A closed browser is not asked: asking would open it again.)
 		// Without a window the agent has now seen what the owner's hand left: nothing is compared again until it moves.
-		if ((!headed && !hosted) || closed) return (seen = undefined), (shared = false), answered(msg);
+		if ((!headed && !hosted) || closed) {
+			seen = undefined;
+			shared = false;
+			if (closed && !waiting.length) retireChild();
+			return answered(msg);
+		}
 		void tabsNow().then(async (tabs) => {
 			if (headed && !hosted) {
 				if (maskedGlow) ((maskedGlow = false), await paintGlow(null, false));
@@ -1115,6 +1189,7 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 			between(async () => {
 				const url = webAddress(address);
 				if (!url) return where("That is no web address.");
+				await ensureChild();
 				await touch();
 				const msg = await ask("tools/call", { name: "browser_navigate", arguments: { url } }, 60_000);
 				const error = failure(msg);
@@ -1195,6 +1270,7 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 			if (!at) return say(NO_CHROME, true);
 			wantChrome = true;
 			if (!inChrome) await moveNow(at, true);
+			else await ensureChild();
 			// Without a page there is no tab, and without a tab no group for the owner to drag one into.
 			if (page === undefined && !(await tabsNow().catch(() => undefined))?.tabs.length) await call("browser_navigate", { url: "about:blank" });
 			const tabs = await tabsNow();
@@ -1216,6 +1292,11 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 			const chrome = wantChrome ? await io.chrome?.() : undefined;
 			const want = chrome ?? (await io.host?.());
 			if (want === hosted) return;
+			if (!child) {
+				hosted = want;
+				inChrome = chrome !== undefined && want !== undefined;
+				return;
+			}
 			moving = true;
 			await move(want, chrome !== undefined).catch(() => {});
 			moving = false;
@@ -1227,17 +1308,58 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 	return {
 		view,
 		child: () => child,
-		close: () => child.stdin!.end(),
+		close: () => {
+			if (child) child.stdin!.end();
+			else io.ended();
+		},
 		line(line: string) {
 			if (!line.trim()) return;
 			let msg: any;
 			try {
 				msg = JSON.parse(line);
 			} catch {
-				return void child.stdin!.write(`${line}\n`);
+				return void child?.stdin!.write(`${line}\n`);
 			}
-			if (msg.method === "initialize") hello = msg;
-			if (msg.method === "tools/list") listIds.add(msg.id);
+			if (msg.method === "initialize") {
+				hello = msg;
+				if (!child) {
+					const reqVer = typeof msg.params?.protocolVersion === "string" ? msg.params.protocolVersion : undefined;
+					return io.send({
+						jsonrpc: "2.0",
+						id: msg.id,
+						result: { protocolVersion: reqVer && MCP_PROTOCOL_VERSIONS.has(reqVer) ? reqVer : "2025-06-18", capabilities: { tools: {} }, serverInfo: { name: "pine-browser", version: "1.0.0" } },
+					});
+				}
+			}
+			if (msg.method === "notifications/initialized" && !child) return;
+			if (msg.method === "ping" && !child) return io.send({ jsonrpc: "2.0", id: msg.id, result: {} });
+			if (msg.method === "tools/list") {
+				if (!child) {
+					const cached = readToolsCache();
+					if (cached) return io.send({ jsonrpc: "2.0", id: msg.id, result: { tools: filterTools(cached) } });
+					void between(async () => {
+						const again = readToolsCache();
+						if (again) return io.send({ jsonrpc: "2.0", id: msg.id, result: { tools: filterTools(again) } });
+						try {
+							await ensureChild();
+							const res = await ask("tools/list", msg.params ?? {});
+							if (res?.error) {
+								retireChild();
+								return io.send({ jsonrpc: "2.0", id: msg.id, error: res.error });
+							}
+							const raw = Array.isArray(res?.result?.tools) ? res.result.tools : [];
+							writeToolsCache(raw);
+							io.send({ jsonrpc: "2.0", id: msg.id, result: { ...(res?.result ?? {}), tools: filterTools(raw) } });
+							if (io.toolsCache && page === undefined && !waiting.length) retireChild();
+						} catch (e) {
+							retireChild();
+							io.send({ jsonrpc: "2.0", id: msg.id, error: { code: -32603, message: e instanceof Error ? e.message : String(e) } });
+						}
+					});
+					return;
+				}
+				listIds.add(msg.id);
+			}
 			if (msg.method === "tools/call" && !toolAllowed(String(msg.params?.name), o)) {
 				return io.send({ jsonrpc: "2.0", id: msg.id, result: { content: [{ type: "text", text: `The tool ${msg.params?.name} is not available.` }], isError: true } });
 			}
@@ -1264,6 +1386,14 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 			if (msg.method === "tools/call" && msg.id !== undefined) {
 				waiting.push(msg);
 				return next();
+			}
+			if (!child) {
+				if (msg.id === undefined) return;
+				void between(async () => {
+					await ensureChild();
+					write(msg);
+				}).catch((e) => io.send({ jsonrpc: "2.0", id: msg.id, error: { code: -32603, message: e instanceof Error ? e.message : String(e) } }));
+				return;
 			}
 			write(msg);
 		},
@@ -1335,10 +1465,21 @@ if (import.meta.main) {
 	let door: { close(): void } | undefined;
 	const stop = () => {
 		door?.close();
-		server.child().kill();
+		server.child()?.kill();
 		fs.rmSync(scratch, { recursive: true, force: true });
 		process.exit(0);
 	};
+	let pwVersion = "unknown";
+	try {
+		pwVersion = String(JSON.parse(fs.readFileSync(path.join(path.dirname(cli), "package.json"), "utf8")).version ?? "unknown");
+	} catch {}
+	const toolsCache =
+		typeof o.cacheDir === "string" && o.cacheDir.trim()
+			? (() => {
+					const key = JSON.stringify({ v: pwVersion, caps, images: o.images !== false, extraArgs: o.extraArgs ?? [] });
+					return { file: path.join(o.cacheDir, `tools-${crypto.createHash("sha256").update(key).digest("hex").slice(0, 16)}.json`), key };
+				})()
+			: undefined;
 	const server = relay(o, {
 		launch: (headed, host) => spawn(process.execPath, args(headed, host), { cwd: scratch, stdio: ["pipe", "pipe", "inherit"] }),
 		send: (msg) => process.stdout.write(`${JSON.stringify(msg)}\n`),
@@ -1346,6 +1487,7 @@ if (import.meta.main) {
 		refused: proxy.refused,
 		ended: () => stop(),
 		scale,
+		toolsCache,
 		host: o.hostFile && o.room && o.window && o.viewFile ? () => appBrowser(o.hostFile!) : undefined,
 		chrome: o.chromeFile && o.room && o.window && o.viewFile ? () => appBrowser(o.chromeFile!) : undefined,
 		bye: async (host) => void (await fetch(`${host.replace(/^ws:/, "http:")}/${encodeURIComponent(o.room!)}/bye`, { method: "POST", redirect: "error", signal: AbortSignal.timeout(10_000) })),
