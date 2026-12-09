@@ -18,6 +18,8 @@ export interface NewAgent {
 	tools?: string[];
 	/** Its color in the Pine app, `#rrggbb`; left out or "none" for no color. */
 	color?: string;
+	/** Whether UIs send unfocused/background notifications for this agent (default `true`). */
+	notify?: boolean;
 }
 
 /**
@@ -36,6 +38,7 @@ export function checkNewAgent(cfg: PineConfig, spec: NewAgent): { purpose: strin
 	const unknown = tools.filter((t) => !AGENT_TOOLS.includes(t));
 	if (unknown.length) throw new Error(`unknown tool${unknown.length === 1 ? "" : "s"} ${unknown.join(", ")}. An agent can have: ${AGENT_TOOLS.join(", ")}`);
 	const color = spec.color === undefined ? undefined : checkColor(spec.color);
+	if (spec.notify !== undefined && typeof spec.notify !== "boolean") throw new Error("notify must be true or false");
 	return { purpose, tools, color };
 }
 
@@ -56,7 +59,7 @@ export function createAgent(cfg: PineConfig, spec: NewAgent): AgentConfig {
 	const dir = path.join(cfg.home, "agents", spec.id);
 	fs.mkdirSync(path.join(dir, "workspace"), { recursive: true, mode: 0o700 });
 	try {
-		fs.writeFileSync(path.join(dir, "agent.json"), `${JSON.stringify({ ...(color ? { color } : {}), ...(spec.model ? { model: spec.model } : {}), tools }, null, 2)}\n`, { mode: 0o600 });
+		fs.writeFileSync(path.join(dir, "agent.json"), `${JSON.stringify({ ...(color ? { color } : {}), ...(spec.notify === false ? { notify: false } : {}), ...(spec.model ? { model: spec.model } : {}), tools }, null, 2)}\n`, { mode: 0o600 });
 		fs.writeFileSync(path.join(dir, "workspace", "AGENTS.md"), `${spec.instructions.trim()}\n`, { mode: 0o600 });
 		// The rest starts as in a new home: empty files, which the agent fills when it has something for them.
 		for (const name of WORKSPACE_FILES.slice(1)) {

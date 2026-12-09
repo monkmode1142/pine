@@ -321,3 +321,20 @@ test("edits to models.json push pine/models to the page and bump LISTS so model 
 	await p.until(() => LISTS.v > before, "pine/models event to bump LISTS");
 	assert.deepEqual(await p.api.models(), ["mock/later", "mock/m"]);
 });
+
+test("defaults.standardSkills and per-agent standardSkills are indexed on Skills / Agent Overview and round-trip through the page API", async (t) => {
+	const p = await openPage({ agents: { main: {}, worker: {} } });
+	t.after(() => p.close());
+	const idx = await p.load<typeof import("../../src/settings-index.ts")>("settings-index.ts");
+	assert.deepEqual(idx.settingPlace("defaults.standardSkills"), { section: "skills", group: "Standard skills" });
+	assert.ok(idx.AGENT_PLACES.some((x) => x.id === "standard-skills" && x.tab === "overview"));
+
+	assert.equal((await p.api.agentDetail("worker")).defaultStandardSkills, true);
+	assert.equal((await p.api.agentDetail("worker")).standardSkills, undefined);
+	await p.api.updateAgent("worker", { standardSkills: false });
+	assert.equal((await p.api.agentDetail("worker")).standardSkills, false);
+	await p.api.setSetting("defaults.standardSkills", "false");
+	assert.equal((await p.api.agentDetail("main")).defaultStandardSkills, false);
+	await p.api.updateAgent("worker", { standardSkills: "default" });
+	assert.equal((await p.api.agentDetail("worker")).standardSkills, undefined);
+});

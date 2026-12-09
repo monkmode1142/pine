@@ -9,6 +9,7 @@
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
+import { fetchPrsMedia, formatReleaseNotesPrefix, prNumbersOf, repoSlugOf } from "./changelog.mjs";
 import { bumpOf, nextVersion, previewOf } from "./version.mjs";
 
 const root = path.resolve(import.meta.dirname, "..");
@@ -57,15 +58,22 @@ if (dry) {
 const tag = `v${version}`;
 if (process.env.GITHUB_ACTIONS) {
 	// A release's notes say what changed since the release before it, not since the last preview.
-	const since = !preview && published && attempt("git", ["rev-parse", "--verify", "--quiet", `refs/tags/v${published}`]) ? ["--notes-start-tag", `v${published}`] : [];
+	const stableTag = published && attempt("git", ["rev-parse", "--verify", "--quiet", `refs/tags/v${published}`]) ? `v${published}` : undefined;
+	const since = !preview && stableTag ? ["--notes-start-tag", stableTag] : [];
+	// Collect PR media for the commits entering this release (or this preview since the previous tag).
+	const mediaSince = !preview ? stableTag : (attempt("git", ["describe", "--tags", "--abbrev=0", "HEAD~1"]) ?? stableTag);
+	const subjects = attempt("git", ["log", "--first-parent", "--format=%s", ...(mediaSince ? [`${mediaSince}..HEAD`] : ["-n", "20"])]) ?? "";
+	const prs = fetchPrsMedia(repoSlugOf(root), prNumbersOf(subjects), { cwd: root });
 	// A release's notes begin with where iPhone and iPad owners install it, when the repository
 	// variable TESTFLIGHT_LINK names TestFlight's public link. A preview reaches the internal group only.
 	// That the Windows app is signed, with the link to the code signing policy, is added to the notes by
 	// the job app-windows-sign of the workflow, once it has signed the installers: this runs before it.
 	const link = process.env.TESTFLIGHT_LINK?.trim();
-	const testflight = !preview && link && /^https:\/\/testflight\.apple\.com\/join\/[A-Za-z0-9]+$/.test(link) ? ["--notes", `On iPhone and iPad, install Pine with TestFlight: ${link}\n`] : [];
-	if (!preview && link && testflight.length === 0) console.log(`TESTFLIGHT_LINK is not a TestFlight public link (https://testflight.apple.com/join/<code>); the notes leave it out.`);
-	execFileSync("gh", ["release", "create", tag, "--target", process.env.GITHUB_SHA, "--title", tag, ...testflight, "--generate-notes", ...since, ...(preview ? ["--prerelease"] : [])], { cwd: root, stdio: "inherit" });
+	const validTestflight = !preview && link && /^https:\/\/testflight\.apple\.com\/join\/[A-Za-z0-9]+$/.test(link) ? link : undefined;
+	if (!preview && link && !validTestflight) console.log(`TESTFLIGHT_LINK is not a TestFlight public link (https://testflight.apple.com/join/<code>); the notes leave it out.`);
+	const notesPrefix = formatReleaseNotesPrefix({ version: tag, testflightLink: validTestflight, prs });
+	const notes = notesPrefix ? ["--notes", notesPrefix] : [];
+	execFileSync("gh", ["release", "create", tag, "--target", process.env.GITHUB_SHA, "--title", tag, ...notes, "--generate-notes", ...since, ...(preview ? ["--prerelease"] : [])], { cwd: root, stdio: "inherit" });
 	// For the jobs that follow in the workflow: the app is built for a release, with its version.
 	if (process.env.GITHUB_OUTPUT) fs.appendFileSync(process.env.GITHUB_OUTPUT, `version=${version}\nchannel=${preview ? "next" : "latest"}\n`);
 } else {

@@ -709,7 +709,7 @@ function DockTab({ item, row, index, end }: { item: string; row: string[]; index
 					draggable
 					onDragStart={(e) => {
 						e.dataTransfer.setData(ownType(), item);
-						e.dataTransfer.effectAllowed = "move";
+						e.dataTransfer.effectAllowed = "copyMove";
 						// A conversation's tab can go to another window too: the main process is told, and other windows take it.
 						if (tab?.kind === "chat") e.dataTransfer.setData("application/x-pine-tab", JSON.stringify({ window: tabDragOrigin() }));
 						if (tab) s.startTabDrag(tab);

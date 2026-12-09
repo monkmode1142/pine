@@ -4,6 +4,7 @@ import path from "node:path";
 import { test } from "node:test";
 import { assertPrivate, harness, MCP_STUB, mockMsg, notesOf, refused } from "./support/harness.ts";
 import { sandboxAvailable } from "../src/security.ts";
+import { appendSystemContext, stripSystemContext } from "../src/agents.ts";
 import { FORMER_TEMPLATES } from "../src/config.ts";
 
 const owner = { trust: "owner" as const };
@@ -141,6 +142,216 @@ test("instructions: a home from before gets the files for all agents; as pine st
 	await h.close();
 });
 
+test("steady: stripSystemContext strips project_context and cwd from Anthropic block arrays while preserving cache_control and dropping empty blocks", () => {
+	const blocks = [
+		{ type: "text", text: "You are Claude Code.", cache_control: { type: "ephemeral" } },
+		{
+			type: "text",
+			text: "Base prompt.\n\n<project_context>\n<project_instructions path=\"/a\">secret</project_instructions>\n</project_context>\n\n<cwd>\n/tmp/ws\n</cwd>",
+			cache_control: { type: "ephemeral", ttl: "1h" },
+		},
+		{ type: "text", text: "<project_context>only context</project_context>" },
+	];
+	const stripped = stripSystemContext(blocks);
+	assert.deepEqual(stripped.cwd, ["<cwd>\n/tmp/ws\n</cwd>"]);
+	assert.deepEqual(stripped.system, [
+		{ type: "text", text: "You are Claude Code.", cache_control: { type: "ephemeral" } },
+		{ type: "text", text: "Base prompt.", cache_control: { type: "ephemeral", ttl: "1h" } },
+	]);
+
+	const asStr = stripSystemContext("Base.\n\n<project_context>ctx</project_context>\n\n<cwd>/tmp/ws</cwd>");
+	assert.equal(asStr.system, "Base.");
+	assert.deepEqual(asStr.cwd, ["<cwd>/tmp/ws</cwd>"]);
+
+	const appended = appendSystemContext(stripped.system, "<project_context>static</project_context>");
+	assert.deepEqual(appended, [
+		{ type: "text", text: "You are Claude Code.", cache_control: { type: "ephemeral" } },
+		{ type: "text", text: "Base prompt.\n\n<project_context>static</project_context>", cache_control: { type: "ephemeral", ttl: "1h" } },
+	]);
+});
+
+test("steady: Anthropic top-level payload.system keeps static context cached, moves only volatile MEMORY.md and cwd, preserves trailing system markers, and shares declared prefix", async () => {
+	const h = await harness({
+		files: { "AGENTS.md": "SHARED-STATIC-RULE\n" },
+		agents: { main: { files: { "SOUL.md": "STATIC-SOUL-V1\n", "MEMORY.md": "ANTHROPIC-MEM-V1\n" } } },
+	});
+	try {
+		const agent = h.pine.cfg.agents.main;
+		const parentLive: any = { key: "main", perm: "main:main", trust: "owner", leaf: false, ephemeral: false };
+		const parentTools = [
+			{ name: "read", input_schema: { type: "object" } },
+			{ name: "subagent", input_schema: { type: "object" } },
+		];
+		const effortMarker = { role: "system", content: [], output_config: { effort: "high" } };
+		const makePayload = (msg = "hello") => ({
+			model: "claude-opus-4-6",
+			system: [
+				{ type: "text", text: "You are Claude Code.", cache_control: { type: "ephemeral" } },
+				{ type: "text", text: "PINE-BASE\n\n<project_context>\nstale\n</project_context>\n\n<cwd>/tmp/ws</cwd>", cache_control: { type: "ephemeral" } },
+			],
+			tools: parentTools,
+			messages: [{ role: "user", content: [{ type: "text", text: msg }] }, effortMarker],
+		});
+		const out = await (h.pine.agents as any).steady(agent, parentLive, makePayload());
+		(h.pine.agents as any).finishPrefixWarm(parentLive, true);
+		assert.ok(out, "steady() transforms Anthropic Messages payloads with top-level system even when a trailing role=system message exists");
+		assert.equal(out.system.length, 2);
+		assert.deepEqual(out.system[0], { type: "text", text: "You are Claude Code.", cache_control: { type: "ephemeral" } });
+		assert.deepEqual(out.system[1].cache_control, { type: "ephemeral" });
+		assert.match(out.system[1].text, /^PINE-BASE\n\n<project_context>[\s\S]*SHARED-STATIC-RULE[\s\S]*STATIC-SOUL-V1[\s\S]*<\/project_context>$/);
+		assert.doesNotMatch(out.system[1].text, /ANTHROPIC-MEM-V1|<cwd>|stale/, "volatile MEMORY.md, cwd, and stale pi context stay out of cached system");
+		assert.equal(out.messages.length, 4, "prepends instruction user/assistant pair before first user turn and keeps effort marker");
+		assert.equal(out.messages[0].role, "user");
+		assert.match(out.messages[0].content, /ANTHROPIC-MEM-V1/);
+		assert.match(out.messages[0].content, /<cwd>\/tmp\/ws<\/cwd>/);
+		assert.doesNotMatch(out.messages[0].content, /SHARED-STATIC-RULE|STATIC-SOUL-V1/, "static files are not duplicated into messages[0]");
+		assert.equal(out.messages[1].role, "assistant");
+		assert.equal(out.messages[2].role, "user");
+		assert.deepEqual(out.messages[3], effortMarker, "mid-conversation effort marker stays intact");
+		assert.ok((h.pine.agents as any).kv.get("prefix:main:main"), "prefix kv is populated so changedFiles() works on Anthropic");
+
+		// Mid-session MEMORY.md edits keep cached system byte-identical.
+		fs.writeFileSync(path.join(h.workspace("main"), "MEMORY.md"), "ANTHROPIC-MEM-V2\n");
+		const turn2 = await (h.pine.agents as any).steady(agent, parentLive, makePayload());
+		(h.pine.agents as any).finishPrefixWarm(parentLive, true);
+		assert.deepEqual(turn2.system, out.system, "MEMORY.md rewrite does not break cached system prefix");
+
+		// Rewriting a static rule file refreshes cached system so the retracted rule is not kept in front of the model.
+		fs.writeFileSync(path.join(h.workspace("main"), "SOUL.md"), "STATIC-SOUL-V2\n");
+		const turn3 = await (h.pine.agents as any).steady(agent, parentLive, makePayload());
+		(h.pine.agents as any).finishPrefixWarm(parentLive, true);
+		assert.match(turn3.system[1].text, /STATIC-SOUL-V2/);
+		assert.doesNotMatch(turn3.system[1].text, /STATIC-SOUL-V1/);
+
+		// A sub-agent on Anthropic inherits the parent's declared system (including static context) and tools verbatim.
+		const leafAnthropic: any = { key: "sub1", perm: "main:main", trust: "owner", leaf: true, ephemeral: true, answers: new Set(["subagent"]) };
+		const subAnthropic = await (h.pine.agents as any).steady(agent, leafAnthropic, {
+			model: "claude-opus-4-6",
+			system: [{ type: "text", text: "DIFFERENT-SUB-PROMPT" }],
+			tools: [{ name: "read", input_schema: { type: "object" } }],
+			messages: [{ role: "user", content: "subtask" }],
+		});
+		assert.deepEqual(subAnthropic.system, turn3.system, "Anthropic sub-agent inherits parent top-level system array with static context");
+		assert.deepEqual(subAnthropic.tools, parentTools, "Anthropic sub-agent inherits parent declared tools");
+		assert.doesNotMatch(subAnthropic.messages[0].content, /SHARED-STATIC-RULE|STATIC-SOUL-V2/, "sub-agent messages[0] carries only volatile context");
+
+		// A sub-agent on an OpenAI-style message system prompt must not inherit an Anthropic array system.
+		const leafOpenAi: any = { key: "sub2", perm: "main:main", trust: "owner", leaf: true, ephemeral: true, answers: new Set(["subagent"]) };
+		const subOpenAi = await (h.pine.agents as any).steady(agent, leafOpenAi, {
+			model: "gpt-test",
+			tools: [{ name: "read", input_schema: { type: "object" } }],
+			messages: [
+				{ role: "system", content: "OPENAI-SUB-PROMPT" },
+				{ role: "user", content: "subtask" },
+			],
+		});
+		assert.equal(subOpenAi.messages[0].content, "OPENAI-SUB-PROMPT", "wire-shape mismatch does not clobber OpenAI string system prompt");
+		assert.equal(subOpenAi.system, undefined);
+
+		// A sub-agent running a different model/provider must not inherit parent's Anthropic system/tools.
+		const leafOtherModel: any = { key: "sub3", perm: "main:main", trust: "owner", leaf: true, ephemeral: true, answers: new Set(["subagent"]) };
+		const subOtherModel = await (h.pine.agents as any).steady(
+			agent,
+			leafOtherModel,
+			{
+				model: "claude-sonnet-4-6",
+				system: [{ type: "text", text: "SONNET-PROMPT" }],
+				tools: [{ name: "read", input_schema: { type: "object" } }],
+				messages: [{ role: "user", content: "subtask" }],
+			},
+			{ model: { api: "anthropic-messages", provider: "anthropic" } },
+		);
+		assert.match(subOtherModel.system[0].text, /^SONNET-PROMPT/, "different model does not inherit parent's declared system");
+
+		// A sub-agent after a mid-conversation static rule append (non-retaking) or in a worktree with its own AGENTS.md keeps its fresh static rules instead of parent's stale copy.
+		fs.appendFileSync(path.join(h.workspace("main"), "SOUL.md"), "APPENDED-RULE\n");
+		const leafAfterAppend: any = { key: "sub4", perm: "main:main", trust: "owner", leaf: true, ephemeral: true, answers: new Set(["subagent"]) };
+		const subAfterAppend = await (h.pine.agents as any).steady(agent, leafAfterAppend, {
+			model: "claude-opus-4-6",
+			system: [{ type: "text", text: "FRESH-SUB-PROMPT" }],
+			tools: [{ name: "read", input_schema: { type: "object" } }],
+			messages: [{ role: "user", content: "subtask" }],
+		});
+		assert.match(subAfterAppend.system[0].text, /APPENDED-RULE/, "ephemeral sub-agent sees appended static rule instead of parent's stale frozen system");
+		assert.deepEqual(subAfterAppend.tools, parentTools, "sub-agent still shares compatible parent tool declarations");
+
+		// Bedrock Converse payloads carry top-level system + messages with ContentBlock[] and must be left untouched.
+		const bedrockOut = await (h.pine.agents as any).steady(
+			agent,
+			parentLive,
+			{
+				modelId: "anthropic.claude-sonnet-4-6",
+				system: [{ text: "BEDROCK-BASE" }, { cachePoint: { type: "default" } }],
+				toolConfig: { tools: [] },
+				messages: [{ role: "user", content: [{ text: "hello" }] }],
+			},
+			{ model: { api: "bedrock-converse-stream", provider: "amazon-bedrock" } },
+		);
+		assert.equal(bedrockOut, undefined, "steady() does not mutate Bedrock Converse payloads");
+	} finally {
+		await h.close();
+	}
+});
+
+test("steady: cold Anthropic prefix staggers concurrent sub-agents until leader warms the cache, then runs warm followers without waiting", async () => {
+	const h = await harness({ agents: { main: { files: { "SOUL.md": "COLD-SOUL\n" } } } });
+	try {
+		const agent = h.pine.cfg.agents.main;
+		const makeSub = (key: string) => ({ key, perm: "main:main", trust: "owner", leaf: true, ephemeral: true });
+		const makePayload = (task: string) => ({
+			model: "claude-sonnet-4-6",
+			system: [{ type: "text", text: "BASE-PROMPT", cache_control: { type: "ephemeral" } }],
+			tools: [{ name: "read", input_schema: { type: "object" } }],
+			messages: [{ role: "user", content: task }],
+		});
+
+		const w1 = makeSub("w1");
+		const w2 = makeSub("w2");
+		const w3 = makeSub("w3");
+
+		// Leader (w1) proceeds immediately on a cold prefix.
+		const out1 = await (h.pine.agents as any).steady(agent, w1, makePayload("task 1"));
+		assert.ok(out1);
+
+		// Concurrent followers (w2, w3) wait while w1 is still warming the cold prefix.
+		let w2Done = false;
+		let w3Done = false;
+		const p2 = (h.pine.agents as any).steady(agent, w2, makePayload("task 2")).then((r: any) => ((w2Done = true), r));
+		const p3 = (h.pine.agents as any).steady(agent, w3, makePayload("task 3")).then((r: any) => ((w3Done = true), r));
+		await new Promise((r) => setImmediate(r));
+		assert.equal(w2Done, false, "follower w2 waits while cold prefix leader is in-flight");
+		assert.equal(w3Done, false, "follower w3 waits while cold prefix leader is in-flight");
+
+		// Once w1 receives its response, followers wake immediately.
+		(h.pine.agents as any).finishPrefixWarm(w1, true);
+		await Promise.all([p2, p3]);
+		assert.equal(w2Done, true);
+		assert.equal(w3Done, true);
+
+		// Now that the prefix is warm, another sub-agent proceeds with zero wait.
+		const w4 = makeSub("w4");
+		let w4Done = false;
+		const p4 = (h.pine.agents as any).steady(agent, w4, makePayload("task 4")).then((r: any) => ((w4Done = true), r));
+		await p4;
+		assert.equal(w4Done, true, "warm prefix lets subsequent sub-agents proceed immediately");
+
+		// A failed leader (warmed=false) still releases waiting followers cleanly.
+		const f1 = makeSub("f1");
+		const f2 = makeSub("f2");
+		const coldPayload = { ...makePayload("fail 1"), model: "claude-opus-4-6" };
+		await (h.pine.agents as any).steady(agent, f1, coldPayload);
+		let f2Done = false;
+		const pf2 = (h.pine.agents as any).steady(agent, f2, coldPayload).then((r: any) => ((f2Done = true), r));
+		await new Promise((r) => setImmediate(r));
+		assert.equal(f2Done, false);
+		(h.pine.agents as any).finishPrefixWarm(f1, false);
+		await pf2;
+		assert.equal(f2Done, true, "failed leader releases waiting followers without hanging");
+	} finally {
+		await h.close();
+	}
+});
+
 test("instructions: static <pine> contextBlock stays in systemPromptOverride, keeps SYSTEM.md override, and strips mid-convo project_context patches in steady()", async () => {
 	const h = await harness({
 		agents: {
@@ -163,8 +374,8 @@ test("instructions: static <pine> contextBlock stays in systemPromptOverride, ke
 		assert.ok(customWireSys.includes("CUSTOM-SYSTEM-PREAMBLE") && customWireSys.includes('<pine>\nYou are the agent "custom"'), "SYSTEM.md replaces basePrompt while keeping <pine>");
 
 		// Without before_agent_start forcing an opaque prompt, pi keeps structured sections on the session's
-		// system message, and steady() strips any mid-conversation project_context section patches while keeping
-		// unrelated mid-conversation system messages (such as tool deltas) untouched.
+		// system message, and steady() strips mid-conversation project_context/cwd section patches (even when an
+		// instruction file contains a literal </project_context> tag) while keeping sibling sections and tool deltas intact.
 		const agent = h.pine.cfg.agents.main;
 		const live = (h.pine.agents as any).lives.get("main:main");
 		const out = await (h.pine.agents as any).steady(agent, live, {
@@ -175,14 +386,52 @@ test("instructions: static <pine> contextBlock stays in systemPromptOverride, ke
 				{ role: "user", content: "hello" },
 				{ role: "assistant", content: "hi" },
 				{ role: "system", content: 'Updated system prompt section "project_context":\n\n<project_context>\ndup\n</project_context>' },
+				{
+					role: "system",
+					content:
+						'Updated system prompt section "project_context":\n\n<project_context>\nliteral </project_context> leak-guard\n</project_context>\n\nUpdated system prompt section "skills":\n\n<skills>kept</skills>',
+				},
 				{ role: "system", content: "Added tool: foo" },
 				{ role: "user", content: "next" },
 			],
 		});
 		const sysMsgs = out.messages.filter((m: any) => m.role === "system");
-		assert.equal(sysMsgs.length, 2, "mid-convo project_context patch is dropped while unrelated system delta stays");
+		assert.equal(sysMsgs.length, 3, "mid-convo project_context patch is dropped while sibling skills section and tool delta stay");
 		assert.equal(sysMsgs[0].content, "BASE");
-		assert.equal(sysMsgs[1].content, "Added tool: foo");
+		assert.equal(sysMsgs[1].content, 'Updated system prompt section "skills":\n\n<skills>kept</skills>');
+		assert.equal(sysMsgs[2].content, "Added tool: foo");
+
+		// On Anthropic top-level system payloads, mid-conversation block-array system messages strip project_context
+		// text blocks while preserving tool_addition blocks and empty effort markers.
+		const anthOut = await (h.pine.agents as any).steady(
+			agent,
+			live,
+			{
+				model: "claude-opus-4-6",
+				system: [{ type: "text", text: "ANTHROPIC-BASE", cache_control: { type: "ephemeral" } }],
+				tools: [{ name: "read", input_schema: { type: "object" } }],
+				messages: [
+					{ role: "user", content: "hello" },
+					{ role: "assistant", content: "hi" },
+					{
+						role: "system",
+						content: [
+							{ type: "text", text: 'Updated system prompt section "project_context":\n\n<project_context>\ndup\n</project_context>' },
+							{ type: "tool_addition", name: "extra_tool" },
+						],
+					},
+					{ role: "system", content: [{ type: "text", text: 'Removed system prompt section "cwd".' }] },
+					{ role: "system", content: [], output_config: { effort: "high" } },
+					{ role: "user", content: "next" },
+				],
+			},
+			{ model: { api: "anthropic-messages", provider: "anthropic" } },
+		);
+		(h.pine.agents as any).finishPrefixWarm(live, true);
+		const anthSys = anthOut.messages.filter((m: any) => m.role === "system");
+		assert.equal(anthSys.length, 2, "cwd-only mid-convo Anthropic system message dropped while tool_addition and effort marker stay");
+		assert.deepEqual(anthSys[0].content, [{ type: "tool_addition", name: "extra_tool" }]);
+		assert.deepEqual(anthSys[1], { role: "system", content: [], output_config: { effort: "high" } });
 	} finally {
 		await h.close();
 	}

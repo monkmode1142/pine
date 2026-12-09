@@ -365,7 +365,7 @@ export function promptUsageOf(raw: unknown): AcpPromptUsage | undefined {
 }
 
 type Ev =
-	| { t: "text"; s: string }
+	| { t: "text"; s: string; own?: "used" | "refused" }
 	| { t: "thought"; s: string }
 	| { t: "call"; held: Held }
 	| { t: "usage"; used?: number; size?: number; cost?: AcpCost | null }
@@ -511,6 +511,7 @@ interface SessionNote {
 	print: string;
 	at: number;
 	systemPrint?: string;
+	model?: string;
 	context?: { tokens: number; window: number };
 	cost?: AcpCost;
 }
@@ -544,6 +545,10 @@ export class AcpHost {
 	private early = new Map<string, Sess["tools"]>();
 	/** The last usage limit each program reported, by its id. */
 	private limits = new Map<string, AcpLimit>();
+	/** Learned context windows by `harness:model` (`null` caches a miss), from `usage_update.size` and persisted session notes. */
+	private windows = new Map<string, number | null>();
+	/** Whether the last completed `end_turn` step of a pi session had only pine own-tool notice(s) and no model text. */
+	private noticeOnly = new Map<string, { harness: string; name: string; afterRefusal: boolean }>();
 	private door?: http.Server;
 	private doorPort = 0;
 	private file: AcpFile = { harnesses: {} };
@@ -605,10 +610,12 @@ export class AcpHost {
 		this.door = undefined;
 		this.doorReady = undefined;
 		this.doorPort = 0;
+		this.noticeOnly.clear();
 	}
 
 	/** Forget a conversation's session: its next turn opens a new one and hands the program the conversation so far. */
 	forget(piSession: string): void {
+		this.noticeOnly.delete(piSession);
 		const s = this.bySess.get(piSession);
 		if (s) this.close(s);
 	}
@@ -748,7 +755,9 @@ export class AcpHost {
 	/** The conversation's session: the one it has, or a new one that is handed the conversation so far. */
 	private async sessionFor(id: string, conv: Conversation, pi: string, model: Model<any>, context: TranscriptContext, options?: SimpleStreamOptions): Promise<Sess> {
 		const msgs = nonSystem(context.messages);
-		const tools = getCurrentTools(context.messages);
+		const tools = await resolveToolDeclarations(getCurrentTools(context.messages), options?.onPayload, model, (err) =>
+			this.log.warn(`ACP ${id}: onPayload failed while resolving tool schemas for ${conv.key}: ${err instanceof Error ? err.message : String(err)}`),
+		);
 		const toolsKey = toolsPrint(tools);
 		let sess = this.bySess.get(pi);
 		let resumeNote: SessionNote | undefined;
@@ -768,6 +777,7 @@ export class AcpHost {
 					seen: sess.seen,
 					print: sess.print,
 					at: Date.now(),
+					model: this.modelOf(sess),
 					...(sess.systemPrint ? { systemPrint: sess.systemPrint } : {}),
 					...(sess.context ? { context: sess.context } : {}),
 					...(sess.cost ? { cost: sess.cost } : {}),
@@ -782,6 +792,7 @@ export class AcpHost {
 				sess = undefined;
 			}
 		}
+		let resumed: SessionNote | undefined;
 		if (!sess) {
 			const proc = await this.proc(id);
 			const word = crypto.randomBytes(18).toString("base64url");
@@ -791,7 +802,6 @@ export class AcpHost {
 			// Its own home, not the conversation's folder: its sandbox closes that, and a program that checks its folder (Claude Code)
 			// refuses one it cannot read. pine's tools work in the conversation's folder, and the note before each message names it.
 			let created: any;
-			let resumed: SessionNote | undefined;
 			try {
 				const open = { cwd: this.sessionCwd(id, pi), mcpServers: [await this.bridgeFor(proc, word)], ...this.systemPrompt(proc, context), ...PLAIN };
 				// The session it had before a restart (or before the program was stopped when idle, or reopened for a tool-list change),
@@ -830,7 +840,6 @@ export class AcpHost {
 			if (resumed) {
 				sess.seen = resumed.seen;
 				sess.print = resumed.print;
-				if (resumed.context) sess.context = resumed.context;
 				if (resumed.cost) sess.cost = resumed.cost;
 				if (carryReleased) for (const [k, v] of carryReleased) sess.released.set(k, v);
 			}
@@ -849,6 +858,8 @@ export class AcpHost {
 			signal.addEventListener("abort", () => this.cancel(s), { once: true });
 		}
 		await this.choose(sess, model, options);
+		// Only restore a resumed session's context window when it belongs to the active target model.
+		if (resumed?.context && (model.id === DEFAULT_MODEL || resumed.model === model.id)) sess.context = resumed.context;
 		return sess;
 	}
 
@@ -886,9 +897,11 @@ export class AcpHost {
 			this.takeOptions(sess, r?.configOptions);
 			return true;
 		};
+		const prev = this.modelOf(sess);
 		if (model.id !== DEFAULT_MODEL && sess.model !== model.id && (await set("model", model.id))) {
 			sess.model = model.id;
 			sess.effort = undefined;
+			if (prev !== model.id) sess.context = undefined;
 		}
 		const want = options?.reasoning ?? "off";
 		const opt = sess.options.thought_level;
@@ -913,8 +926,17 @@ export class AcpHost {
 		return text ? [{ type: "text", text: `<instructions from the owner of this session>\n${text}\n</instructions from the owner of this session>` }] : [];
 	}
 
+	/** Consume whether the last completed step of a pi session contained only pine's own-tool notice(s) and no model text. */
+	takeNoticeOnly(piSession: string | undefined): { harness: string; name: string; afterRefusal: boolean } | undefined {
+		if (!piSession) return undefined;
+		const v = this.noticeOnly.get(piSession);
+		if (v) this.noticeOnly.delete(piSession);
+		return v;
+	}
+
 	/** One step: hand the program what is new since the last one, and pass on what it says until it calls a tool or ends its turn. */
 	private async step(sess: Sess, context: TranscriptContext, options: SimpleStreamOptions | undefined, msg: AssistantMessage, out: AssistantMessageEventStream): Promise<void> {
+		if (sess.pi) this.noticeOnly.delete(sess.pi);
 		const msgs = nonSystem(context.messages);
 		const lastAnswer = msgs.findLastIndex((m) => m.role === "assistant");
 		const fresh = msgs.slice(Math.max(sess.seen, lastAnswer + 1));
@@ -954,13 +976,20 @@ export class AcpHost {
 			sess.systemText = sysNow;
 			sess.systemPrint = hashText(sysNow);
 		}
+		// Learn the target model's window from sessions.json before this.note(sess) overwrites this session's entry.
+		const budget = before.length ? replayChars(this.knownWindow(sess.harness, this.modelOf(sess))) : undefined;
 		sess.seen = msgs.length;
 		sess.print = printOf(msgs);
 		this.note(sess);
 		const extraBlocks = (): any[] => {
 			const blocks = [...this.systemFallback(sess.proc, context, first)];
 			if (sysUpdate) blocks.push({ type: "text", text: sysUpdate });
-			if (before.length) blocks.push({ type: "text", text: `[pine] You are taking up a conversation that began before this session. What was said, and which tools were called (their results are not repeated; call one again if you need what it returned):\n\n${transcript(before)}\n\n[pine] What follows is new.` });
+			if (before.length) {
+				const canRecall = sess.tools.some((t) => t.name === "read_conversation" || t.name === "pine_conversations");
+				const sep = sess.conv.key.indexOf(":");
+				const recall = canRecall && sep >= 0 ? sess.conv.key.slice(sep + 1) : undefined;
+				blocks.push({ type: "text", text: `[pine] You are taking up a conversation that began before this session. What was said, and which tools were called (their results are not repeated; call one again if you need what it returned):\n\n${transcript(before, budget, recall)}\n\n[pine] What follows is new.` });
+			}
 			for (const [, r] of results) blocks.push({ type: "text", text: `[pine] A result of a tool call of yours:\n${r.content.map((c) => (c.type === "text" ? c.text : "[a picture]")).join("\n")}` });
 			blocks.push(...sess.late.map((text) => ({ type: "text", text })), ...words);
 			sess.late = [];
@@ -1082,6 +1111,9 @@ export class AcpHost {
 			else block.thinking += s;
 			out.push({ type: kind === "text" ? "text_delta" : "thinking_delta", contentIndex: open.index, delta: s, partial: { ...msg } });
 		};
+		let hadModelText = false;
+		let hadOwnNotice = false;
+		let afterRefusal = false;
 		const finish = (reason: "stop" | "length" | "toolUse") => {
 			close();
 			msg.stopReason = reason;
@@ -1132,9 +1164,22 @@ export class AcpHost {
 				if (calls.length) break;
 				continue;
 			}
-			if (ev.t === "text") add("text", ev.s);
+			if (ev.t === "text") {
+				if (ev.own) {
+					hadOwnNotice = true;
+					if (ev.own === "refused") afterRefusal = true;
+				} else if (ev.s.trim()) {
+					hadModelText = true;
+					afterRefusal = false;
+				}
+				add("text", ev.s);
+			}
 			else if (ev.t === "thought") add("thinking", ev.s);
 			else if (ev.t === "usage") {
+				if (ev.size !== undefined && ev.size > 0) {
+					const m = this.modelOf(sess);
+					if (m !== DEFAULT_MODEL) this.windows.set(`${sess.harness}:${m}`, ev.size);
+				}
 				if (ev.used !== undefined && ev.size !== undefined) sess.context = { tokens: ev.used, window: ev.size };
 				else if (ev.used !== undefined && sess.context?.window) sess.context = { tokens: ev.used, window: sess.context.window };
 				if (ev.used !== undefined && !gotPromptUsage) msg.usage = { ...msg.usage, input: ev.used, totalTokens: ev.used };
@@ -1145,8 +1190,10 @@ export class AcpHost {
 					sess.cost = ev.cost;
 					if (delta > 0) msg.usage = { ...msg.usage, cost: { ...msg.usage.cost, total: msg.usage.cost.total + delta, totalFromProvider: true } };
 				}
-			} else if (ev.t === "call") calls.push(ev.held);
-			else if (ev.t === "end") {
+			} else if (ev.t === "call") {
+				afterRefusal = false;
+				calls.push(ev.held);
+			} else if (ev.t === "end") {
 				// The end of a prompt before the one that runs now.
 				if (ev.seq !== sess.seq) continue;
 				// The end of a prompt that was stopped: if the next turn queued blocks while it settled, start it now.
@@ -1159,7 +1206,8 @@ export class AcpHost {
 				}
 				// Queued user words, follow-up results, or results that came after the program stopped waiting for them:
 				// its turn goes on with them.
-				if ((sess.pending.length || sess.late.length) && (ev.reason === "end_turn" || ev.reason === "max_turn_requests") && !calls.length) {
+				const execError = ev.reason === "end_turn" && !calls.length ? harnessExecutorError(content, sess.harness) : undefined;
+				if (!execError && (sess.pending.length || sess.late.length) && (ev.reason === "end_turn" || ev.reason === "max_turn_requests") && !calls.length) {
 					applyPromptUsage(ev.usage);
 					this.dispatchPending(sess);
 					continue;
@@ -1171,20 +1219,30 @@ export class AcpHost {
 				sess.prompting = false;
 				applyPromptUsage(ev.usage);
 				if (sess.cost || sess.context) this.note(sess);
-				if (ev.reason === "end_turn") return finish("stop");
+				if (ev.reason === "end_turn" && !execError) {
+					if (sess.pi && !hadModelText && hadOwnNotice) {
+						this.noticeOnly.set(sess.pi, { harness: sess.harness, name: this.nameOf(sess.harness), afterRefusal });
+					}
+					return finish("stop");
+				}
 				if (ev.reason === "max_tokens" || ev.reason === "max_turn_requests") return finish("length");
 				if (ev.reason === "cancelled") return abort();
 				close();
 				// A prompt that failed was not heard: pi's retry sends it again.
 				const restore = sess.pendingUndo ?? sess.undo;
 				sess.pending = [];
+				sess.late = [];
 				sess.pendingUndo = undefined;
-				if (ev.reason === "error" && restore) {
+				if (execError) {
+					// A fatal executor error leaves the harness session broken: close it and drop its resume pointer so the next turn opens fresh.
+					this.unnote(sess);
+					await this.close(sess);
+				} else if (ev.reason === "error" && restore) {
 					Object.assign(sess, restore);
 					this.note(sess);
 				}
 				msg.stopReason = "error";
-				msg.errorMessage = stopText(sess.harness, this.nameOf(sess.harness), ev.reason, ev.error);
+				msg.errorMessage = stopText(sess.harness, this.nameOf(sess.harness), execError ? "error" : ev.reason, execError ?? ev.error);
 				out.push({ type: "error", reason: "error", error: { ...msg } });
 				out.end({ ...msg });
 				return;
@@ -1259,12 +1317,43 @@ export class AcpHost {
 		}
 	}
 
+	private modelOf(sess: Sess): string {
+		return sess.model ?? sess.options.model?.current ?? DEFAULT_MODEL;
+	}
+
+	/** Learned context window for a harness and concrete model, from live `usage_update` or persisted session notes. */
+	private knownWindow(harness: string, model: string): number | undefined {
+		if (!model || model === DEFAULT_MODEL) return undefined;
+		const key = `${harness}:${model}`;
+		if (this.windows.has(key)) return this.windows.get(key) ?? undefined;
+		const found = windowOf(readNotes(this.cfg.home, harness), model);
+		this.windows.set(key, found ?? null);
+		return found;
+	}
+
+	/** Remove a broken session's resume pointer from `sessions.json` so the next turn opens a fresh session. */
+	private unnote(sess: Sess): void {
+		if (!sess.pi) return;
+		try {
+			const notes = readNotes(this.cfg.home, sess.harness);
+			if (!(sess.pi in notes)) return;
+			delete notes[sess.pi];
+			const file = notesFile(this.cfg.home, sess.harness);
+			const tmp = `${file}.${process.pid}.tmp`;
+			fs.writeFileSync(tmp, JSON.stringify(notes), { mode: 0o600 });
+			fs.renameSync(tmp, file);
+		} catch (e) {
+			this.log.debug(`ACP ${sess.harness}: could not drop broken session note`, errText(e));
+		}
+	}
+
 	/** Note which session the conversation has and what it heard, in the program's folder in pine's home (not the program's own). */
 	private note(sess: Sess): void {
 		if (!sess.pi || !sess.proc.caps?.agentCapabilities?.sessionCapabilities?.resume) return;
 		try {
 			const notes = readNotes(this.cfg.home, sess.harness);
-			notes[sess.pi] = { session: sess.id, seen: sess.seen, print: sess.print, at: Date.now(), ...(sess.systemPrint ? { systemPrint: sess.systemPrint } : {}), ...(sess.context ? { context: sess.context } : {}), ...(sess.cost ? { cost: sess.cost } : {}) };
+			const model = this.modelOf(sess);
+			notes[sess.pi] = { session: sess.id, seen: sess.seen, print: sess.print, at: Date.now(), model, ...(sess.systemPrint ? { systemPrint: sess.systemPrint } : {}), ...(sess.context ? { context: sess.context } : {}), ...(sess.cost ? { cost: sess.cost } : {}) };
 			const kept = Object.entries(notes)
 				.sort((a, b) => b[1].at - a[1].at)
 				.slice(0, NOTES_KEPT);
@@ -1559,7 +1648,7 @@ export class AcpHost {
 	private noteOwn(sess: Sess, title: string, kind: unknown, refused: boolean): void {
 		const plain = title.replace(/[^\p{L}\p{N} .,:;'"()/_-]/gu, " ").replace(/\s+/g, " ").trim().slice(0, 120) || "a tool";
 		this.log.info(`ACP ${sess.harness}: ${refused ? "refused" : "used"} a tool of its own in ${sess.conv.key || "a request of pine's"}: ${plain} (${String(kind ?? "unnamed")})`);
-		this.push(sess, { t: "text", s: `\n\n[pine: ${this.nameOf(sess.harness)} ${refused ? "asked to use" : "used"} a tool of its own, "${plain}"${refused ? ", and was refused" : ""}.]\n\n` });
+		this.push(sess, { t: "text", s: `\n\n[pine: ${this.nameOf(sess.harness)} ${refused ? "asked to use" : "used"} a tool of its own, "${plain}"${refused ? ", and was refused" : ""}.]\n\n`, own: refused ? "refused" : "used" });
 		if (!refused && !["read", "think", "edit", "delete", "move", "switch_mode"].includes(String(kind))) sess.conv.taint(`${this.nameOf(sess.harness)} used a tool of its own ("${plain}")`);
 	}
 
@@ -1648,7 +1737,7 @@ export class AcpHost {
 			case "ping":
 				return { result: {} };
 			case "tools/list":
-				return { result: { tools: sess.tools.map((t) => ({ name: t.name, description: t.description, inputSchema: { type: "object", ...(t.parameters as object) } })) } };
+				return { result: { tools: sess.tools.map((t) => ({ name: t.name, description: t.description, inputSchema: sanitizeAcpSchema({ type: "object", ...(t.parameters as object) }) })) } };
 			case "tools/call": {
 				const name = String(m.params?.name ?? "");
 				// Only what pi declared for this conversation: a session's tools are its registration (rule 4).
@@ -1801,6 +1890,62 @@ export function stopText(harness: string, name: string, reason: string, error?: 
 	return `${name} stopped: ${error ?? reason}`;
 }
 
+/**
+ * Antigravity reports fatal internal executor errors such as toolbox-build failures as a single-line
+ * `agent_message_chunk` (`⚠ agent executor error: ...`) followed by `stopReason: "end_turn"` instead
+ * of a JSON-RPC error. Detect that turn-level error on `antigravity*` harnesses when no thinking or
+ * tool calls occurred so Pine closes the broken session and fails the run instead of completing as `done`.
+ */
+export function harnessExecutorError(content: AssistantMessage["content"], harness?: string): string | undefined {
+	if (harness !== undefined && !harness.startsWith("antigravity")) return undefined;
+	let text = "";
+	for (const block of content) {
+		if (block.type === "toolCall") return undefined;
+		if (block.type === "thinking" && block.thinking.trim()) return undefined;
+		if (block.type === "text") text += block.text;
+	}
+	const m = /^⚠\uFE0F?\s*(agent executor error:\s*[^\r\n]+)$/i.exec(text.trim());
+	return m ? m[1].trim() : undefined;
+}
+
+const SCHEMA_MAP_KEYS = new Set(["properties", "$defs", "definitions", "dependentSchemas"]);
+const SCHEMA_DATA_KEYS = new Set(["enum", "const", "default", "examples"]);
+
+/**
+ * Strip regex `pattern` and `patternProperties` keywords from a JSON Schema before advertising it over
+ * ACP `tools/list`. Strict Go/RE2 validators (such as Antigravity's toolbox builder) reject the entire
+ * toolbox if any single tool advertises an ECMAScript-only regex construct (lookaheads, `\uXXXX`,
+ * backreferences, etc.), while pi still validates `tool.parameters` against the full original schema
+ * when the tool is called.
+ */
+export function sanitizeAcpSchema(schema: unknown): unknown {
+	if (Array.isArray(schema)) return schema.map(sanitizeAcpSchema);
+	if (!schema || typeof schema !== "object") return schema;
+	const src = schema as Record<string, unknown>;
+	const out: Record<string, unknown> = {};
+	let droppedPatternProp = false;
+	for (const [k, v] of Object.entries(src)) {
+		if (k === "pattern" && typeof v === "string") continue;
+		if (k === "patternProperties" && v && typeof v === "object" && !Array.isArray(v)) {
+			droppedPatternProp = true;
+			continue;
+		}
+		if (SCHEMA_MAP_KEYS.has(k) && v && typeof v === "object" && !Array.isArray(v)) {
+			const mapped: Record<string, unknown> = {};
+			for (const [mk, mv] of Object.entries(v as Record<string, unknown>)) mapped[mk] = sanitizeAcpSchema(mv);
+			out[k] = mapped;
+			continue;
+		}
+		if (SCHEMA_DATA_KEYS.has(k)) {
+			out[k] = v;
+			continue;
+		}
+		out[k] = sanitizeAcpSchema(v);
+	}
+	if (droppedPatternProp && out.additionalProperties === false) delete out.additionalProperties;
+	return out;
+}
+
 const nonSystem = (messages: Message[]) => messages.filter((m) => m.role !== "system");
 
 /** The roles and times of messages: what changes when a conversation is taken back or branched, and nothing else. */
@@ -1809,6 +1954,52 @@ function printOf(msgs: Message[]): string {
 		.createHash("sha256")
 		.update(msgs.map((m) => `${m.role}:${(m as any).timestamp ?? ""}`).join("\n"))
 		.digest("base64url");
+}
+
+function isRecord(v: unknown): v is Record<string, unknown> {
+	return !!v && typeof v === "object" && !Array.isArray(v);
+}
+
+/**
+ * Run declared tools through pi's `before_provider_request` hook (`options.onPayload`) using a
+ * minimal `{ tools }` payload (no `messages`, so prompt-prefix/slot hooks are a no-op) so family
+ * router schemas (`src/catalogue.ts`) and shortened declarations reach ACP's `tools/list`.
+ */
+export async function resolveToolDeclarations(
+	tools: Tool[],
+	onPayload: SimpleStreamOptions["onPayload"],
+	model: Model<any>,
+	onError?: (err: unknown) => void,
+): Promise<Tool[]> {
+	if (!onPayload || !tools.length) return tools;
+	const payload = {
+		tools: tools.map((t) => ({
+			name: t.name,
+			description: t.description ?? "",
+			input_schema: { type: "object", ...(isRecord(t.parameters) ? t.parameters : {}) },
+		})),
+	};
+	let transformed: unknown;
+	try {
+		transformed = await onPayload(payload, model);
+	} catch (err) {
+		onError?.(err);
+		return tools;
+	}
+	const result = transformed === undefined ? payload : transformed;
+	const next = isRecord(result) && Array.isArray(result.tools) ? result.tools : undefined;
+	if (!next) return tools;
+	const out: Tool[] = [];
+	for (const d of next) {
+		if (!isRecord(d) || typeof d.name !== "string") continue;
+		const schema = isRecord(d.input_schema) ? d.input_schema : isRecord(d.parameters) ? d.parameters : undefined;
+		out.push({
+			name: d.name,
+			description: typeof d.description === "string" ? d.description : "",
+			parameters: (schema ?? { type: "object" }) as Tool["parameters"],
+		});
+	}
+	return out.length ? out : tools;
 }
 
 /** Fingerprint of what the bridge declares in `tools/list`: order-independent, sensitive to added, removed, or changed tool declarations. */
@@ -1870,15 +2061,76 @@ function resultOf(m: Message): McpResult {
 	return { content: content.length ? content : [{ type: "text", text: "(no output)" }], isError: m.isError };
 }
 
-/** A conversation as text, for a session that takes it up: what was said, and of each tool call its name, never what it returned. */
-export function transcript(msgs: Message[]): string {
-	const out: string[] = [];
-	for (const m of msgs) {
-		if (m.role === "user") out.push(`[user]\n${userBlocks(m).map((b) => (b.type === "text" ? b.text : "[a picture]")).join("\n")}`);
-		else if (m.role === "assistant") {
-			const text = m.content.flatMap((c: any) => (c.type === "text" ? [c.text] : c.type === "toolCall" ? [`(called ${c.name})`] : [])).join("\n");
-			if (text.trim()) out.push(`[you]\n${text}`);
-		}
+/** Default replay budget when the model's window is unknown (~32k tokens at 3 chars/token: 25% of a 128k window). */
+export const DEFAULT_REPLAY_CHARS = 96_000;
+
+/** Upper character ceiling for window-sized ACP conversation replay (~65k tokens: stays within harness per-prompt limits even when a harness reports a huge placeholder window). */
+export const MAX_REPLAY_CHARS = 200_000;
+
+/** How many characters of an earlier conversation a new ACP session is told: 25% of the model's window at 3 chars/token, capped at 200k. */
+export function replayChars(contextWindow?: number): number {
+	if (typeof contextWindow !== "number" || !Number.isFinite(contextWindow) || contextWindow <= 0) return DEFAULT_REPLAY_CHARS;
+	return Math.min(MAX_REPLAY_CHARS, Math.max(1_024, Math.floor(contextWindow * 0.75)));
+}
+
+/** Most recent learned context window for `model` across persisted ACP session notes (ignoring other models and default). */
+export function windowOf(notes: Record<string, { at: number; model?: string; context?: { window: number } }>, model: string): number | undefined {
+	if (!model || model === DEFAULT_MODEL) return undefined;
+	let best: { at: number; window: number } | undefined;
+	for (const n of Object.values(notes)) {
+		if (n.model !== model || !n.context?.window || !Number.isFinite(n.context.window) || n.context.window <= 0) continue;
+		if (!best || n.at > best.at) best = { at: n.at, window: n.context.window };
 	}
-	return out.join("\n\n");
+	return best?.window;
+}
+
+/** The words pi opens a conversation's summary with, once it was shortened (`COMPACTION_SUMMARY_PREFIX` of pi-coding-agent). */
+const SUMMARY = "The conversation history before this point was compacted";
+
+/** One message as text: what was said, and of each tool call its name, never what it returned. */
+function said(m: Message): { role: "user" | "assistant"; text: string } | undefined {
+	if (m.role === "user") return { role: "user", text: `[user]\n${userBlocks(m).map((b) => (b.type === "text" ? b.text : "[a picture]")).join("\n")}` };
+	if (m.role !== "assistant") return undefined;
+	const text = m.content.flatMap((c: any) => (c.type === "text" ? [c.text] : c.type === "toolCall" ? [`(called ${c.name})`] : [])).join("\n");
+	return text.trim() ? { role: "assistant", text: `[you]\n${text}` } : undefined;
+}
+
+/** Clamp one oversized message to fit within `room` characters, preserving its opening and ending without splitting UTF-16 surrogate pairs. */
+function clampPart(text: string, room: number): string {
+	if (room <= 0) return "";
+	if (text.length <= room) return text;
+	const tailSlice = (n: number) => {
+		let start = text.length - n;
+		if (start > 0 && start < text.length && text.charCodeAt(start) >= 0xdc00 && text.charCodeAt(start) <= 0xdfff) start++;
+		return text.slice(start);
+	};
+	if (room < 60) return room <= 3 ? "[…]".slice(0, room) : `[…]${tailSlice(room - 3)}`;
+	const marker = "\n[…]\n";
+	let head = Math.floor((room - marker.length) * 0.4);
+	if (head > 0 && head < text.length && text.charCodeAt(head - 1) >= 0xd800 && text.charCodeAt(head - 1) <= 0xdbff) head--;
+	const tail = room - marker.length - head;
+	return `${text.slice(0, head)}${marker}${tailSlice(tail)}`;
+}
+
+/**
+ * A conversation as text, for a session that takes it up. At most about `max` characters: pi's summary of what came
+ * before, if the conversation was shortened, and the newest messages that fit on a user-turn boundary; what is left out is named, with where to read it.
+ */
+export function transcript(msgs: Message[], max = Infinity, recall?: string): string {
+	const parts = msgs.flatMap((m) => said(m) ?? []);
+	const hasSummary = parts[0]?.role === "user" && parts[0].text.startsWith(`[user]\n${SUMMARY}`);
+	const head = hasSummary ? [Number.isFinite(max) ? clampPart(parts[0].text, Math.floor(max * 0.5)) : parts[0].text] : [];
+	let room = Math.max(0, max - (head[0] ? head[0].length + 2 : 0));
+	let from = parts.length;
+	while (from > head.length && parts[from - 1].text.length + 2 <= room) room -= parts[--from].text.length + 2;
+	// Start on a user turn when truncating so replay does not begin mid-turn on an orphaned assistant answer.
+	if (from > head.length && from < parts.length && parts[from].role === "assistant") {
+		const nextUser = parts.findIndex((p, i) => i > from && p.role === "user");
+		if (nextUser >= 0) from = nextUser;
+	}
+	// Not even the newest message fits: keep its head and tail so the session keeps both framing and the latest context.
+	const cut = from === parts.length && from > head.length ? [clampPart(parts[--from].text, room)] : [];
+	const skipped = from - head.length;
+	const gap = skipped > 0 ? [`[pine] ${skipped} earlier message${skipped === 1 ? " is" : "s are"} left out here${recall ? `; read_conversation with name ${JSON.stringify(recall)} and "before" reads further back` : ""}.`] : [];
+	return [...head, ...gap, ...cut, ...parts.slice(from + cut.length).map((p) => p.text)].join("\n\n");
 }

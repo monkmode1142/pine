@@ -62,9 +62,11 @@ to use; calling one of those returns `NOT_A_SUBAGENTS`. So it begins with what t
 - `purposeOf()` (`src/config.ts`) reads the first paragraph of `workspace/AGENTS.md`
   (`PURPOSE_MAX` 240 characters) with `O_NOFOLLOW` and only when the file has one link, so a link
   cannot make pine show another file.
-- `skillsOverride` and `agentsFilesOverride` keep pi from picking up `~/.agents/skills` and
-  instruction files above the workspace; `instructionFiles()` is the one list, and it drops empty
-  files and files that hold only what pine once wrote (`ownText`).
+- `noSkills: true` with explicit ordered `additionalSkillPaths`, plus `skillsOverride` and
+  `agentsFilesOverride`, keep pi from ambiently scanning parent directories or `~/.pi`: pine owns
+  skill precedence (`local -> project -> agent -> global -> ~/.agents/skills`) and opt-out
+  (`defaults.standardSkills` / `agent.standardSkills`), and `instructionFiles()` is the one list of
+  instruction files (dropping empty files and files that hold only what pine once wrote, `ownText`).
 - A delegation held to a stricter level gets the session `<name>~<level>` (`submit()`), so it
   never shares history or MCP servers with the agent's own. Such a key is found as it is only by
   `existingKey()`/`keysOf()` (read, close, remove); `conversationKey()` never returns one.

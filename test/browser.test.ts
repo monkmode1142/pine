@@ -7,7 +7,7 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
-import { ALWAYS_BLOCKED, NO_CHROME, ASK_HINT, cleanOps, CORE_TOOLS, inlineFiles, relay, startGuardProxy, startViewDoor, toolAllowed, vet, webAddress } from "../mcp/browser.ts";
+import { ALWAYS_BLOCKED, NO_CHROME, ASK_HINT, cleanOps, CORE_TOOLS, inlineFiles, isBrowserSteering, relay, startGuardProxy, startViewDoor, toolAllowed, vet, webAddress } from "../mcp/browser.ts";
 import { browserSession } from "../src/agents.ts";
 import { keptAddress, VISITED } from "../src/browser-view.ts";
 import { localTarget } from "../src/net.ts";
@@ -286,6 +286,11 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
 	fs.appendFileSync(log + ".raw", m.params.name + (a.action ? " " + a.action : "") + "\\n");
 	// What pine's own server does for the owner's window: a picture into a file it names, the owner's hand as code.
 	if (m.params.name === "browser_run_code_unsafe") {
+		const glowMatch = a.code.match(/const glow = (.*);\\n/);
+		if (glowMatch) {
+			if (flags.includes("log-glow")) note("glow " + glowMatch[1]);
+			return reply("### Result\\ntrue");
+		}
 		const dir = log.slice(0, Math.max(log.lastIndexOf("/"), log.lastIndexOf("\\\\")));
 		if (!fs.existsSync(dir + "/first-code.txt")) fs.writeFileSync(dir + "/first-code.txt", a.code);
 		fs.writeFileSync(dir + "/last-code.txt", a.code);
@@ -844,6 +849,34 @@ test("browser view: where the owner's own window shows the browser, showing it o
 	assert.equal(b.log().at(-1), "browser_mouse_move_xy 31,41");
 	assert.match((await b.call("browser_run_code_unsafe", { code: "1" })).text, /is not available/);
 	assert.ok(toolAllowed("browser_mouse_click_xy", {}) && toolAllowed("browser_mouse_wheel", { tools: "all" }) && !toolAllowed("browser_mouse_click_xy", { block: ["browser_mouse_click_xy"] }) && !toolAllowed("browser_run_code_unsafe", { tools: "all", caps: "vision" }));
+});
+
+test("browser: steering glow lights up on steering actions in a standalone window, skips read-only looks, and masks during screenshots", async (t) => {
+	for (const p of [{ name: "browser_snapshot" }, { name: "browser_take_screenshot" }, { name: "browser_console_messages" }, { name: "browser_find" }, { name: "browser_tabs", arguments: { action: "list" } }, { name: "browser_tabs", arguments: { action: "close" } }, { name: "browser_close" }, { name: "browser_wait_for" }, { name: "browser_show" }, { name: "browser_to_chrome" }]) {
+		assert.equal(isBrowserSteering(p), false, JSON.stringify(p));
+	}
+	for (const p of [{ name: "browser_navigate" }, { name: "browser_click" }, { name: "browser_type" }, { name: "browser_fill_form" }, { name: "browser_press_key" }, { name: "browser_mouse_click_xy" }, { name: "browser_mouse_move_xy" }, { name: "browser_tabs", arguments: { action: "new" } }]) {
+		assert.equal(isBrowserSteering(p), true, JSON.stringify(p));
+	}
+	const b = await fakeBrowser(t, { window: true, headed: true }, "log-glow");
+	// Read-only calls before any steering never paint or mask the glow.
+	assert.ok(!(await b.call("browser_snapshot")).failed);
+	assert.deepEqual(b.log().filter((l) => l.startsWith("glow ")), []);
+	// Navigating in a headed window paints the pmndre green viewport glow once loaded.
+	assert.ok(!(await b.call("browser_navigate", { url: "https://shop.example/" })).failed);
+	assert.deepEqual(b.log().filter((l) => l.startsWith("glow ")), ['glow {"ms":5500,"mask":null}']);
+	// A read-only snapshot does not re-trigger the glow.
+	const beforeSnap = b.log().filter((l) => l.startsWith("glow ")).length;
+	assert.ok(!(await b.call("browser_snapshot")).failed);
+	assert.equal(b.log().filter((l) => l.startsWith("glow ")).length, beforeSnap);
+	// A screenshot masks the glow before capture and restores it afterwards.
+	assert.ok(!(await b.call("browser_take_screenshot")).failed);
+	const afterShot = b.log().filter((l) => l.startsWith("glow ")).slice(beforeSnap);
+	assert.deepEqual(afterShot, ['glow {"ms":null,"mask":true}', 'glow {"ms":null,"mask":false}']);
+	// Steering mouse input lights up the glow.
+	const beforeClick = b.log().filter((l) => l.startsWith("glow ")).length;
+	assert.ok(!(await b.call("browser_mouse_click_xy", { x: 10, y: 20 })).failed);
+	assert.ok(b.log().filter((l) => l.startsWith("glow ")).slice(beforeClick).every((l) => l === 'glow {"ms":5500,"mask":null}'));
 });
 
 test("browser view: the door answers the daemon and nobody else", async (t) => {

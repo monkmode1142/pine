@@ -17,7 +17,11 @@ const failedList = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "pine-test-")
 const reporters = plain ? ["--test-reporter=spec", "--test-reporter-destination=stdout", `--test-reporter=${pathToFileURL(path.join(root, "desktop", "scripts", "failed-files.mjs")).href}`, "--test-reporter-destination=stdout"] : [];
 
 function run(args) {
-	const child = spawn(process.execPath, ["--test", ...reporters, ...args], { stdio: "inherit", cwd: root, env: { ...process.env, PINE_DESKTOP_FAILED: failedList } });
+	const child = spawn(process.execPath, ["--test", ...reporters, ...args], {
+		stdio: "inherit",
+		cwd: root,
+		env: { ...process.env, PINE_DESKTOP_FAILED: failedList, PINE_STANDARD_SKILLS_DIR: process.env.PINE_STANDARD_SKILLS_DIR ?? path.join(os.tmpdir(), "pine-test-no-standard-skills") },
+	});
 	for (const signal of ["SIGINT", "SIGTERM"]) process.on(signal, () => child.kill(signal));
 	return new Promise((resolve) => child.on("close", (c, signal) => resolve(c ?? (signal ? 1 : 0))));
 }

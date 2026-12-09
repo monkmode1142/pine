@@ -75,6 +75,22 @@ export const FooterResponsive: Story = {
 	},
 };
 
+/** Active worktree footer bar with Folder (copy path, reveal, terminal) and Checkout (copy branch, copy repo path, worktree actions) menus. */
+export const ActiveWorktreeMenus: Story = {
+	render: () => {
+		store.agents = [{ id: "dev", description: "Coding", model: "anthropic/claude-opus-5", mode: "auto", thinking: "high", main: false, workspace: "/tmp/dev", delegates: [] }];
+		const tab = new Tab("chat", "dev", "story-footer-menus");
+		tab.folder = "/Users/owner/code/pmndre/pine/.pine/worktrees/smxaiy8xb";
+		tab.repo = true;
+		tab.worktree = { branch: "pine/smxaiy8xb", base: "next", path: tab.folder, repo: "/Users/owner/code/pmndre/pine" };
+		return (
+			<div className="flex min-h-72 items-end">
+				<ComposerFooterBar tab={tab} />
+			</div>
+		);
+	},
+};
+
 /** Draft loop strip at narrow and wide widths. */
 export const LoopResponsive: Story = {
 	render: (args) => (

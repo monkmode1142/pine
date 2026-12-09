@@ -96,13 +96,13 @@ Schedules, skills, the manual
 Agents (the main agent does the same when you ask it: create_agent, update_agent, rename_agent, remove_agent)
   pine agent list                 the agents: what each is for, the model, the reach, what it has
   pine agent add <id> [--description "what it is for"] [--instructions "who it is and how it works"]
-       [--instructions-file <file>] [--model provider/model] [--tools read,bash,...]
-  pine agent update <id> [--instructions ... | --instructions-file <file>] [--color #rrggbb|none] [--initials AB|none] [--scroll top|follow]
+       [--instructions-file <file>] [--model provider/model] [--tools read,bash,...] [--notify | --no-notify]
+  pine agent update <id> [--instructions ... | --instructions-file <file>] [--color #rrggbb|none] [--initials AB|none] [--scroll top|follow] [--notify | --no-notify]
        [--soul ... | --soul-file <file>] [--tooling ... | --tooling-file <file>]
        [--model provider/model|default] [--thinking off|low|...|max]
        [--mode auto|safe|manual|bypass|plan|default] [--tools read,bash,...] [--delegates id,id|*]
        [--network | --no-network] [--read /path,/path] [--write /path] [--forget /path] [--listen topic,topic|none]
-       [--cleanup '{"conversationDays": 3, "folders": {"audio": 2}}']
+       [--standard-skills on|off|default] [--cleanup '{"conversationDays": 3, "folders": {"audio": 2}}']
                                   change an agent's settings; give only what changes, the rest stays
   pine agent rename <id> <new-id>  give an agent another id; everything that names it follows:
                                   the agent's folder, conversations, routes, secrets, the others' lists
@@ -220,13 +220,15 @@ async function agentCommand(cfg: PineConfig, argv: string[], out: (v: unknown) =
 		}
 		case "add": {
 			const id = rest[0];
-			const usage = 'usage: pine agent add <id> [--description "what it is for"] [--instructions "..." | --instructions-file <file>] [--model provider/model] [--tools read,bash,...]';
+			const usage = 'usage: pine agent add <id> [--description "what it is for"] [--instructions "..." | --instructions-file <file>] [--model provider/model] [--tools read,bash,...] [--notify | --no-notify]';
 			const fromFile = typeof flags["instructions-file"] === "string" ? fs.readFileSync(expandHome(flags["instructions-file"]), "utf8") : undefined;
 			// What it is for is the first paragraph of its instructions; without instructions it is all they say, and it keeps the file itself from then on.
 			const instructions = instructionsWith(id ?? "", flags.description, fromFile ?? flags.instructions);
 			if (!id || !instructions) throw new Error(usage);
 			const tools = typeof flags.tools === "string" ? flags.tools.split(",").map((t) => t.trim()).filter(Boolean) : undefined;
-			const spec = { id, instructions, model: typeof flags.model === "string" ? flags.model : undefined, tools };
+			if (flags.notify !== undefined && flags["no-notify"] !== undefined) throw new Error("give --notify or --no-notify, not both");
+			const notify = flags.notify === true ? true : flags["no-notify"] === true ? false : undefined;
+			const spec = { id, instructions, model: typeof flags.model === "string" ? flags.model : undefined, tools, ...(notify !== undefined ? { notify } : {}) };
 			checkNewAgent(cfg, spec);
 			const api = await daemon();
 			const workspace = api ? ((await api.post("/agents", spec)) as any).workspace : createAgent(cfg, spec).workspace;
@@ -244,7 +246,7 @@ async function agentCommand(cfg: PineConfig, argv: string[], out: (v: unknown) =
 				}
 				throw new Error(`--cleanup takes JSON with what changes, for example --cleanup '{"conversationDays": 3, "folders": {"audio": 2}}'`);
 			};
-			const usage = 'usage: pine agent update <id> [--color #rrggbb|none] [--initials AB|none] [--scroll top|follow|default] [--instructions "..." | --instructions-file <file>] [--soul "..." | --soul-file <file>] [--tooling "..." | --tooling-file <file>] [--model provider/model|default] [--thinking off|minimal|low|medium|high|xhigh|max] [--mode auto|safe|manual|bypass|plan|default] [--tools read,bash,...] [--delegates id,id|*] [--network | --no-network] [--read /path,/path] [--write /path] [--forget /path] [--listen topic,topic|none] [--subagent-wait agent|always|never|default] [--cleanup \'{...}\']';
+			const usage = 'usage: pine agent update <id> [--color #rrggbb|none] [--initials AB|none] [--scroll top|follow|default] [--notify | --no-notify] [--instructions "..." | --instructions-file <file>] [--soul "..." | --soul-file <file>] [--tooling "..." | --tooling-file <file>] [--model provider/model|default] [--thinking off|minimal|low|medium|high|xhigh|max] [--mode auto|safe|manual|bypass|plan|default] [--tools read,bash,...] [--delegates id,id|*] [--network | --no-network] [--read /path,/path] [--write /path] [--forget /path] [--listen topic,topic|none] [--standard-skills on|off|default] [--subagent-wait agent|always|never|default] [--cleanup \'{...}\']';
 			if (!id) throw new Error(usage);
 			const agent = cfg.agents[id];
 			if (!agent) throw new Error(`there is no agent "${id}". Agents: ${Object.keys(cfg.agents).join(", ")}`);
@@ -256,6 +258,7 @@ async function agentCommand(cfg: PineConfig, argv: string[], out: (v: unknown) =
 				color: str(flags.color),
 				initials: str(flags.initials),
 				scroll: str(flags.scroll),
+				notify: typeof flags.notify === "boolean" ? flags.notify : undefined,
 				instructions: fromFile ?? str(flags.instructions),
 				soul: typeof flags["soul-file"] === "string" ? fs.readFileSync(expandHome(flags["soul-file"]), "utf8") : str(flags.soul),
 				tooling: typeof flags["tooling-file"] === "string" ? fs.readFileSync(expandHome(flags["tooling-file"]), "utf8") : str(flags.tooling),
@@ -269,6 +272,7 @@ async function agentCommand(cfg: PineConfig, argv: string[], out: (v: unknown) =
 				write: list(flags.write),
 				forget: list(flags.forget),
 				listen: flags.listen === "none" ? [] : list(flags.listen),
+				standardSkills: flags["standard-skills"],
 				subagentWait: str(flags["subagent-wait"]),
 				cleanup: cleanupFlag(flags.cleanup),
 			};
@@ -809,7 +813,9 @@ async function main(): Promise<void> {
 		if (!list.length && unread.length) return cannot();
 		if (!list.length) return out("no skills yet. An agent writes one when you ask it to (\"make a skill for this\"), or put a folder with a SKILL.md into the skills folder of pine's home or of an agent; see docs/references/agents.md");
 		for (const s of list) {
-			out(`${s.name}  ${s.scope === "global" ? "all agents" : s.scope === "agent" ? `agent ${s.agent}` : `conversation ${s.session} of ${s.agent}`}${s.managed ? "" : s.own ? "  [in a skill folder of the agent, which it edits itself]" : s.fromExtension ? `  [from extension ${s.fromExtension}]` : "  [yours, from the configuration]"}`);
+			const whom = s.scope === "global" ? (s.agents ? `agents ${s.agents.join(", ")}` : "all agents") : s.scope === "agent" ? `agent ${s.agent}` : `conversation ${s.session} of ${s.agent}`;
+			const origin = s.managed ? "" : s.own ? "  [in a skill folder of the agent, which it edits itself]" : s.fromExtension ? `  [from extension ${s.fromExtension}]` : s.standard ? "  [from ~/.agents/skills]" : "  [yours, from the configuration]";
+			out(`${s.name}  ${whom}${origin}`);
 			out(`    ${s.description}`);
 			out(`    ${s.dir}`);
 		}
