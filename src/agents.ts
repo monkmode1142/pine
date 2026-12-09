@@ -18,7 +18,7 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { mcpNamespace } from "@earendil-works/pi-mcp";
 import { allUnreadSkills, dropConversationSkills, expandSkillPrompt, localSkillsDir, renameConversationSkills, skillDirs, standardSkillPaths, unreadSkills, unreadText } from "./skills.ts";
-import { loadedFor } from "./extensions.ts";
+import { type BoundExtension, loadedFor, resolveBoundExtensions } from "./extensions.ts";
 import { holdsProtected, isProtected, type AgentConfig, loadConfig, agentDesignsDir, agentSkillsDir, conversationsDir, delegateTargets, effectiveMcp, globalSkillsDir, type Level, mainAgentId, type McpServerConfig, mcpTaints, type Mode, MODES, ownText, PINE_ROOT, type PineConfig, purposeOf, sharedFiles, stricter, toPiMcp, unsandboxed, WORKSPACE_FILES, type Cleanup, cleanupOf, TRASH_DIR, trashDir, trashMetaFile } from "./config.ts";
 import { Limiter, type Slot } from "./limiter.ts";
 import { authEntries, modelKeys, modelRuntime, providerConfigs } from "./models.ts";
@@ -660,6 +660,10 @@ export interface Live {
 	sandboxed: boolean;
 	/** Family router tool names declared for this session (src/catalogue.ts). */
 	routers?: Set<string>;
+	/** Resolved user/installed extensions bound into this session's runtime. */
+	extensions?: BoundExtension[];
+	/** Extension load errors recorded when this session's runtime bound. */
+	extensionErrors?: Array<{ path: string; error: string }>;
 	idleTimer?: NodeJS.Timeout;
 	/**
 	 * Messages given to the running work that the model has not answered to yet (see `whenBusy:
@@ -3619,6 +3623,7 @@ export class AgentManager {
 			this.sessionModelInfo(agentId, session),
 			this.worktreeStatus(agentId, session),
 		]);
+		const live = this.lives.get(`${agentId}:${session}`) ?? this.lives.get(`${agentId}:${sessionKey(session)}`);
 		return {
 			folder: { folder, ...(repo ? { repo: true } : {}), workspace: agent.workspace },
 			model: modelInfo,
@@ -3633,6 +3638,8 @@ export class AgentManager {
 			boards: this.boardsFor(agentId, session),
 			design: this.designOf(agentId, session),
 			nudge: this.worktreeNudgeOf(agentId, session),
+			...(live?.extensions ? { extensions: live.extensions } : {}),
+			...(live?.extensionErrors?.length ? { extensionErrors: live.extensionErrors } : {}),
 		};
 	}
 
@@ -7179,6 +7186,14 @@ export class AgentManager {
 		const sessionManager = copied ? SessionManager.open(copied, sessionDir, cwd) : ephemeral ? SessionManager.create(cwd, sessionDir) : continueSession(cwd, sessionDir);
 		const runtime = await createAgentSessionRuntime(createRuntime as any, { cwd, agentDir: agent.dir, sessionManager });
 		await runtime.session.bindExtensions({ onError: (e: any) => this.log.warn(`extension error in ${agent.id} (${e.event ?? "?"})`, String(e.error ?? e)) });
+		const extResult = runtime.services?.resourceLoader?.getExtensions?.() as { extensions?: Array<{ path?: string; resolvedPath?: string; hidden?: boolean }>; errors?: Array<{ path: string; error: string }> } | undefined;
+		const loadedExtPaths = (extResult?.extensions ?? [])
+			.filter((e) => typeof e.resolvedPath === "string" && !String(e.path ?? "").startsWith("<inline") && !e.hidden)
+			.map((e) => e.resolvedPath!);
+		const extensionErrors = (extResult?.errors ?? []).map((e) => ({ path: e.path, error: truncate(e.error, 500) }));
+		const boundExtensions = resolveBoundExtensions(cfg, agent, installed.items, loadedExtPaths);
+		live.extensions = boundExtensions;
+		live.extensionErrors = extensionErrors;
 		// The built-in tools are the ones this profile lists, and no other. Said here every time:
 		// grep, find and ls are off unless switched on, and a conversation that goes on from its
 		// file comes back with the tools it had when it was made, not with what the agent has now.
@@ -7190,6 +7205,24 @@ export class AgentManager {
 		live.contextStamp = this.stamp(agent, folder);
 		if (this.modelRuntime !== runtimeUsed) live.stale = true;
 		this.lives.set(`${agent.id}:${task.session}`, live);
+		const boundModel = runtime.session.model ?? model;
+		const boundThinking = runtime.session.thinkingLevel ?? live.thinking ?? (trust === "owner" ? this.sessionThinking(agent.id, this.permSession(task)) : undefined) ?? agent.thinking;
+		const origin = task.session.startsWith("_t") ? this.parentConversation(task) : undefined;
+		this.bus.publish(
+			`agent/${agent.id}/bound`,
+			{
+				agent: agent.id,
+				session: task.session,
+				...(origin ? { origin } : {}),
+				ephemeral,
+				...(boundModel ? { model: `${boundModel.provider}/${boundModel.id}` } : {}),
+				...(boundThinking ? { thinking: boundThinking } : {}),
+				mode: live.mode(),
+				extensions: boundExtensions,
+				...(extensionErrors.length ? { errors: extensionErrors } : {}),
+			},
+			{ source: `agent:${agent.id}`, persist: !ephemeral },
+		);
 		return live;
 	}
 

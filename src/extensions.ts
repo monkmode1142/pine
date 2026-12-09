@@ -46,6 +46,19 @@ export interface ExtensionInfo {
 	load: { extensions: string[]; skills: string[] };
 }
 
+/** One extension resolved and bound into a live agent session. */
+export interface BoundExtension {
+	/** Pinned package source (`npm:name@1.2.3`, `git:host/owner/repo@<commit>`, `./local/name`) or file path for manual extensions. */
+	source: string;
+	kind: ExtensionKind | "file";
+	name: string;
+	version?: string;
+	scope: "global" | "agent" | "other";
+	managed: boolean;
+	/** Extension module paths loaded from this source (relative to package root for packages/folders, basename for single files). */
+	files: string[];
+}
+
 /** What is to be installed, checked and pinned: nothing was fetched yet but a line about it. */
 export interface Proposal {
 	source: string;
@@ -386,11 +399,12 @@ export function installedSources(cfg: PineConfig): Array<{ source: string; agent
 	return [...readSettings(storeDir(cfg)).packages.map((p) => ({ source: sourceOf(p) })), ...Object.values(cfg.agents).flatMap((a) => readSettings(storeDir(cfg, a)).packages.map((p) => ({ source: sourceOf(p), agent: a.id })))];
 }
 
-/** What a session of this agent loads from pine's folders: extension files and skill folders. */
-export async function loadedFor(cfg: PineConfig, agent: AgentConfig): Promise<{ extensions: string[]; skills: string[]; roots: string[] }> {
+/** What a session of this agent loads from pine's folders: extension files, skill folders, and package metadata. */
+export async function loadedFor(cfg: PineConfig, agent: AgentConfig): Promise<{ extensions: string[]; skills: string[]; roots: string[]; items: ExtensionInfo[] }> {
 	const stores = [storeDir(cfg), storeDir(cfg, agent)];
 	const extensions: string[] = [];
 	const skills: string[] = [];
+	const items: ExtensionInfo[] = [];
 	for (const [i, store] of stores.entries()) {
 		let found: ExtensionInfo[] = [];
 		try {
@@ -400,11 +414,68 @@ export async function loadedFor(cfg: PineConfig, agent: AgentConfig): Promise<{ 
 		}
 		for (const x of found) {
 			if (x.problem) continue;
+			items.push(x);
 			extensions.push(...x.load.extensions);
 			skills.push(...x.load.skills);
 		}
 	}
-	return { extensions: [...new Set(extensions)], skills: [...new Set(skills)], roots: stores };
+	return { extensions: [...new Set(extensions)], skills: [...new Set(skills)], roots: stores, items };
+}
+
+/**
+ * Attribute the extension files a session actually loaded back to their pine source, pinned version,
+ * and scope. Files that failed to load are absent from `loadedPaths` and never reported as bound.
+ */
+export function resolveBoundExtensions(cfg: PineConfig, agent: AgentConfig, items: ExtensionInfo[], loadedPaths: string[]): BoundExtension[] {
+	const seen = new Map<string, string>();
+	for (const raw of loadedPaths) {
+		if (!raw) continue;
+		const real = realish(raw);
+		if (!seen.has(real)) seen.set(real, raw);
+	}
+	if (!seen.size) return [];
+
+	const relOf = (root: string, file: string) => (root === file ? path.basename(file) : path.relative(root, file).split(path.sep).join("/"));
+	const managed = items.map((info) => ({ info, pkgRoot: info.path ? realish(info.path) : "", extFiles: new Set(info.load.extensions.map(realish)) }));
+	const manualGlobal = cfg.extensions.map((raw) => ({ raw, real: realish(raw) }));
+	const manualAgent = agent.extensions.map((raw) => ({ raw, real: realish(raw) }));
+	const ownBase = path.join(agent.dir, "extensions");
+	const ownDir = realish(ownBase);
+
+	const out = new Map<string, BoundExtension>();
+	const add = (key: string, info: Pick<BoundExtension, "source" | "kind" | "name" | "version" | "scope" | "managed">, file: string) => {
+		const prev = out.get(key);
+		if (prev) {
+			if (!prev.files.includes(file)) prev.files.push(file);
+			return;
+		}
+		out.set(key, { source: info.source, kind: info.kind, name: info.name, ...(info.version ? { version: info.version } : {}), scope: info.scope, managed: info.managed, files: [file] });
+	};
+
+	for (const [real, raw] of seen) {
+		const pkg = managed.find((c) => c.extFiles.has(real) || (Boolean(c.pkgRoot) && isInside(c.pkgRoot, real)));
+		if (pkg) {
+			add(`${pkg.info.scope}:${pkg.info.source}`, pkg.info, pkg.pkgRoot ? relOf(pkg.pkgRoot, real) : path.basename(real));
+			continue;
+		}
+		const g = manualGlobal.find((m) => real === m.real || isInside(m.real, real));
+		if (g) {
+			add(`global:${g.raw}`, byHand(g.raw, "global"), relOf(g.real, real));
+			continue;
+		}
+		const a = manualAgent.find((m) => real === m.real || isInside(m.real, real));
+		if (a) {
+			add(`agent:${a.raw}`, byHand(a.raw, "agent", agent.id), relOf(a.real, real));
+			continue;
+		}
+		if (isInside(ownDir, real)) {
+			const top = path.join(ownBase, path.relative(ownDir, real).split(path.sep)[0]);
+			add(`agent:${top}`, byHand(top, "agent", agent.id), relOf(realish(top), real));
+			continue;
+		}
+		add(`other:${raw}`, { ...byHand(raw, "agent", agent.id), scope: "other" }, path.basename(real));
+	}
+	return [...out.values()];
 }
 
 /**
