@@ -12,11 +12,11 @@ import { type Item, store, Tab } from "./model.ts";
 // The items are made by hand, as the model would make them from what the daemon says.
 type Made = Item extends infer I ? (I extends Item ? Omit<I, "id" | "v"> : never) : never;
 
-function Items({ items, running, turns, plain }: { items: Made[]; /** Tasks at work in the conversation. */ running?: number[]; /** The conversation's turns, the latest last. */ turns?: number[]; /** Show open questions as plain text (Settings > Answer questions with a card off). */ plain?: boolean }) {
-	store.prefs = { ...store.prefs, questionCards: !plain };
+function Items({ items, running, turns, folded }: { items: Made[]; /** Tasks at work in the conversation. */ running?: number[]; /** The conversation's turns, the latest last. */ turns?: number[]; /** The turn whose questions' card the owner folded away. */ folded?: number }) {
 	const tab = new Tab("chat", "main", "main");
 	for (const id of running ?? []) tab.running.add(id);
 	for (const id of turns ?? []) tab.roots.add(id);
+	tab.folded = folded;
 	for (const item of items) tab.add(item as never);
 	const openQTask = store.openQuestions(tab)?.task;
 	return (
@@ -82,14 +82,14 @@ export const Conversation: Story = { args: { items: conversation } };
 /** What the agent asks: an approval open, then an approval and a sign-in's choice as they were answered. */
 export const Ask: Story = { args: { items: asks } };
 
-/** The questions a turn asked, inline in the conversation: open as an interactive card, plain read-only text (card off in Settings), and answered (one line, followed by the owner's message). */
+/** The questions a turn asked, in the conversation: one line each while their card is open above the composer, in full while folded (or card off in Settings), and one line again once answered (followed by the owner's message). */
 const asked: Made[] = [
 	{ t: "user", text: "Set up the project.", task: 1 },
 	{ t: "questions", task: 1, agent: "main", asked: [{ question: "Which database?", header: "Database", options: [{ label: "the old one", description: "Nothing to move" }, { label: "the new one", description: "Faster, after a migration" }] }, { question: "What should it be called?" }] },
 	{ t: "answer", task: 1, agent: "main", live: false, text: "Two things first, above." },
 ];
 export const QuestionsOpen: Story = { args: { items: asked, turns: [1] } };
-export const QuestionsPlain: Story = { args: { items: asked, turns: [1], plain: true } };
+export const QuestionsFolded: Story = { args: { items: asked, turns: [1], folded: 1 } };
 export const QuestionsAnswered: Story = { args: { items: [...asked, { t: "user", text: "Which database? the new one", task: 2 }], turns: [1, 2] } };
 
 /** A turn at work: its last lines under the head, the call that runs and the thought that goes on. */
@@ -151,6 +151,7 @@ const notes: Made[] = [
 	{ t: "compact", task: 90, status: "running", text: "Shortening the conversation: the earlier part becomes a summary…" },
 	{ t: "compact", task: 91, status: "done", text: "The earlier part of this conversation is now a summary: about 645925 tokens before, about 61993 after.", tokensBefore: 645925, tokensAfter: 61993, hasSummary: true, summary: "## Goal\nExpose the compaction summary inline so it is no longer a black box.\n\n## Progress\n- Persisted `meta.compaction` on compact tasks\n- Rendered an expandable `TraceCollapsible` row in the conversation\n\n<read-files>\nsrc/agents.ts\ndesktop/src/Conversation.tsx\n</read-files>\n\n<modified-files>\nsrc/agents.ts\n</modified-files>" },
 	{ t: "event", label: "folder · changed", body: "~/notes/today.md was written" },
+	{ t: "event", label: "snatch_alerts: source/snatch_alerts@snatch/message", body: JSON.stringify({ value: { flows: [{ id: "flow-65a7b619", proc: "figma_agent", target: "desktop.figma.com:443", ip: "52.222.136.38", proto: "tcp", count: 3, expiresInSec: 21, sig: "com.figma.agent", parent: "launchd", path: "/Users/dev/Library/Application Support/Figma/FigmaAgent.app/Contents/MacOS/figma_agent" }] } }, null, 2), steered: true, at: now - 120_000 },
 	{ t: "event", label: "terminal: ended", body: "Command: gh secret set TOKEN\nHow it went: it finished without an error after 2 s (exit code 0).\nThe last lines:\n| ✓ Set Actions secret TOKEN", pine: true },
 	{ t: "goal", goal: { agent: "main", session: "main", objective: "Every link in the notes works", status: "met", note: "met after 2 rounds", round: 2, until: 5, reason: "All twelve links answer." } },
 	{ t: "swarm", swarm: { agent: "main", session: "main", objective: "Write a test file for each module in src/", status: "active", note: "3 tasks are not done: round 2 of 8 starts", round: 2, until: 8 }, full: true },

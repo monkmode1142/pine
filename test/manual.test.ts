@@ -44,6 +44,7 @@ test("manual: search finds stable landmark chapters, supports reading, paginatio
 		["delegate subagent", /^agents($|#)/],
 		["talk to another thread", /^agents#talking-to-another-conversation$/],
 		["ask another conversation", /^agents#talking-to-another-conversation$/],
+		["reference another conversation chip", /^(agents|desktop|api)($|#)/],
 		["re-enter subagent worktree", /^coding($|#)/],
 		["node_modules worktreeinclude", /^coding($|#)/],
 		["remove_worktree", /^(coding|setup)($|#)/],
@@ -70,6 +71,7 @@ test("manual: search finds stable landmark chapters, supports reading, paginatio
 		["operate desktop app click accessibility", /^computer($|#)/],
 		["iphone android pairing qr", /^mobile($|#)/],
 		["skill slash command", /^(desktop|tui|agents)($|#)/],
+		["mute disable agent notifications", /^(configuration|setup|desktop|tui)($|#)/],
 	];
 	const missed = landmarks.filter(([q, want]) => !top(q).some((id) => want.test(id))).map(([q]) => `${q} → ${top(q).join(", ")}`);
 	assert.deepEqual(missed, []);
@@ -136,6 +138,8 @@ test("manual: chapters, chapter lookup, path traversal rejection, and lookUp", (
 
 	const hits = lookUp(manual, "schedule cron");
 	assert.ok(hits.some((h) => h.chapter === "events"));
+	const notifyHits = lookUp(manual, "mute autonomous agent notifications");
+	assert.ok(notifyHits.some((h) => h.chapter === "agents" && h.section === "agents#background-notifications"));
 	const row = lookUp(manual, "bashTimeoutSec").find((h) => h.row);
 	assert.ok(row, "named key row is found");
 	assert.ok(chapter(manual, row!.chapter)!.sections.some((x) => x.id === row!.section));

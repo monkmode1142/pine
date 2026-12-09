@@ -583,7 +583,7 @@ function General() {
 					<Field orientation="horizontal" data-find="question-cards">
 						<FieldContent>
 							<FieldLabel htmlFor={`${field}-question-cards`}>Answer questions with a card</FieldLabel>
-							<FieldDescription>When on, an agent's questions appear as interactive option cards inside the chat. When off, they show as plain text and you answer by typing.</FieldDescription>
+							<FieldDescription>When on, an agent's questions appear in a collapsible card above the input. When off, they show in full in the conversation and you answer by typing.</FieldDescription>
 						</FieldContent>
 						<Switch id={`${field}-question-cards`} checked={s.prefs.questionCards !== false} onCheckedChange={(questionCards) => void setPref({ questionCards })} />
 					</Field>
@@ -593,6 +593,13 @@ function General() {
 							<FieldDescription>When on, starting a new conversation in a git repository checks "As worktree" by default (and starts in a worktree when one agent is shown).</FieldDescription>
 						</FieldContent>
 						<Switch id={`${field}-worktree-by-default`} checked={s.prefs.worktreeByDefault !== false} onCheckedChange={(worktreeByDefault) => void setPref({ worktreeByDefault })} />
+					</Field>
+					<Field orientation="horizontal" data-find="worktree-nudges">
+						<FieldContent>
+							<FieldLabel htmlFor={`${field}-worktree-nudges`}>Suggest attaching worktrees</FieldLabel>
+							<FieldDescription>When on, shows a quiet one-line suggestion above the input if an Agent workspace conversation edits a git repository or creates a worktree.</FieldDescription>
+						</FieldContent>
+						<Switch id={`${field}-worktree-nudges`} checked={s.prefs.worktreeNudges !== false} onCheckedChange={(worktreeNudges) => void setPref({ worktreeNudges })} />
 					</Field>
 					<Field orientation="horizontal" data-find="notifications">
 						<FieldContent>
@@ -746,7 +753,8 @@ function SafetyPage() {
 			!(GENERAL_DEFAULT_KEYS as readonly string[]).includes(x.key) &&
 			!(TIMEOUT_KEYS as readonly string[]).includes(x.key) &&
 			x.key !== "defaults.search" &&
-			x.key !== "defaults.browser",
+			x.key !== "defaults.browser" &&
+			x.key !== "defaults.standardSkills",
 	);
 
 	return (
@@ -900,6 +908,7 @@ function AgentPage({ id, back }: { id: string; back: () => void }) {
 		setBusy(false);
 		if (!done) return;
 		store.flash(`Updated ${id}. The change applies from the next message on.${done.warnings.length ? ` Note: ${done.warnings.join("; ")}` : ""}`, done.warnings.length ? "warn" : "good", done.warnings.length ? 9000 : 3500);
+		if ("standardSkills" in change) changed();
 		detail.reload();
 		store.agents = await store.askAgents().catch(() => store.agents);
 		store.touch();
@@ -918,12 +927,29 @@ function AgentPage({ id, back }: { id: string; back: () => void }) {
 	const reasoningItems = REASONING.map((r) => ({ value: r, label: r }));
 	const scroll = now("scroll") ?? "top";
 	const scrollItems = SCROLLS.map((x) => ({ value: x.value, label: x.label }));
+	const notify = now("notify") !== false;
+	const setNotify = (on: boolean) => {
+		const { notify: omit, ...rest } = change;
+		setChange(on === (d.notify !== false) ? rest : { ...rest, notify: on });
+	};
 	const globalWait = SUBAGENT_WAITS.find((x) => x.value === (d.defaultSubagentWait ?? "agent"));
 	const ownWait = change.subagentWait === "default" ? "" : ((change.subagentWait as string | undefined) ?? d.subagentWait ?? "");
 	const waitItems = [{ value: "", label: `Use the global setting (${globalWait?.label})` }, ...SUBAGENT_WAITS.map((x) => ({ value: x.value, label: x.label }))];
 	const setWait = (v: string) => {
 		const { subagentWait: omit, ...rest } = change;
 		setChange((v || undefined) === d.subagentWait ? rest : { ...rest, subagentWait: v || "default" });
+	};
+	const globalStandard = d.defaultStandardSkills !== false;
+	const ownStandard = change.standardSkills === "default" ? "" : typeof change.standardSkills === "boolean" ? (change.standardSkills ? "on" : "off") : d.standardSkills === undefined ? "" : d.standardSkills ? "on" : "off";
+	const standardItems = [
+		{ value: "", label: `Use the global setting (${globalStandard ? "On" : "Off"})` },
+		{ value: "on", label: "On" },
+		{ value: "off", label: "Off" },
+	];
+	const setStandard = (v: string) => {
+		const { standardSkills: omit, ...rest } = change;
+		const next = v === "on" ? true : v === "off" ? false : undefined;
+		setChange(next === d.standardSkills ? rest : { ...rest, standardSkills: next ?? "default" });
 	};
 	const modeItems = MODES.map((m) => ({ value: m.value, label: m.label }));
 	const modeAbout = MODES.find((m) => m.value === mode)?.about;
@@ -975,7 +1001,7 @@ function AgentPage({ id, back }: { id: string; back: () => void }) {
 			<Choose row id={fieldId} items={items} value={value} onChange={onChange} />
 		</Control>
 	);
-	const overviewDirty = "model" in change || "thinking" in change || "mode" in change || "scroll" in change || "subagentWait" in change;
+	const overviewDirty = "model" in change || "thinking" in change || "mode" in change || "scroll" in change || "notify" in change || "subagentWait" in change || "standardSkills" in change;
 	const instructionsDirty = dirtyFiles.length > 0;
 	const permissionsDirty = "network" in change || "tools" in change || "delegates" in change || "listen" in change || "read" in change || "write" in change || "forget" in change;
 	const cleanupDirty = "cleanup" in change;
@@ -1037,6 +1063,24 @@ function AgentPage({ id, back }: { id: string; back: () => void }) {
 									{select(`${field}-subagent-wait`, waitItems, ownWait, setWait)}
 								</Field>
 							)}
+							<Field orientation="responsive" data-find="agent-standard-skills">
+								<FieldContent className="min-w-0">
+									<FieldLabel htmlFor={`${field}-standard-skills`}>Standard skills</FieldLabel>
+									<FieldDescription>Load read-only skills from <code>~/.agents/skills</code> and from <code>.agents/skills</code> and <code>.claude/skills</code> in an opened project folder.</FieldDescription>
+								</FieldContent>
+								{select(`${field}-standard-skills`, standardItems, ownStandard, setStandard)}
+							</Field>
+							<Field orientation="horizontal" data-find="agent-notify">
+								<FieldContent className="min-w-0">
+									<FieldLabel htmlFor={`${field}-notify`}>Notifications</FieldLabel>
+									<FieldDescription>
+										{s.prefs.notify
+											? "Send a desktop notification when Pine is in the background and this agent finishes, stops, or needs your OK."
+											: "Send a desktop notification when Pine is in the background and this agent finishes, stops, or needs your OK. Desktop notifications are currently turned off in General settings."}
+									</FieldDescription>
+								</FieldContent>
+								<Switch id={`${field}-notify`} checked={notify} onCheckedChange={setNotify} />
+							</Field>
 						</SettingsRows>
 					</Section>
 					<Section data-find="agent-conversations" title="Conversations & workspace">
@@ -1382,6 +1426,7 @@ function Agents() {
 											{a.main ? <Badge variant="secondary">administers pine</Badge> : null}
 											{/* A mode is a fact, gray like the mode everywhere else; only bypass, where nothing asks, is marked. */}
 											<Badge variant={a.mode === "bypass" ? "destructive" : "secondary"}>{a.mode}</Badge>
+											{a.notify === false ? <Badge variant="outline">muted</Badge> : null}
 										</>}
 										description={a.description || "No description yet"}
 										actions={<ChevronRightIcon className="size-4 text-muted-foreground" />}
@@ -2769,7 +2814,7 @@ function SkillDialog({ draft, close, lockAgent }: { draft: SkillDraft; close: ()
 			<DialogContent showCloseButton={false} className="sm:max-w-3xl">
 				<DialogHeader>
 					<DialogTitle>{was ? was.name : "New skill"}</DialogTitle>
-					<DialogDescription>{managed ? "A saved checklist for a specific task. The agent always sees the “When to use it” summary and opens the full steps only when needed." : was?.fromExtension ? `This skill comes from the extension “${was.fromExtension}”. Update or remove that extension under Extensions to change it.` : was?.own ? `This skill lives in ${was.agent}'s own skill folder at ${tilde(was.dir)}, where ${was.agent} can edit it itself.` : was?.scope === "local" ? `This skill only exists in ${was.agent}'s chat “${was.session}”. Ask the agent in that chat if you want to change it.` : "This skill comes from a folder you added in pine.json. Edit the files directly in that folder."}</DialogDescription>
+					<DialogDescription>{managed ? "A saved checklist for a specific task. The agent always sees the “When to use it” summary and opens the full steps only when needed." : was?.fromExtension ? `This skill comes from the extension “${was.fromExtension}”. Update or remove that extension under Extensions to change it.` : was?.own ? `This skill lives in ${was.agent}'s own skill folder at ${tilde(was.dir)}, where ${was.agent} can edit it itself.` : was?.scope === "local" ? `This skill only exists in ${was.agent}'s chat “${was.session}”. Ask the agent in that chat if you want to change it.` : was?.standard ? `This skill comes from ~/.agents/skills at ${tilde(was.dir)} (read-only in Pine). Edit its files directly there, or disable standard skills under Settings › Skills.` : "This skill comes from a folder you added in pine.json. Edit the files directly in that folder."}</DialogDescription>
 				</DialogHeader>
 				<ScrollArea className="-mx-4 flex max-h-[65vh] min-w-0 wrap-break-word min-h-0 flex-col *:data-[slot=scroll-area-viewport]:scroll-fade">
 					<ScrollContent>
@@ -2783,7 +2828,7 @@ function SkillDialog({ draft, close, lockAgent }: { draft: SkillDraft; close: ()
 								{was || lockAgent ? (
 									<Field>
 										<FieldLabel htmlFor={`${field}-for`}>For</FieldLabel>
-										<Input id={`${field}-for`} disabled value={edit.agent ? (was?.session ? `${edit.agent}, in “${was.session}”` : edit.agent) : "all agents"} />
+										<Input id={`${field}-for`} disabled value={edit.agent ? (was?.session ? `${edit.agent}, in “${was.session}”` : edit.agent) : was?.agents?.length ? was.agents.join(", ") : "all agents"} />
 									</Field>
 								) : (
 									<ForField id={`${field}-for`} items={whom(s.agents)} value={edit.agent} onChange={(agent) => setEdit({ ...edit, agent })} />
@@ -2909,7 +2954,8 @@ function SkillList({ agent, workspace }: { agent?: string; workspace?: string })
 								title={<>
 										{x.name}
 										<OnlyIn session={x.session} />
-										{x.managed ? null : <Badge variant="secondary">{x.own ? "in a skill folder" : x.fromExtension ? `from ${x.fromExtension}` : "in your own folder"}</Badge>}
+										{x.managed ? null : <Badge variant="secondary">{x.own ? "in a skill folder" : x.fromExtension ? `from ${x.fromExtension}` : x.standard ? "~/.agents/skills" : "in your own folder"}</Badge>}
+										{x.scope === "global" && x.agents?.length ? <Badge variant="secondary">{x.agents.join(", ")}</Badge> : null}
 									</>}
 								description={short(x.description, 220)}
 								actions={<ChevronRightIcon className="size-4 text-muted-foreground" />}
@@ -2924,9 +2970,16 @@ function SkillList({ agent, workspace }: { agent?: string; workspace?: string })
 
 function Skills() {
 	useModel(LISTS);
+	const settings = useLoad(() => api.settings(), [LISTS.v]);
 	const skills = useLoad(() => api.skills(), [LISTS.v]);
+	const standardSetting = settings.data?.find((x) => x.key === "defaults.standardSkills");
 	return (
 		<Page title="Skills" lead="Reusable instructions and checklists your agents can follow again later. Tell an agent “make a skill of this”, or write one yourself here.">
+			<Section title="Standard skills" data-find="skills-standard" about="Shared read-only skills from ~/.agents/skills and from .agents/skills and .claude/skills inside an opened project folder.">
+				<SettingsRows>
+					{standardSetting ? <SettingRow s={standardSetting} reload={() => (settings.reload(), changed())} /> : settings.loading ? <FieldSkeleton data-setting-key="defaults.standardSkills" /> : null}
+				</SettingsRows>
+			</Section>
 			<SkillList />
 			<AgentsOwn own={ownBy(skills.data, (x) => x.agent, (x) => x.name)} find="skills" about="Skills that belong to just one agent. Click an agent to open its page." />
 		</Page>

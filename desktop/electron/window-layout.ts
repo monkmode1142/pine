@@ -1,6 +1,7 @@
 // Shared per-window layout, persistence snapshot, and cascading geometry helpers.
 // Pure TypeScript with no Electron or DOM runtime dependency so main, preload, renderer, and tests can share it.
 import { isQuotePart, type SentQuote } from "../../src/quotes.ts";
+import { readReferences, type SentReference } from "../../src/references.ts";
 import { cleanSaved, type Saved } from "../src/dock.ts";
 
 /** An attachment carried in an unsent draft when moving a tab to a new window. */
@@ -22,6 +23,7 @@ export interface WindowDraft {
 	draft: string;
 	attachments: WindowAttachment[];
 	quotes?: WindowQuote[];
+	references?: SentReference[];
 }
 
 /** Reference to an open chat conversation tab. */
@@ -611,10 +613,16 @@ function cleanDraft(raw: unknown): WindowDraft | undefined {
 			if (quotes.length >= MAX_DRAFT_QUOTES) break;
 		}
 	}
+	let references: SentReference[] | undefined;
+	if (Array.isArray(d.references)) {
+		const parsed = readReferences(d.references);
+		if (Array.isArray(parsed) && parsed.length) references = parsed;
+	}
 	return {
 		draft: d.draft,
 		attachments,
 		...(quotes !== undefined ? { quotes } : {}),
+		...(references !== undefined ? { references } : {}),
 	};
 }
 

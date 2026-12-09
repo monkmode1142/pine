@@ -6,7 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { promisify } from "node:util";
-import { cannotRun, harnessRoots, pickEffort, promptUsageOf, readAcp, sanitizeAcpSchema, stopText, systemDelta, toolsPrint } from "../src/acp.ts";
+import { cannotRun, harnessRoots, pickEffort, promptUsageOf, readAcp, resolveToolDeclarations, sanitizeAcpSchema, stopText, systemDelta, toolsPrint } from "../src/acp.ts";
 import { pineOwn } from "../src/actions.ts";
 import { bwrapArgs } from "../src/sandbox-linux.ts";
 import { checkPath, grantable, realish, rootsFor } from "../src/security.ts";
@@ -1735,6 +1735,108 @@ test("acp: idle timer does not kill harness while a released STILL_RUNNING tool 
 	const r2 = await h.pine.agents.wait(t2.id);
 	assert.equal(r2.status, "cancelled");
 	await until(() => h.pine.agents.acp.running().length === 0, 5000, "idle timer kills harness after cancelling a released tool");
+});
+
+test("resolveToolDeclarations passes { tools } without messages through onPayload", async () => {
+	const base = [{ name: "pine_sources", description: "short", parameters: { type: "object", properties: {}, additionalProperties: true } }] as any[];
+	assert.deepEqual(await resolveToolDeclarations(base, undefined, {} as any), base);
+	let seen: any;
+	const resolved = await resolveToolDeclarations(
+		base,
+		(payload) => {
+			seen = payload;
+			return {
+				tools: [
+					{
+						name: "pine_sources",
+						description: "expanded description",
+						input_schema: { type: "object", properties: { action: { type: "string", enum: ["subscribe"] } }, required: ["action"] },
+					},
+				],
+			};
+		},
+		{} as any,
+	);
+	assert.equal("messages" in seen, false, "synthetic payload omits messages so steady()/slotted() no-op");
+	assert.equal(resolved[0].description, "expanded description");
+	assert.deepEqual((resolved[0].parameters as any).required, ["action"]);
+	assert.deepEqual((resolved[0].parameters as any).properties.action.enum, ["subscribe"]);
+
+	// In-place mutation returning undefined is honored.
+	const mutated = await resolveToolDeclarations(
+		base,
+		(payload: any) => {
+			payload.tools[0].description = "mutated in place";
+		},
+		{} as any,
+	);
+	assert.equal(mutated[0].description, "mutated in place");
+
+	// Throwing hook falls back to raw tools and notifies onError.
+	let caught: unknown;
+	const fallback = await resolveToolDeclarations(
+		base,
+		() => {
+			throw new Error("boom");
+		},
+		{} as any,
+		(err) => {
+			caught = err;
+		},
+	);
+	assert.equal(fallback, base);
+	assert.match(String(caught), /boom/);
+});
+
+test("ACP tools/list exposes real family schemas instead of empty placeholders", { skip: skip ?? false }, async (t) => {
+	const script = `
+		const fs = require("node:fs");
+		const path = require("node:path");
+		const out = path.join(process.env.HOME, "tools-list.json");
+		let buf = "";
+		const send = (m) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...m }) + "\\n");
+		async function handle(m) {
+			if (m.method === "initialize") return { protocolVersion: 1, agentCapabilities: { mcpCapabilities: { http: true } } };
+			if (m.method === "session/new") {
+				const url = m.params.mcpServers[0].url;
+				const r = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} }) });
+				const j = await r.json();
+				fs.writeFileSync(out, JSON.stringify(j.result.tools));
+				return { sessionId: "s1", models: { currentModelId: "default", availableModels: [{ modelId: "default", name: "Default" }] } };
+			}
+			if (m.method === "session/prompt") {
+				send({ method: "session/update", params: { sessionId: "s1", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "ok" } } } });
+				return { stopReason: "end_turn" };
+			}
+		}
+		process.stdin.setEncoding("utf8");
+		process.stdin.on("data", (c) => {
+			buf += c;
+			for (let i = buf.indexOf("\\n"); i >= 0; i = buf.indexOf("\\n")) {
+				const line = buf.slice(0, i).trim(); buf = buf.slice(i + 1);
+				if (!line) continue;
+				const msg = JSON.parse(line);
+				if (msg.method) handle(msg).then((result) => msg.id != null && send({ id: msg.id, result: result ?? null }), (e) => msg.id != null && send({ id: msg.id, error: { code: -32603, message: String(e) } }));
+			}
+		});
+	`;
+	const files = {
+		"acp/acp.json": JSON.stringify({ harnesses: { schemaprobe: { name: "Schema Probe", dir: path.dirname(STANDIN), command: process.execPath, args: ["-e", script] } } }),
+	};
+	const h = await harness({ files, agents: { main: { agent: { model: "acp-schemaprobe/default" } } } });
+	t.after(() => h.close());
+	const task = h.pine.agents.submit({ agent: "main", session: "s", trust: "owner", prompt: "hi" });
+	const res = await h.pine.agents.wait(task.id);
+	assert.equal(res.status, "done", res.error ?? "expected done");
+	const listed = JSON.parse(fs.readFileSync(path.join(h.home, "acp", "schemaprobe", "home", "tools-list.json"), "utf8")) as Array<{ name: string; inputSchema: any }>;
+	const lists = listed.find((x) => x.name === "pine_list");
+	const sources = listed.find((x) => x.name === "pine_sources");
+	assert.ok(lists, "pine_list declared");
+	assert.ok(sources, "pine_sources declared");
+	assert.ok(lists.inputSchema.properties?.what, "pine_list has real 'what' property instead of empty {}");
+	assert.deepEqual(lists.inputSchema.required, ["what"]);
+	assert.ok(sources.inputSchema.properties?.action, "pine_sources has real 'action' property instead of empty {}");
+	assert.deepEqual(sources.inputSchema.required, ["action"]);
 });
 
 test("acp: tools/list strips regex pattern and patternProperties without touching properties named pattern or data keywords", { skip }, async (t) => {

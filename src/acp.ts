@@ -748,7 +748,9 @@ export class AcpHost {
 	/** The conversation's session: the one it has, or a new one that is handed the conversation so far. */
 	private async sessionFor(id: string, conv: Conversation, pi: string, model: Model<any>, context: TranscriptContext, options?: SimpleStreamOptions): Promise<Sess> {
 		const msgs = nonSystem(context.messages);
-		const tools = getCurrentTools(context.messages);
+		const tools = await resolveToolDeclarations(getCurrentTools(context.messages), options?.onPayload, model, (err) =>
+			this.log.warn(`ACP ${id}: onPayload failed while resolving tool schemas for ${conv.key}: ${err instanceof Error ? err.message : String(err)}`),
+		);
 		const toolsKey = toolsPrint(tools);
 		let sess = this.bySess.get(pi);
 		let resumeNote: SessionNote | undefined;
@@ -1847,6 +1849,52 @@ function printOf(msgs: Message[]): string {
 		.createHash("sha256")
 		.update(msgs.map((m) => `${m.role}:${(m as any).timestamp ?? ""}`).join("\n"))
 		.digest("base64url");
+}
+
+function isRecord(v: unknown): v is Record<string, unknown> {
+	return !!v && typeof v === "object" && !Array.isArray(v);
+}
+
+/**
+ * Run declared tools through pi's `before_provider_request` hook (`options.onPayload`) using a
+ * minimal `{ tools }` payload (no `messages`, so prompt-prefix/slot hooks are a no-op) so family
+ * router schemas (`src/catalogue.ts`) and shortened declarations reach ACP's `tools/list`.
+ */
+export async function resolveToolDeclarations(
+	tools: Tool[],
+	onPayload: SimpleStreamOptions["onPayload"],
+	model: Model<any>,
+	onError?: (err: unknown) => void,
+): Promise<Tool[]> {
+	if (!onPayload || !tools.length) return tools;
+	const payload = {
+		tools: tools.map((t) => ({
+			name: t.name,
+			description: t.description ?? "",
+			input_schema: { type: "object", ...(isRecord(t.parameters) ? t.parameters : {}) },
+		})),
+	};
+	let transformed: unknown;
+	try {
+		transformed = await onPayload(payload, model);
+	} catch (err) {
+		onError?.(err);
+		return tools;
+	}
+	const result = transformed === undefined ? payload : transformed;
+	const next = isRecord(result) && Array.isArray(result.tools) ? result.tools : undefined;
+	if (!next) return tools;
+	const out: Tool[] = [];
+	for (const d of next) {
+		if (!isRecord(d) || typeof d.name !== "string") continue;
+		const schema = isRecord(d.input_schema) ? d.input_schema : isRecord(d.parameters) ? d.parameters : undefined;
+		out.push({
+			name: d.name,
+			description: typeof d.description === "string" ? d.description : "",
+			parameters: (schema ?? { type: "object" }) as Tool["parameters"],
+		});
+	}
+	return out.length ? out : tools;
 }
 
 /** Fingerprint of what the bridge declares in `tools/list`: order-independent, sensitive to added, removed, or changed tool declarations. */

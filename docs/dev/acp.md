@@ -14,7 +14,7 @@ built this way is [ADR 0008](../adr/0008-acp-programs-as-models.md); the rule is
 | One process per program | `AcpHost.proc`/`start`: `sandboxArgv(..., network = true)` with `harnessRoots`, HOME its home, stopped after `idleMinutes` without a prompt, a held call, or a released tool still running |
 | A session per conversation | `sessionFor`: found by pi's `options.sessionId` (`AgentManager.acpConversation` looks the Live up); `session/new` with the conversation's folder as `cwd` (a name only: the sandbox does not open it) and the bridge as its one MCP server |
 | A step | `step`: new user words become `session/prompt`; results answer held calls; `consume` passes text and thinking on until a call (`toolUse`) or the end of the prompt |
-| The bridge | `serve`/`mcp`: one HTTP door on the loopback, `/mcp/<word>` per session, `tools/list` from `getCurrentTools`, `tools/call` held as a tool call of the step |
+| The bridge | `serve`/`mcp`: one HTTP door on the loopback, `/mcp/<word>` per session, `tools/list` from `getCurrentTools` resolved via `options.onPayload({ tools })` (no `messages`, so `steady()`/`slotted()` stay HTTP-only while `catalogue.ts` supplies real family schemas), `tools/call` held as a tool call of the step |
 | Install, remove, sign in | `src/acp-install.ts`, for `pine acp` and `/acp/*` in `src/http.ts` |
 
 ## Lining up two loops
@@ -44,7 +44,8 @@ What the program says goes into a queue (`Sess.queue`); a step reads from it. A 
   auto-compacts ACP conversations. Cumulative `usage_update.cost` is turned into per-step deltas so
   `getSessionStats().cost` matches the program's total across turns and resumes.
 
-pi's `onPayload` is not called: `steady()` and `slotted()` never see an ACP request.
+pi's `onPayload` is called with `{ tools }` only (no `messages`), so `catalogue.ts` resolves family
+schemas and shortened declarations while `steady()` and `slotted()` return early.
 
 ## The stand-in
 

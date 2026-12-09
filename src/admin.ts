@@ -36,6 +36,8 @@ export interface AgentChange {
 	initials?: string;
 	/** Where its conversations go in the Pine app when the owner sends a message: top or follow (`SCROLLS`); "default" is top. */
 	scroll?: string;
+	/** Whether UIs notify the owner when this agent finishes, stops, or needs input while unfocused (default true). */
+	notify?: boolean;
 	/** The whole new text of its instruction file (AGENTS.md in its workspace), whose first paragraph says what it is for. */
 	instructions?: string;
 	/** The whole new text of its SOUL.md: who it is, its character and tone. */
@@ -63,6 +65,8 @@ export interface AgentChange {
 	publish?: string[];
 	/** More instruction files read into its prompt (agent.json `context`): the whole new list, each from the root or from the agent's folder; an empty list takes them away. */
 	context?: string[];
+	/** Whether this agent loads standard skills from ~/.agents/skills and from an opened project folder (.agents/skills, .claude/skills); "default" or empty follows defaults.standardSkills. */
+	standardSkills?: boolean | string;
 	subagentWait?: string;
 	/**
 	 * What pine removes by itself for this agent, where that is to differ from pine's settings: any of
@@ -131,6 +135,11 @@ export function checkAgentChange(cfg: PineConfig, agent: AgentConfig, change: Ag
 		const next = none ? "top" : change.scroll;
 		lines.push(`when you send a message: ${scrollText(agent.scroll)} -> ${scrollText(next)}`);
 		steps.push((raw) => (none || next === "top" ? delete raw.scroll : (raw.scroll = next)));
+	}
+	if (change.notify !== undefined) {
+		if (typeof change.notify !== "boolean") throw new Error('"notify" must be true or false');
+		lines.push(`notifications: ${agent.notify ? "on" : "off"} -> ${change.notify ? "on" : "off"}`);
+		steps.push((raw) => (change.notify ? delete raw.notify : (raw.notify = false)));
 	}
 	if (change.model !== undefined) {
 		const none = change.model === "default" || change.model === "";
@@ -243,6 +252,18 @@ export function checkAgentChange(cfg: PineConfig, agent: AgentConfig, change: Ag
 			}
 			raw.subagents = raw.subagents === false ? { enabled: false } : raw.subagents && typeof raw.subagents === "object" ? raw.subagents : {};
 			raw.subagents.wait = change.subagentWait;
+		});
+	}
+	if (change.standardSkills !== undefined) {
+		const rawVal = typeof change.standardSkills === "string" ? change.standardSkills.trim().toLowerCase() : change.standardSkills;
+		const none = rawVal === "default" || rawVal === "";
+		const parsed = rawVal === true || rawVal === "true" || rawVal === "on" ? true : rawVal === false || rawVal === "false" || rawVal === "off" ? false : undefined;
+		if (!none && parsed === undefined) throw new Error(`"standardSkills" is on (true), off (false), or default (the setting defaults.standardSkills, now ${cfg.defaults.standardSkills ? "on" : "off"})`);
+		const was = `${agent.standardSkills ? "on" : "off"}${agent.ownStandardSkills !== undefined ? "" : " (the default)"}`;
+		lines.push(`standard skills: ${was} -> ${none ? `${cfg.defaults.standardSkills ? "on" : "off"} (the default)` : parsed ? "on" : "off"}`);
+		steps.push((raw) => {
+			if (none) delete raw.standardSkills;
+			else raw.standardSkills = parsed;
 		});
 	}
 	if (change.network !== undefined) {
@@ -384,7 +405,7 @@ export function checkAgentChange(cfg: PineConfig, agent: AgentConfig, change: Ag
 	// Its own tooling can be empty: then only what holds for all agents holds for it.
 	const tooling = change.tooling?.trim();
 	if (tooling !== undefined) lines.push(tooling ? `the agent's own defaults and preferences for tools (the agent's TOOLS.md) replaced by:\n${tooling.length > 1200 ? `${tooling.slice(0, 1200)}...` : tooling}` : "the agent's own defaults and preferences for tools (the agent's TOOLS.md) taken back: the file is emptied");
-	if (!lines.length) throw new Error("nothing to change: give at least one of description, color, initials, scroll, instructions, soul, tooling, model, thinking, mode, tools, delegates, network, read, write, forget, listen, context, subagentWait, cleanup");
+	if (!lines.length) throw new Error("nothing to change: give at least one of description, color, initials, scroll, notify, instructions, soul, tooling, model, thinking, mode, tools, delegates, network, read, write, forget, listen, context, standardSkills, subagentWait, cleanup");
 	return { lines, warnings, json: (raw) => steps.forEach((s) => s(raw)), instructions, soul, tooling };
 }
 
@@ -477,6 +498,12 @@ export function eraseAgent(cfg: PineConfig, store: { kv: Kv; tasks: TaskStore; b
 	// A worktree of one of its conversations stays in the owner's repository, which is not pine's to
 	// empty; `pine worktrees` (GET /worktrees) lists it as no conversation's.
 	for (const prefix of [...BY_CONVERSATION, "chrome"]) store.kv.forget(`${prefix}:${id}:`);
+	for (const key of store.kv.keys("refgrant:")) {
+		const list = store.kv.get<Array<{ agent: string; session: string }>>(key);
+		if (!Array.isArray(list) || !list.some((r) => r.agent === id)) continue;
+		const kept = list.filter((r) => r.agent !== id);
+		store.kv.set(key, kept.length ? kept : null);
+	}
 	for (const key of store.kv.keys("task-worktree:")) {
 		const tree = store.kv.get<{ path?: string; owner?: { agent: string; session: string } }>(key);
 		if (tree?.owner?.agent !== id) continue;
@@ -551,7 +578,7 @@ export function checkAgentId(cfg: PineConfig, id: string): void {
 }
 
 /** The prefixes of what pine stores per conversation as "<prefix>:<agent>:<conversation>". */
-const BY_CONVERSATION = ["taint", "keep", "folder", "group", "worktree", "todos", "design", "turns", "undone", "prefix", "note", "branch", "visited", "goal", "swarm", "bookmarks", "name", "model", "thinking", "mode", "chrome"];
+const BY_CONVERSATION = ["taint", "keep", "folder", "group", "worktree", "todos", "design", "turns", "undone", "prefix", "note", "branch", "visited", "goal", "swarm", "bookmarks", "name", "model", "thinking", "mode", "chrome", "refgrant"];
 
 /**
  * Give an agent another id, and with it everything that carries its name, so that nothing is
@@ -655,6 +682,11 @@ export function renameAgent(cfg: PineConfig, store: { kv: Kv; tasks: TaskStore; 
 			if ((prefix === "goal" || prefix === "swarm") && value && typeof value === "object") value.agent = to;
 			rekey(key, `${prefix}:${to}:${key.slice(prefix.length + from.length + 2)}`, value);
 		}
+	}
+	for (const key of kv.keys("refgrant:")) {
+		const list = kv.get<Array<{ agent: string; session: string }>>(key);
+		if (!Array.isArray(list) || !list.some((r) => r.agent === from)) continue;
+		kv.set(key, list.map((r) => (r.agent === from ? { ...r, agent: to } : r)));
 	}
 	for (const key of kv.keys("task-worktree:")) {
 		const tree = kv.get<{ owner?: { agent: string; session: string } }>(key);
@@ -1151,6 +1183,13 @@ export const SETTINGS: Record<string, Setting> = {
 		now: (c) => c.defaults.search ?? `not set (${c.search.brave ? "brave" : c.search.keenable ? "keenable" : "duckduckgo"})`,
 		live: true,
 	},
+	"defaults.standardSkills": {
+		title: "Load standard skills",
+		about: "When on (the default), agents also load read-only skills from ~/.agents/skills (shared across coding tools) and from .agents/skills and .claude/skills inside an opened project folder. Each agent can override this.",
+		kind: "boolean",
+		now: (c) => String(c.defaults.standardSkills),
+		live: true,
+	},
 	"defaults.subagentWait": {
 		title: "Wait for sub-agents",
 		about: "Whether an agent pauses to wait for helper sub-agents it starts, unless the agent sets its own rule.\nagent: the agent decides each time.\nalways: always waits until the helpers finish and return their answers.\nnever: keeps going right away and receives their answers together later as one message (still waits for task batches, git worktrees, swarms, and goals, where results are needed before moving on).",
@@ -1314,6 +1353,7 @@ export function applySetting(cfg: PineConfig, checked: { key: string; setting: S
 	// What an agent takes from the defaults when it does not say.
 	if (checked.key === "defaults.thinking") for (const a of Object.values(cfg.agents)) a.thinking = fresh.agents[a.id]?.thinking ?? a.thinking;
 	if (checked.key === "defaults.subagentWait") for (const a of Object.values(cfg.agents)) a.subagents.wait = fresh.agents[a.id]?.subagents.wait ?? a.subagents.wait;
+	if (checked.key === "defaults.standardSkills") for (const a of Object.values(cfg.agents)) Object.assign(a, { standardSkills: fresh.agents[a.id]?.standardSkills ?? a.standardSkills, ownStandardSkills: fresh.agents[a.id]?.ownStandardSkills });
 	if (checked.key === "limits.maxSubagents") for (const a of Object.values(cfg.agents)) a.subagents.maxParallel = fresh.agents[a.id]?.subagents.maxParallel ?? a.subagents.maxParallel;
 	if (checked.key === "defaults.mode") for (const a of Object.values(cfg.agents)) Object.assign(a, { mode: fresh.agents[a.id]?.mode ?? a.mode, level: fresh.agents[a.id]?.level ?? a.level, modeSet: fresh.agents[a.id]?.modeSet ?? a.modeSet });
 }

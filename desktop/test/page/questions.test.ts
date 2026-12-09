@@ -1,7 +1,7 @@
 // The questions an agent asks the owner (its `question` tool), without a window: which of a turn's
-// questions are open, what closes them, and what their inline card in the chat sends. The store
-// decides all of it (`openQuestions`, `shownQuestions`, `answerQuestions`, `cardAbove`); the card
-// only draws it (test/support/page.ts).
+// questions are open, what closes them, folding/unfolding their card above the composer, and what
+// their card sends. The store decides all of it (`openQuestions`, `shownQuestions`, `foldQuestions`,
+// `answerQuestions`, `cardAbove`); the card only draws it (test/support/page.ts).
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { MCP_STUB, mockMsg, textOf } from "../../../test/support/harness.ts";
@@ -43,10 +43,19 @@ test("the questions of a turn are one item in the order asked, and their card se
 	const turn = tab.items.filter((i) => i.t === "questions");
 	assert.equal(turn.length, 1);
 	assert.deepEqual(turn[0].asked.map((q) => (q.options ?? []).map((o) => o.label)), [["yes", "no"], ["top", "bottom"], []]);
-	// Their card renders inline in the chat (not docked above the composer), and the tab waits for the owner.
-	assert.equal(p.store.cardAbove(tab), undefined);
+	// Their card stands above the composer, and the tab waits for the owner.
+	assert.equal(p.store.cardAbove(tab), "questions");
 	assert.equal(p.store.shownQuestions(tab)?.task, turn[0].task);
 	assert.ok(p.store.waits(tab));
+	// Folding the card hides it above the composer while keeping the questions open and waiting, then unfolding brings it back.
+	p.store.foldQuestions(tab, true);
+	assert.equal(p.store.cardAbove(tab), undefined);
+	assert.equal(p.store.shownQuestions(tab), undefined);
+	assert.deepEqual(open(p), ["Which side?", "Which end?", "Anything else?"]);
+	assert.ok(p.store.waits(tab));
+	p.store.foldQuestions(tab, false);
+	assert.equal(p.store.cardAbove(tab), "questions");
+	assert.equal(p.store.shownQuestions(tab)?.task, turn[0].task);
 	// What the card sends (a line per question answered, the skipped one left out) goes as one message, and
 	// nothing of the composer's goes with it.
 	tab.draft = "half a thought";
@@ -115,7 +124,7 @@ test("open questions come back when the page is loaded anew, from the turn's rec
 	await p.until(() => p.tab().loaded, "the conversation to be read again");
 	assert.deepEqual(open(p), ["Which bin?"]);
 	assert.deepEqual(p.store.openQuestions(p.tab())!.asked[0].options?.map((o) => o.label), ["blue", "green"]);
-	assert.equal(p.store.cardAbove(p.tab()), undefined);
+	assert.equal(p.store.cardAbove(p.tab()), "questions");
 	assert.equal(p.store.shownQuestions(p.tab())?.asked[0].question, "Which bin?");
 	// Answered here, they stay closed after another load.
 	await p.store.submit(p.tab(), "the green one");
@@ -144,7 +153,7 @@ test("a message steered into the work before the agent asks leaves the questions
 	// The work answers the steered message after it asked, and ends.
 	await echoed(p, "the quick way please");
 	assert.deepEqual(open(p), ["Which road?"]);
-	assert.equal(p.store.cardAbove(tab), undefined);
+	assert.equal(p.store.cardAbove(tab), "questions");
 	assert.equal(p.store.shownQuestions(tab)?.asked[0].question, "Which road?");
 	p = await p.reload();
 	await p.until(() => p.tab().loaded, "the conversation to be read again");
@@ -222,7 +231,7 @@ test("with the questions' card turned off, questions are open without a card; tu
 	p.store.prefs = await (globalThis as any).window.pine.prefs({ questionCards: true });
 	p.store.touch();
 	assert.equal(p.prefs().questionCards, true);
-	assert.equal(p.store.cardAbove(tab), undefined);
+	assert.equal(p.store.cardAbove(tab), "questions");
 	assert.deepEqual((p.store.shownQuestions(tab)?.asked ?? []).map((q) => q.question), ["Which mug?"]);
 	// A typed message answers it either way.
 	await p.store.submit(tab, "the white one");
@@ -244,6 +253,6 @@ test("the page knows that a conversation with open questions has read outside co
 	// The page asks the daemon again when a turn ends: the card is told by this mark.
 	await p.until(() => p.store.taints.has(key), "the conversation's mark to reach the page");
 	assert.deepEqual(open(p), ["Which shelf?"]);
-	assert.equal(p.store.cardAbove(tab), undefined);
+	assert.equal(p.store.cardAbove(tab), "questions");
 	assert.equal(p.store.shownQuestions(tab)?.asked[0].question, "Which shelf?");
 });

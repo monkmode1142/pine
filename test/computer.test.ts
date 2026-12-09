@@ -376,6 +376,9 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
 		case "key":
 			note("key " + [...m.mods, m.key].join("+") + " to=" + m.pid + " front=" + front);
 			return ok();
+		case "glow":
+			if (flags.includes("log-glow")) note("glow pid=" + (m.pid ?? "") + (m.x !== undefined ? " " + m.x + "," + m.y : "") + " ms=" + m.ms);
+			return ok();
 		case "shot": {
 			if (!granted("screen")) return fail("screen");
 			if (flags.includes("after-shot-moved") && (!flags.includes("menu-open") || front === m.pid)) moved = true;
@@ -647,6 +650,43 @@ test("computer: a missing grant is said in plain words, with where to click, and
 	assert.match(await c.call("app_screenshot"), /^Picture of the whole screen/);
 
 	assert.match(grantText("accessibility", undefined, false), /switch on the app pine runs in \(the terminal app pine was started from\)\./);
+});
+
+test("computer: full-display steering glow fires on takeover and steering actions only, not on looks or quiet accessibility actions", async (t) => {
+	const c = fakeHelper(t, {}, "log-glow");
+	const glows = () => c.lines().filter((l) => l.startsWith("glow "));
+	// Read-only calls and quiet accessibility press/set_text do not take over mouse/keyboard -> no glow.
+	await c.call("apps");
+	await c.call("app_snapshot", { app: "TextEdit" });
+	await c.call("app_screenshot", { app: "TextEdit" });
+	await c.call("app_screenshot");
+	await c.call("app_press", { app: "TextEdit", ref: "e3" });
+	await c.call("app_set_text", { app: "TextEdit", ref: "e2", text: "Quiet" });
+	await c.call("app_menu", { app: "TextEdit" });
+	await c.call("app_menu", { app: "TextEdit", path: "File" });
+	// Refused calls (host app, wrong app at coordinates) never flash the glow.
+	await c.fails("app_type", { app: "Terminal", text: "no" });
+	assert.deepEqual(glows(), [], "no glow for looks, quiet AX actions, or refused calls");
+
+	// Takeover & steering calls light up the full-display glow.
+	await c.call("app_open", { app: "Calculator" });
+	assert.equal(glows().at(-1), "glow pid=400 ms=5500");
+	await c.call("app_menu", { app: "TextEdit", path: "File > Save" });
+	assert.equal(glows().at(-1), "glow pid=100 ms=5500");
+	// AX press fallback (e9 has no AXPress -> brings to front and clicks) lights up the glow at the click point.
+	await c.call("app_press", { app: "TextEdit", ref: "e9" });
+	assert.equal(glows().at(-1), "glow pid=100 400,200 ms=5500");
+	await c.call("app_screenshot", { app: "TextEdit" });
+	await c.call("app_click", { app: "TextEdit", x: 640, y: 400 });
+	assert.equal(glows().at(-1), "glow pid=100 420.3,250.3 ms=5500");
+	await c.call("app_drag", { app: "TextEdit", x: 100, y: 100, to_x: 300, to_y: 500 });
+	assert.equal(glows().at(-1), "glow pid=100 150.3,100.3 ms=5500");
+	await c.call("app_scroll", { app: "TextEdit", x: 640, y: 400, direction: "down" });
+	assert.equal(glows().at(-1), "glow pid=100 420.3,250.3 ms=5500");
+	await c.call("app_type", { app: "TextEdit", text: "Hello" });
+	assert.equal(glows().at(-1), "glow pid=100 ms=5550");
+	await c.call("app_key", { app: "TextEdit", keys: "cmd+s" });
+	assert.equal(glows().at(-1), "glow pid=100 ms=5500");
 });
 
 test("computer: a helper that is still being built, cannot be started, or dies says so and the next call starts anew", async (t) => {

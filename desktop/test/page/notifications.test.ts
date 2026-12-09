@@ -77,3 +77,57 @@ test("question notifications carry the question text and NO_REPLY turns stay sil
 	assert.ok(qBody.includes("Ship to production now?"), `expected question text, got: ${qBody}`);
 	assert.equal(qTab, tab.key);
 });
+
+test("per-agent notify suppresses notifications for muted agents while other agents still notify", async (t) => {
+	const p = await openPage({
+		agents: {
+			main: {},
+			autonomous: { agent: { notify: false, approve: ["bash"] } },
+		},
+	});
+	t.after(() => p.close());
+	p.store.focused = false;
+
+	// Defaults: main has notify true, autonomous has notify false.
+	assert.equal(p.store.agent("main")?.notify, true);
+	assert.equal(p.store.agent("autonomous")?.notify, false);
+
+	// Approval, question, and done turn for a muted agent stay silent.
+	await p.store.openTab("autonomous", "main");
+	const autoTab = p.tab();
+	await p.store.submit(
+		autoTab,
+		mockMsg(
+			[
+				{ tools: [{ name: "bash", args: { command: "echo bg-check" } }] },
+				{ tools: [{ name: "question", args: { header: "Check", question: "Need anything?" } }] },
+				{ text: "Autonomous run finished." },
+			],
+			"auto work ",
+		),
+	);
+	await p.until(() => p.store.asking !== undefined, "autonomous approval");
+	await p.store.decide(p.store.asking!, true);
+	await p.until(() => !autoTab.busy && p.answers(autoTab).length === 1, "autonomous turn to finish");
+	assert.equal(p.outside.filter((o) => o.what === "notify").length, 0, "muted agent must not emit approval, question, or done notifications");
+
+	// Meanwhile, main (notify: true) still sends notifications while unfocused.
+	const mainTab = p.store.tabs.find((x) => x.kind === "chat" && x.agent === "main")!;
+	await p.store.submit(mainTab, mockMsg([{ text: "Main finished." }], "main work "));
+	await p.until(() => !mainTab.busy && p.answers(mainTab).length === 1, "main turn to finish");
+	assert.equal(p.outside.filter((o) => o.what === "notify").length, 1, "unmuted agent should still notify");
+
+	// Toggling via store.notifyAgent updates immediately and persists to agent.json.
+	await p.store.notifyAgent("autonomous", true);
+	assert.equal(p.store.agent("autonomous")?.notify, true);
+	await p.store.submit(autoTab, mockMsg([{ text: "Now loud." }], "loud work "));
+	await p.until(() => !autoTab.busy && p.answers(autoTab).length === 2, "unmuted autonomous turn to finish");
+	assert.equal(p.outside.filter((o) => o.what === "notify").length, 2, "turning notifications back on should resume notifications");
+
+	await p.store.notifyAgent("main", false);
+	assert.equal(p.store.agent("main")?.notify, false);
+	await p.store.submit(mainTab, mockMsg([{ text: "Now muted." }], "muted main "));
+	await p.until(() => !mainTab.busy && p.answers(mainTab).length === 2, "muted main turn to finish");
+	assert.equal(p.outside.filter((o) => o.what === "notify").length, 2, "muting main should suppress subsequent notifications");
+});
+
