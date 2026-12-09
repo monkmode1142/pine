@@ -561,7 +561,7 @@ test("branchOf reports folder and worktree branches, copyText writes the clipboa
 	assert.equal(await p.store.copyText(wtTab.folder!, "Copied the path."), true);
 	assert.deepEqual(copied, [branch, wtTab.folder!]);
 
-	// Direct single-worktree action (from the header LocationMenu) merges without opening a picker.
+	// Direct single-worktree action (from the footer repo menu) merges without opening a picker.
 	gitIn(folder, "checkout", "--", "src/index.ts");
 	const tree = worktreeOf(wtTab)!.path;
 	fs.writeFileSync(path.join(tree, "DIRECT.md"), "direct\n");
@@ -570,7 +570,7 @@ test("branchOf reports folder and worktree branches, copyText writes the clipboa
 	const info = (await p.api.worktree("main", wtTab.session)).worktree!;
 	assert.equal(info.ahead, 1);
 	await p.store.runWorktreeAction("main", wtTab.session, info, "merge", wtTab);
-	assert.equal(p.store.picker, undefined, "merging directly from the header menu opens no picker");
+	assert.equal(p.store.picker, undefined, "merging directly from the footer menu opens no picker");
 	assert.equal(fs.readFileSync(path.join(folder, "DIRECT.md"), "utf8"), "direct\n");
 });
 

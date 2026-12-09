@@ -2,6 +2,7 @@
 import { bridge, MEDIA_BASE } from "./bridge.ts";
 import type { ThemeEntry } from "./theme.ts";
 import type { SentQuote } from "../../src/quotes.ts";
+import type { SentReference } from "../../src/references.ts";
 import type { DesignFrameLayout, DesignPreset, DesignSelection, DesignState, DesignWorkspaceInfo } from "../../src/design.ts";
 import type { Bookmark, NewBookmark } from "../../src/bookmarks.ts";
 export interface GitPrBrief {
@@ -161,7 +162,7 @@ export interface Task {
 	error?: string;
 	parent?: number;
 	depth: number;
-	meta: { images?: unknown[]; label?: string; steered?: number; read?: number; compact?: boolean; compaction?: CompactionMeta; chain?: string[]; from?: { agent: string; session: string; label?: string }; stats?: Stats; trust?: string; quotes?: SentQuote[]; body?: string; /** The questions the turn asked its owner (`question`), in call order. */ asked?: AskedQuestion[] };
+	meta: { images?: unknown[]; label?: string; steered?: number; read?: number; compact?: boolean; compaction?: CompactionMeta; chain?: string[]; from?: { agent: string; session: string; label?: string }; stats?: Stats; trust?: string; quotes?: SentQuote[]; references?: SentReference[]; body?: string; /** The questions the turn asked its owner (`question`), in call order. */ asked?: AskedQuestion[] };
 }
 
 export interface TranscriptEntry {
@@ -186,6 +187,8 @@ export interface AgentInfo {
 	initials?: string;
 	/** Where its conversations go when the owner sends a message (`Scroll`). A pine older than it says nothing: top, as it did then. */
 	scroll?: Scroll;
+	/** Whether UIs send notifications when this agent finishes, stops, or needs input while unfocused. Omitted on older daemons (default true). */
+	notify?: boolean;
 	workspace: string;
 	model: string;
 	/** True when this agent has its own per-agent model override in agent.json rather than inheriting defaults.model. */
@@ -418,6 +421,7 @@ export interface UndoResult {
 	task: number;
 	prompt: string;
 	quotes?: SentQuote[];
+	references?: SentReference[];
 	body?: string;
 	stopped: number;
 	waiting?: boolean;
@@ -428,7 +432,7 @@ export interface UndoResult {
 	/** Going back to an earlier message (`to`): how many messages were taken back, it and every later one. */
 	taken?: number;
 	/** Later messages that still waited their turn and were withdrawn with it, oldest first: nothing brings them back but the owner. */
-	withdrawn?: Array<{ prompt: string; quotes?: SentQuote[]; body?: string }>;
+	withdrawn?: Array<{ prompt: string; quotes?: SentQuote[]; references?: SentReference[]; body?: string }>;
 }
 
 export interface WithdrawResult {
@@ -436,6 +440,7 @@ export interface WithdrawResult {
 	task?: number;
 	prompt?: string;
 	quotes?: SentQuote[];
+	references?: SentReference[];
 	body?: string;
 	steered?: number;
 }
@@ -498,6 +503,7 @@ export interface AgentDetail {
 	color?: string;
 	initials?: string;
 	scroll?: Scroll;
+	notify?: boolean;
 	workspace: string;
 	designsDir?: string;
 	dir: string;
@@ -515,6 +521,8 @@ export interface AgentDetail {
 	subagents?: boolean;
 	subagentWait?: SubagentWait;
 	defaultSubagentWait?: SubagentWait;
+	standardSkills?: boolean;
+	defaultStandardSkills?: boolean;
 	network: boolean;
 	read: string[];
 	write: string[];
@@ -602,6 +610,12 @@ export interface Skill {
 	managed: boolean;
 	/** In a skill folder of the agent's: a file in the agent's workspace, which the agent edits itself. */
 	own?: boolean;
+	/** Loaded from ~/.agents/skills. */
+	standard?: boolean;
+	/** Loaded from .agents/skills or .claude/skills in an opened project folder. */
+	project?: boolean;
+	/** When set on a global skill, only these agents currently load it. */
+	agents?: string[];
 	folder?: string;
 	/** The installed extension that brought this skill. */
 	fromExtension?: string;
@@ -916,6 +930,20 @@ export interface ManualHit {
 	row: boolean;
 }
 
+export interface WorktreeNudgeCandidate {
+	kind: "worktree" | "repo";
+	path: string;
+	repo: string;
+	label: string;
+	branch?: string;
+	pr?: { number: number; state: GitPrBrief["state"] };
+	at: number;
+}
+
+export interface WorktreeNudge {
+	candidates: WorktreeNudgeCandidate[];
+}
+
 export interface OpenConversation {
 	folder: { folder?: string; repo?: boolean; workspace: string };
 	model: { model?: string; override?: string; modelProblem?: string };
@@ -929,6 +957,7 @@ export interface OpenConversation {
 	programs: Program[];
 	boards: BoardBrief[];
 	design?: DesignState;
+	nudge?: WorktreeNudge | null;
 }
 
 export const api = {
@@ -1065,7 +1094,7 @@ export const api = {
 	taskRecord: (task: number) => get<Task>(`/tasks/${task}`),
 	// `via`: the answer is read in this app, where a shell code block has a Run button; the agent is told so. The button runs it
 	// in a terminal of this computer, so an agent of another machine's pine is not told (`runs`: false): it has no terminal here.
-	prompt: (agent: string, prompt: string, session: string, attachments?: Array<{ name: string; data: string }>, whenBusy: "steer" | "queue" = "steer", mentions?: string[], quotes?: SentQuote[], runs = true) => post<{ task: number; steered?: number }>(`${a(agent)}/prompt`, { prompt, session, wait: false, attachments, whenBusy, mentions, quotes, ...(runs ? { via: "app" } : {}) }),
+	prompt: (agent: string, prompt: string, session: string, attachments?: Array<{ name: string; data: string }>, whenBusy: "steer" | "queue" = "steer", mentions?: string[], quotes?: SentQuote[], runs = true, references?: SentReference[]) => post<{ task: number; steered?: number }>(`${a(agent)}/prompt`, { prompt, session, wait: false, attachments, whenBusy, mentions, quotes, ...(references?.length ? { references } : {}), ...(runs ? { via: "app" } : {}) }),
 	transcript: (task: number, full = false) => get<{ task: Task; entries: TranscriptEntry[] }>(`/tasks/${task}/transcript${full ? "?full=1" : ""}`),
 	cancel: (task: number) => post<{ cancelled: boolean }>(`/tasks/${task}/cancel`),
 	sendNow: (task: number) => post<{ sent: boolean }>(`/tasks/${task}/now`),
@@ -1097,6 +1126,9 @@ export const api = {
 		}
 	},
 	makeWorktree: (agent: string, session: string, name?: string, base?: string) => post<WorktreeMade>(`${a(agent)}/worktree`, { session, ...(name ? { name } : {}), ...(base ? { base } : {}) }),
+	adoptWorktree: (agent: string, session: string, path: string) => post<{ folder: string; branch: string; base: string; path: string; repo: string }>(`${a(agent)}/worktree/adopt`, { session, path }),
+	nudge: (agent: string, session: string) => get<{ nudge: WorktreeNudge | null }>(`${a(agent)}/nudge${s(session)}`),
+	dismissNudge: (agent: string, session: string, paths?: string[]) => post<{ ok: true }>(`${a(agent)}/nudge/dismiss`, { session, ...(paths?.length ? { paths } : {}) }),
 	mergeWorktree: (agent: string, session: string, how: "merge" | "squash" = "merge") => post<{ how: string; commit: string; commits: number; updated?: string }>(`${a(agent)}/worktree/merge`, { session, how }),
 	updateWorktree: (agent: string, session: string) => post<{ merged: number } | { conflicts: string[] }>(`${a(agent)}/worktree/update`, { session }),
 	discardWorktree: (agent: string, session: string, keepBranch = false) => post<{ folder?: string }>(`${a(agent)}/worktree/remove`, { session, keepBranch }),

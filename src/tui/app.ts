@@ -2439,7 +2439,7 @@ export class PineTui {
 		const n = (at ?? tab.asks.questions.length) + 1;
 		tab.asks.questions.push({ q, n, block: this.say(tab, questionText(q, n)) });
 		this.hintAsks(tab);
-		this.attention(`pine: ${tab.agent} has a question for you`);
+		this.attention(`pine: ${tab.agent} has a question for you`, tab.agent);
 	}
 
 	/** What the open questions say about answering them: a number only where one question with answers is open. */
@@ -2997,8 +2997,9 @@ export class PineTui {
 	 * and a notification through the terminal (OSC 9, which Ghostty, iTerm and others show as a
 	 * system notification). The text is pine's own; nothing an agent or a page wrote goes into it.
 	 */
-	private attention(text: string): void {
+	private attention(text: string, agent?: string): void {
 		if (!this.notify || this.focused || this.stopped) return;
+		if (agent && this.agents.find((a) => a.id === agent)?.notify === false) return;
 		this.opts.terminal.write(`\x07\x1b]9;${text.replace(/[\x00-\x1f\x7f\x80-\x9f]/g, " ").slice(0, 120)}\x1b\\`);
 	}
 
@@ -3760,7 +3761,7 @@ export class PineTui {
 				const tab = this.tabFor(p) ?? this.active;
 				const card = this.say(tab, `${c.yellow("⚠ approval needed")} ${c.bold(asText(p.tool))} ${c.gray(short(oneLine(asText(p.summary)), 120))}\n${c.gray(`  ${asText(p.why)} · ${p.inputs?.length ? "it needs something only you have: /approve opens the dialog to enter it" : `/approve${p.remember ? ", /approve always" : ""}`} or /deny`)}`);
 				tab.approvals.set(p.id, { card, req: p });
-				this.attention(`pine: ${tab.agent} needs your approval`);
+				this.attention(`pine: ${tab.agent} needs your approval`, typeof p.agent === "string" ? p.agent : tab.agent);
 				this.ask(tab, p);
 			} else if (e.topic === "approval/decided") {
 				for (const tab of this.tabs) {
@@ -3777,6 +3778,7 @@ export class PineTui {
 		}
 		if (e.topic === "pine/conversation") return void this.followed(p);
 		if (e.topic === "pine/settings") return void (p.key === "ui.toolCalls" && this.refreshToolCalls());
+		if (e.topic === "pine/agents") return void this.client.agents().then((a) => (this.agents = a)).catch(() => {});
 		// Something changed on a board: the pane reads it again while it shows the boards.
 		if (e.topic === "pine/board") return void (this.codeOpen && this.code.view === "board" && this.code.touch());
 		if (ns !== "agent") return;
@@ -4174,7 +4176,7 @@ export class PineTui {
 				// What the turn left running is said at once, not at the next look.
 				tab.programsWatchUntil = Date.now() + 6000;
 				if (tab === this.active) void this.pollPrograms();
-				if (p.status !== "cancelled" && !tab.running.size) this.attention(`pine: ${tab.agent} ${p.status === "done" ? "is done" : "stopped with an error"}`);
+				if (p.status !== "cancelled" && !tab.running.size) this.attention(`pine: ${tab.agent} ${p.status === "done" ? "is done" : "stopped with an error"}`, tab.agent);
 				if (p.compact) {
 					if (p.status === "done") this.renderCompact(tab, p.task, p.text || "The earlier part of the conversation was summarised.", Boolean(p.compaction?.summary));
 					else if (p.status === "cancelled") this.say(tab, c.gray("■ stopped"));

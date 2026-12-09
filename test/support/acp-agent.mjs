@@ -114,7 +114,7 @@ async function turn(sess, params) {
 		if (step.promptUsage !== undefined) promptUsage = step.promptUsage;
 		if (step.list) {
 			const r = await mcp(sess, "tools/list", {});
-			record({ kind: "tools", names: r.tools.map((t) => t.name) });
+			record({ kind: "tools", names: r.tools.map((t) => t.name), ...(step.list === "full" ? { tools: r.tools } : {}) });
 		}
 		const calls = step.calls ?? (step.call ? [step] : []);
 		if (calls.length) {

@@ -751,7 +751,9 @@ export class AcpHost {
 	/** The conversation's session: the one it has, or a new one that is handed the conversation so far. */
 	private async sessionFor(id: string, conv: Conversation, pi: string, model: Model<any>, context: TranscriptContext, options?: SimpleStreamOptions): Promise<Sess> {
 		const msgs = nonSystem(context.messages);
-		const tools = getCurrentTools(context.messages);
+		const tools = await resolveToolDeclarations(getCurrentTools(context.messages), options?.onPayload, model, (err) =>
+			this.log.warn(`ACP ${id}: onPayload failed while resolving tool schemas for ${conv.key}: ${err instanceof Error ? err.message : String(err)}`),
+		);
 		const toolsKey = toolsPrint(tools);
 		let sess = this.bySess.get(pi);
 		let resumeNote: SessionNote | undefined;
@@ -786,6 +788,7 @@ export class AcpHost {
 				sess = undefined;
 			}
 		}
+		let resumed: SessionNote | undefined;
 		if (!sess) {
 			const proc = await this.proc(id);
 			const word = crypto.randomBytes(18).toString("base64url");
@@ -795,7 +798,6 @@ export class AcpHost {
 			// Its own home, not the conversation's folder: its sandbox closes that, and a program that checks its folder (Claude Code)
 			// refuses one it cannot read. pine's tools work in the conversation's folder, and the note before each message names it.
 			let created: any;
-			let resumed: SessionNote | undefined;
 			try {
 				const open = { cwd: this.sessionCwd(id, pi), mcpServers: [await this.bridgeFor(proc, word)], ...this.systemPrompt(proc, context), ...PLAIN };
 				// The session it had before a restart (or before the program was stopped when idle, or reopened for a tool-list change),
@@ -834,7 +836,6 @@ export class AcpHost {
 			if (resumed) {
 				sess.seen = resumed.seen;
 				sess.print = resumed.print;
-				if (resumed.context) sess.context = resumed.context;
 				if (resumed.cost) sess.cost = resumed.cost;
 				if (carryReleased) for (const [k, v] of carryReleased) sess.released.set(k, v);
 			}
@@ -853,6 +854,8 @@ export class AcpHost {
 			signal.addEventListener("abort", () => this.cancel(s), { once: true });
 		}
 		await this.choose(sess, model, options);
+		// Only restore a resumed session's context window when it belongs to the active target model.
+		if (resumed?.context && (model.id === DEFAULT_MODEL || resumed.model === model.id)) sess.context = resumed.context;
 		return sess;
 	}
 
@@ -890,9 +893,11 @@ export class AcpHost {
 			this.takeOptions(sess, r?.configOptions);
 			return true;
 		};
+		const prev = this.modelOf(sess);
 		if (model.id !== DEFAULT_MODEL && sess.model !== model.id && (await set("model", model.id))) {
 			sess.model = model.id;
 			sess.effort = undefined;
+			if (prev !== model.id) sess.context = undefined;
 		}
 		const want = options?.reasoning ?? "off";
 		const opt = sess.options.thought_level;
@@ -958,6 +963,8 @@ export class AcpHost {
 			sess.systemText = sysNow;
 			sess.systemPrint = hashText(sysNow);
 		}
+		// Learn the target model's window from sessions.json before this.note(sess) overwrites this session's entry.
+		const budget = before.length ? replayChars(this.knownWindow(sess.harness, this.modelOf(sess))) : undefined;
 		sess.seen = msgs.length;
 		sess.print = printOf(msgs);
 		this.note(sess);
@@ -968,7 +975,6 @@ export class AcpHost {
 				const canRecall = sess.tools.some((t) => t.name === "read_conversation" || t.name === "pine_conversations");
 				const sep = sess.conv.key.indexOf(":");
 				const recall = canRecall && sep >= 0 ? sess.conv.key.slice(sep + 1) : undefined;
-				const budget = replayChars(this.knownWindow(sess.harness, this.modelOf(sess)));
 				blocks.push({ type: "text", text: `[pine] You are taking up a conversation that began before this session. What was said, and which tools were called (their results are not repeated; call one again if you need what it returned):\n\n${transcript(before, budget, recall)}\n\n[pine] What follows is new.` });
 			}
 			for (const [, r] of results) blocks.push({ type: "text", text: `[pine] A result of a tool call of yours:\n${r.content.map((c) => (c.type === "text" ? c.text : "[a picture]")).join("\n")}` });
@@ -1677,7 +1683,7 @@ export class AcpHost {
 			case "ping":
 				return { result: {} };
 			case "tools/list":
-				return { result: { tools: sess.tools.map((t) => ({ name: t.name, description: t.description, inputSchema: { type: "object", ...(t.parameters as object) } })) } };
+				return { result: { tools: sess.tools.map((t) => ({ name: t.name, description: t.description, inputSchema: sanitizeAcpSchema({ type: "object", ...(t.parameters as object) }) })) } };
 			case "tools/call": {
 				const name = String(m.params?.name ?? "");
 				// Only what pi declared for this conversation: a session's tools are its registration (rule 4).
@@ -1830,6 +1836,44 @@ export function stopText(harness: string, name: string, reason: string, error?: 
 	return `${name} stopped: ${error ?? reason}`;
 }
 
+const SCHEMA_MAP_KEYS = new Set(["properties", "$defs", "definitions", "dependentSchemas"]);
+const SCHEMA_DATA_KEYS = new Set(["enum", "const", "default", "examples"]);
+
+/**
+ * Strip regex `pattern` and `patternProperties` keywords from a JSON Schema before advertising it over
+ * ACP `tools/list`. Strict Go/RE2 validators (such as Antigravity's toolbox builder) reject the entire
+ * toolbox if any single tool advertises an ECMAScript-only regex construct (lookaheads, `\uXXXX`,
+ * backreferences, etc.), while pi still validates `tool.parameters` against the full original schema
+ * when the tool is called.
+ */
+export function sanitizeAcpSchema(schema: unknown): unknown {
+	if (Array.isArray(schema)) return schema.map(sanitizeAcpSchema);
+	if (!schema || typeof schema !== "object") return schema;
+	const src = schema as Record<string, unknown>;
+	const out: Record<string, unknown> = {};
+	let droppedPatternProp = false;
+	for (const [k, v] of Object.entries(src)) {
+		if (k === "pattern" && typeof v === "string") continue;
+		if (k === "patternProperties" && v && typeof v === "object" && !Array.isArray(v)) {
+			droppedPatternProp = true;
+			continue;
+		}
+		if (SCHEMA_MAP_KEYS.has(k) && v && typeof v === "object" && !Array.isArray(v)) {
+			const mapped: Record<string, unknown> = {};
+			for (const [mk, mv] of Object.entries(v as Record<string, unknown>)) mapped[mk] = sanitizeAcpSchema(mv);
+			out[k] = mapped;
+			continue;
+		}
+		if (SCHEMA_DATA_KEYS.has(k)) {
+			out[k] = v;
+			continue;
+		}
+		out[k] = sanitizeAcpSchema(v);
+	}
+	if (droppedPatternProp && out.additionalProperties === false) delete out.additionalProperties;
+	return out;
+}
+
 const nonSystem = (messages: Message[]) => messages.filter((m) => m.role !== "system");
 
 /** The roles and times of messages: what changes when a conversation is taken back or branched, and nothing else. */
@@ -1838,6 +1882,52 @@ function printOf(msgs: Message[]): string {
 		.createHash("sha256")
 		.update(msgs.map((m) => `${m.role}:${(m as any).timestamp ?? ""}`).join("\n"))
 		.digest("base64url");
+}
+
+function isRecord(v: unknown): v is Record<string, unknown> {
+	return !!v && typeof v === "object" && !Array.isArray(v);
+}
+
+/**
+ * Run declared tools through pi's `before_provider_request` hook (`options.onPayload`) using a
+ * minimal `{ tools }` payload (no `messages`, so prompt-prefix/slot hooks are a no-op) so family
+ * router schemas (`src/catalogue.ts`) and shortened declarations reach ACP's `tools/list`.
+ */
+export async function resolveToolDeclarations(
+	tools: Tool[],
+	onPayload: SimpleStreamOptions["onPayload"],
+	model: Model<any>,
+	onError?: (err: unknown) => void,
+): Promise<Tool[]> {
+	if (!onPayload || !tools.length) return tools;
+	const payload = {
+		tools: tools.map((t) => ({
+			name: t.name,
+			description: t.description ?? "",
+			input_schema: { type: "object", ...(isRecord(t.parameters) ? t.parameters : {}) },
+		})),
+	};
+	let transformed: unknown;
+	try {
+		transformed = await onPayload(payload, model);
+	} catch (err) {
+		onError?.(err);
+		return tools;
+	}
+	const result = transformed === undefined ? payload : transformed;
+	const next = isRecord(result) && Array.isArray(result.tools) ? result.tools : undefined;
+	if (!next) return tools;
+	const out: Tool[] = [];
+	for (const d of next) {
+		if (!isRecord(d) || typeof d.name !== "string") continue;
+		const schema = isRecord(d.input_schema) ? d.input_schema : isRecord(d.parameters) ? d.parameters : undefined;
+		out.push({
+			name: d.name,
+			description: typeof d.description === "string" ? d.description : "",
+			parameters: (schema ?? { type: "object" }) as Tool["parameters"],
+		});
+	}
+	return out.length ? out : tools;
 }
 
 /** Fingerprint of what the bridge declares in `tools/list`: order-independent, sensitive to added, removed, or changed tool declarations. */

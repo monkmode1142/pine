@@ -111,7 +111,7 @@ Each family takes a selector key and that action's arguments. Most families use 
 | `pine_agents` | `action` | Main agent only: `create_agent`, `update_agent`, `rename_agent`, `remove_agent`, `workspace_files`, `clean_workspace`. |
 | `pine_settings` | `action` | All agents: `add_route`, `remove_route` (own routes). Main agent also gets `set_setting`, `add_decision_model`, `remove_decision_model`, `add_model_server`, `remove_model_server`, `add_model`, `configure_model`, `remove_model`, `sign_in`, `sign_out`. |
 | `pine_board` | `action` | `board_read`, `board_post`, `board_claim`, `board_done`, `board_answer`, `board_remove` ([boards.md](boards.md)). |
-| `pine_other` | `action` | `request_access`, `give_files`, `cleanup`, `release_files`, `stop_program`, `remove_worktree`, `state_get`, `state_set`. |
+| `pine_other` | `action` | `request_access`, `give_files`, `cleanup`, `release_files`, `set_notifications`, `stop_program`, `remove_worktree`, `state_get`, `state_set`. |
 | `pine_conversations` | `action` | All agents: `read_conversation`, `ask_conversation`. Main agent also gets `set_conversation`, `remove_conversation`, `rename_group`, `remove_group`. |
 | `browser` (and other MCP servers) | `tool` / `action` | One family per MCP server, named after the server (`mcp_<name>` if reserved). `browser` uses `tool` (e.g. `tool: "browser_navigate"`). |
 
@@ -268,6 +268,7 @@ Owner conversations (not sub-agents or untrusted runs) can inspect or message ex
   - **Deadlocks & depth:** wait cycles (`A` -> `B` -> `A`) are rejected immediately (reply directly or use `wait: false`). Chains stop at `limits.maxDelegationDepth` (`3`). Self-messaging is rejected.
   - **Mode boundaries:** a stricter-mode caller (`manual` or `safe`) cannot message a wider-mode conversation (`auto` or `bypass`); use `read_conversation` or `delegate` instead.
   - **Taint & restricted sessions:** taint flows both ways (a tainted caller asks approval and taints the target; a tainted target taints the caller on reply). `~u` sessions and stricter-mode (`~`) threads cannot be messaged.
+- **Conversation references:** when you attach a conversation reference to a message (desktop composer or `references` in `POST /agents/<id>/prompt`), pine sends only the pointer (not the transcript) and grants that specific conversation read-only `read_conversation` access to that specific target conversation — even across agents not in `delegates`. The grant does not widen `ask_conversation`, does not carry to other conversations, persists across restarts, and is revoked when either conversation is removed. Taint still carries over when reading a tainted target; `~u` (incognito) and self-references are rejected.
 
 ## Sub-agents
 
@@ -326,6 +327,22 @@ Agents can attach own routes to readable `state/<key>` topics ([events.md](event
 
 A task's final text goes to its reply target (if any). Answering with exactly `NO_REPLY` or `SILENT` suppresses all display and delivery. Failed tasks report `<agent> could not finish: …` to the reply target; cancelled tasks send nothing.
 
+## Background notifications
+
+Each agent has a `notify` setting in `agent.json` (default `true`, so existing homes keep notifications on unchanged). It controls whether the Pine app (desktop, web, mobile) and terminal UI send **background/unfocused alerts** (OS notifications and terminal bell/OSC 9) when that agent finishes a turn, fails, asks a question, or requests approval while Pine is not focused.
+
+**When to turn them off (`notify: false`) vs. keep them on (`notify: true`):**
+
+- **Turn off (`false`)** for autonomous or background agents that already reach the owner through their own channel (Telegram, Slack, Discord, Matrix, email, webhooks) or run quietly on schedules/events and should not double-notify or buzz Pine on every turn.
+- **Keep on (`true`, default)** for interactive agents the owner chats with directly in the Pine app or terminal UI, where unfocused alerts signal that a task finished, failed, or needs input.
+- **Difference from `NO_REPLY` / `SILENT`:** `NO_REPLY` and `SILENT` suppress one turn's output and delivery everywhere. Setting `notify: false` keeps conversation history, unread badges, in-app dialogs, and external channel messages working normally — it only mutes Pine's unfocused OS/terminal alerts for that agent.
+
+| Who | How |
+|---|---|
+| Agent (for itself) | `set_notifications` (`pine_other`): pass `enabled: false` to mute or `enabled: true` to turn back on; omit `enabled` to check current state. Applies immediately in clean non-`manual` owner turns; asks confirmation in `manual` mode or after outside content ([setup.md](setup.md)). |
+| Main agent (for any agent) | `create_agent` (`notify: false`) or `update_agent` (`notify: false \| true`). |
+| Owner | Pine app sidebar agent menu (**Mute Notifications** / **Turn On Notifications**), **Settings > Agents > [agent] > Overview > Notifications**, `pine agent add` / `pine agent update <id>` (`--no-notify` / `--notify`), Control API (`POST /agents` / `POST /agents/<id>/update`), or `"notify": false` in `agents/<id>/agent.json`. |
+
 ## Skills
 
 A skill is a folder with a `SKILL.md` containing YAML frontmatter (`name`, `description`, optional `argument-hint`, optional `disable-model-invocation: true`) and Markdown steps, with any referenced files beside it.
@@ -341,6 +358,8 @@ A skill is a folder with a `SKILL.md` containing YAML frontmatter (`name`, `desc
 | `remove_skill` | By `name` (deletes managed skill) or `folder` (unregisters folder; files remain) | — | Managed skills cannot overwrite/remove owner-configured `skills` entries or other scopes. |
 
 **By hand:** drop `<name>/SKILL.md` into `~/.pine/skills/` (all agents) or `~/.pine/agents/<id>/skills/` (one agent), or list external directories under `skills` in `pine.json` / `agent.json` (read-only unless inside the agent's workspace).
+
+**Standard skills (`defaults.standardSkills`, default `true`):** pine also loads read-only skills from `~/.agents/skills` (supporting top-level symlinked skill directories whose targets stay outside pine's home, pine's code, and agent workspaces) and from `.agents/skills` and `.claude/skills` inside a conversation's opened project folder (intra-folder symlinks only; `.pi/extensions`, `.pi/settings.json`, and parent directories stay ignored unless `trustWorkspace: true`). Precedence on name collision: conversation local -> project folder (`.agents/skills` before `.claude/skills`) -> agent -> global -> `~/.agents/skills`. Disable globally via `defaults.standardSkills: false` (Settings > Skills) or per agent via `standardSkills` in `agent.json` / `update_agent` / `--standard-skills`.
 
 **Limits:** `name` matches `[a-z0-9]+(-[a-z0-9]+)*`, ≤ 64 chars (`pine` reserved); `description` ≤ 1,024 chars; `instructions` ≤ 40,000 chars; copied `files` ≤ 2,000 files and ≤ 256 MB, no symlinks (`.git` and `node_modules` skipped). List via `pine skills` or the `skills` action.
 

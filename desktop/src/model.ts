@@ -8,14 +8,15 @@
 import type { ToolCallsMode } from "./work-runs.ts";
 import { useEffect, useRef, useSyncExternalStore } from "react";
 import { toast } from "@/components/ui/toast";
-import { type AgentDetail, type AgentInfo, api, type CompactionMeta, type Notice, type Approval, type AskedQuestion, type Conversation, type CostUse, type GitBrief, type GitPrBrief, type GitStackBrief, type GoalInfo, type RepoBranches, type SwarmInfo, type GroupList, media, type WorktreeInfo, type WorktreeMade, type BoardBrief, type PineEvent, type Program, type QueuedTask, type Quota, type Skill, type Stats, type Task, type Todo, type TranscriptEntry } from "./api.ts";
+import { type AgentDetail, type AgentInfo, api, type CompactionMeta, type Notice, type Approval, type AskedQuestion, type Conversation, type CostUse, type GitBrief, type GitPrBrief, type GitStackBrief, type GoalInfo, type RepoBranches, type SwarmInfo, type GroupList, media, type WorktreeInfo, type WorktreeMade, type WorktreeNudge, type BoardBrief, type PineEvent, type Program, type QueuedTask, type Quota, type Skill, type Stats, type Task, type Todo, type TranscriptEntry } from "./api.ts";
 import { bridge, type AppState, type ChromeLayout, type NotifyOptions, type Prefs, type ServiceState, type SidebarLayout, type Update, type WindowAppearance, type WindowAppearanceSupport, type WindowDraft, type WindowLayout, type WindowTabRef, type WindowWidths } from "./bridge.ts";
 import { formatApprovalNotification, formatDoneNotification, formatQuestionNotification } from "../electron/notifications.ts";
 import { cleanAppearance, isTranslucentMaterial } from "../electron/window-appearance.ts";
 import { cleanEnvSidebar, isCodeView, isNonChatTab, sidebarOf, type ActiveTabRef, type CodeViewName, type DockItem, type EnvSidebar, type NonChatTab } from "../electron/window-layout.ts";
-import { addPrinted, baseName, childKind, errText, eventBody, isConversationTurn, isGoalRound, learnHome, localAddress, MODES, oneLine, parseCompactionTokens, plural, short, shortcut, type Speed, speedOf, speedText, taskSummary, threadFrom, tilde, took, undoLines } from "./text.ts";
+import { addPrinted, baseName, childKind, errText, eventBody, eventLabel, isConversationTurn, isGoalRound, learnHome, localAddress, MODES, oneLine, parseCompactionTokens, plural, short, shortcut, type Speed, speedOf, speedText, taskSummary, threadFrom, tilde, took, undoLines } from "./text.ts";
 import { runnable } from "./runnable.ts";
 import { type QuoteSource, type SentQuote, withQuotes } from "../../src/quotes.ts";
+import { isUntrustedSession, MAX_REFERENCES, parseReferenceUrls, referenceUrl, sameReference, type SentReference, stripReferencesNote } from "../../src/references.ts";
 import { type DesignPin, type DesignSelection, type DesignState, EMPTY_DESIGN, formatDesignPinsForPrompt, sanitizeDesignState } from "../../src/design.ts";
 import { silent } from "../../src/silent.ts";
 import type { Bookmark, NewBookmark } from "../../src/bookmarks.ts";
@@ -137,12 +138,12 @@ export interface OwnerImage {
 
 export type Item = Base &
 	(
-		| { t: "user"; text: string; from?: string; files?: string[]; images?: OwnerImage[]; quotes?: SentQuote[]; /** The owner's message as a task, to branch from and to go back to. */ task?: number; /** When it was sent. */ at?: number; /** It was given to work that was running (`into`), as task `task`: when that work read it. */ steer?: Steer }
+		| { t: "user"; text: string; from?: string; files?: string[]; images?: OwnerImage[]; quotes?: SentQuote[]; references?: SentReference[]; /** The owner's message as a task, to branch from and to go back to. */ task?: number; /** When it was sent. */ at?: number; /** It was given to work that was running (`into`), as task `task`: when that work read it. */ steer?: Steer }
 		| { t: "answer"; task: number; agent: string; text: string; live: boolean; /** It arrived while the owner was looking at its conversation: its first sound plays by itself, once. */ arrived?: { heard: boolean } }
 		| { t: "work"; parts: Part[]; done: boolean; open?: boolean; startedAt: number; ms?: number }
 		| { t: "note"; tone: Tone; text: string; kind?: string; lines?: Array<{ text: string; tone?: Tone }>; /** What is behind the line, shown on a click (an undo's details). */ more?: string[]; action?: { label: string; /** What the button does, when its label alone does not say it. */ aria?: string; run: () => void } }
 		| { t: "compact"; task: number; status: "running" | "done" | "failed" | "cancelled"; text: string; summary?: string; tokensBefore?: number; tokensAfter?: number; /** True when a summary can be expanded (inline or fetched lazily via `/tasks/:id/transcript` for older compactions). */ hasSummary?: boolean; /** Set when a lazy fetch found no stored summary on disk. */ missing?: boolean; error?: string }
-		| { t: "event"; label: string; body: string; /** A note of pine's to the agent (`notify`): what it reports, never the owner's words. */ pine?: boolean }
+		| { t: "event"; label: string; body: string; /** A note of pine's to the agent (`notify`): what it reports, never the owner's words. */ pine?: boolean; /** Arrived while another turn was running and steered into it. */ steered?: boolean; /** When the event arrived (ms). */ at?: number }
 		/** A message was not answered because the agent has no model that answers (`ModelNotice`). */
 		| { t: "model"; agent: string }
 		| { t: "approval"; req: Approval; state: "open" | "allowed" | "denied" | "gone"; by?: string; always?: boolean; /** What the owner answered a question with here, for the line it folds into. */ answer?: string }
@@ -179,7 +180,23 @@ export interface Attachment {
 /** How an attached file is named as a callout in a message: `@foo.png`, or quoted when the name holds whitespace. */
 export const attachmentMention = (name: string): string => (/\s/.test(name) ? `@"${name}"` : `@${name}`);
 
-export type { Bookmark, QuoteSource, SentQuote };
+export type { Bookmark, QuoteSource, SentQuote, SentReference };
+
+export interface ReferencePreview {
+	loading?: boolean;
+	text?: string;
+	last?: number;
+	missing?: boolean;
+}
+
+export interface ReferenceCandidate {
+	agent: string;
+	session: string;
+	title: string;
+	group?: string;
+	last: number;
+	untrusted: boolean;
+}
 
 /**
  * Whether an event's message is one this tab sent: events carry a message's first 2000 characters
@@ -205,6 +222,7 @@ export interface Stash {
 	draft: string;
 	attachments: Attachment[];
 	quotes: Quote[];
+	references: SentReference[];
 }
 
 let stashIds = 0;
@@ -213,7 +231,13 @@ let stashIds = 0;
  * What the owner wrote, as it is shown: quotes apart from what was typed after them, and where pine put a
  * frame of its own around the owner's words (the first message of a goal or a swarm), those words alone.
  */
-const ownerText = (p: { prompt?: unknown; quotes?: unknown; body?: unknown }): { text: string; quotes?: SentQuote[] } => (Array.isArray(p.quotes) && p.quotes.length ? { text: String(p.body ?? ""), quotes: p.quotes as SentQuote[] } : { text: String(typeof p.body === "string" ? p.body : (p.prompt ?? "")) });
+const ownerText = (p: { prompt?: unknown; quotes?: unknown; references?: unknown; body?: unknown }): { text: string; quotes?: SentQuote[]; references?: SentReference[] } => {
+	const refs = Array.isArray(p.references) && p.references.length ? (p.references as SentReference[]) : undefined;
+	const base = Array.isArray(p.quotes) && p.quotes.length
+		? { text: stripReferencesNote(String(p.body ?? "")), quotes: p.quotes as SentQuote[] }
+		: { text: stripReferencesNote(String(typeof p.body === "string" ? p.body : (p.prompt ?? ""))) };
+	return refs ? { ...base, references: refs } : base;
+};
 
 /** The name of a picture attached to a task, stripped of pine's inbox timestamp prefix where it came from inbox/. */
 const imageName = (img: unknown, fallback: string): string => {
@@ -364,6 +388,8 @@ export class Tab extends Model {
 	children = new Map<number, { agent: string; kind: string; label: string; running: boolean; part?: Extract<Part, { p: "child" }>; calls: Set<string> }>();
 	approvals = new Map<string, Of<"approval">>();
 	steps?: Of<"steps">;
+	/** The turn whose questions' card the owner folded away (the chevron in the card's corner, `FoldButton`). The page's alone, not kept. */
+	folded?: number;
 
 	unread = false;
 	startedAt = 0;
@@ -397,6 +423,8 @@ export class Tab extends Model {
 	mode?: AgentInfo["mode"];
 	/** The worktree it works in, if it has one: its branch, base, checkout path, and parent repository. */
 	worktree?: { branch: string; base: string; path: string; repo: string };
+	/** Passive worktree/repo nudge detected while this conversation is still in the agent's workspace. */
+	nudge?: WorktreeNudge;
 	/** Present while this chat tab is an unsent lazy draft (agent, folder, worktree, base branch, group, goal/swarm are editable in memory). */
 	draftSetup?: DraftSetup;
 	/** In-flight read-only Git branch probe for `draftSetup.folder`, awaited before first-prompt materialization. */
@@ -426,6 +454,7 @@ export class Tab extends Model {
 	draft = "";
 	attachments: Attachment[] = [];
 	quotes: Quote[] = [];
+	references: SentReference[] = [];
 	replying?: number;
 	bookmarks: Bookmark[] = [];
 	/** The conversation's live Design pane state (open artboards, selected element, pinned annotations). */
@@ -492,15 +521,34 @@ export class Tab extends Model {
 	}
 
 	get drafted(): boolean {
-		return !!(this.draft.trim() || this.attachments.length || this.quotes.length);
+		return !!(this.draft.trim() || this.attachments.length || this.quotes.length || this.references.length);
+	}
+
+	/** Add a referenced conversation chip to this tab's composer, rejecting self, untrusted (`~u`), duplicates, and over-limit additions. */
+	addReference(ref: SentReference): boolean {
+		if (this.kind !== "chat") return false;
+		if (ref.agent === this.agent && ref.session === this.session) return false;
+		if (isUntrustedSession(ref.session)) return false;
+		if (this.references.some((r) => sameReference(r, ref))) return false;
+		if (this.references.length >= MAX_REFERENCES) return false;
+		this.references.push({ ...ref });
+		this.touchDraft();
+		return true;
+	}
+
+	removeReference(agent: string, session: string): void {
+		const before = this.references.length;
+		this.references = this.references.filter((r) => !(r.agent === agent && r.session === session));
+		if (this.references.length !== before) this.touchDraft();
 	}
 
 	stash(): boolean {
 		if (!this.drafted) return false;
-		this.stashes.unshift({ id: ++stashIds, at: Date.now(), draft: this.draft, attachments: this.attachments, quotes: this.quotes });
+		this.stashes.unshift({ id: ++stashIds, at: Date.now(), draft: this.draft, attachments: this.attachments, quotes: this.quotes, references: this.references });
 		this.draft = "";
 		this.attachments = [];
 		this.quotes = [];
+		this.references = [];
 		this.replying = undefined;
 		this.touchDraft();
 		return true;
@@ -514,6 +562,7 @@ export class Tab extends Model {
 		this.draft = taken.draft;
 		this.attachments = taken.attachments;
 		this.quotes = taken.quotes;
+		this.references = taken.references ?? [];
 		this.touchDraft();
 	}
 
@@ -565,7 +614,7 @@ export class Tab extends Model {
 		this.items = [];
 		for (const live of [this.roots, this.running, this.queued, this.answers, this.streamed, this.tools, this.thoughts, this.children, this.approvals]) live.clear();
 		this.awaiting = [];
-		this.work = this.said = this.lastThought = this.steps = undefined;
+		this.work = this.said = this.lastThought = this.steps = this.folded = undefined;
 		this.thinking = false;
 	}
 }
@@ -583,11 +632,12 @@ let named = 0;
 const sessionName = () => `s${(named = Math.max(Date.now(), named + 1)).toString(36)}`;
 /** What a tab has not sent yet, to go with it into another window; nothing when it has nothing. */
 const draftOf = (tab: Tab): WindowDraft | undefined =>
-	tab.draft.trim() || tab.attachments.length || tab.quotes.length
+	tab.draft.trim() || tab.attachments.length || tab.quotes.length || tab.references.length
 		? {
 				draft: tab.draft,
 				attachments: tab.attachments.map((a) => ({ name: a.name, size: a.size, data: a.data, ...(a.preview ? { preview: a.preview } : {}) })),
 				...(tab.quotes.length ? { quotes: tab.quotes.map((q) => ({ ...q })) } : {}),
+				...(tab.references.length ? { references: tab.references.map((r) => ({ ...r })) } : {}),
 			}
 		: undefined;
 /** What a conversation is told when it moves into a worktree. */
@@ -654,7 +704,7 @@ const MAX_ENV_SIDEBARS_BYTES = 12_000;
 /** Per-environment sidebar configs kept in localStorage outside desktop Electron (`host ?? ""` -> `EnvSidebar`). */
 const storedEnvSidebars = (): Record<string, unknown> => localJson(ENV_SIDEBARS_KEY, {} as Record<string, unknown>, isPlainObject);
 
-type KeptDraft = { draft: string; attachments: Attachment[]; quotes: Quote[]; stashes?: Stash[] };
+type KeptDraft = { draft: string; attachments: Attachment[]; quotes: Quote[]; references?: SentReference[]; stashes?: Stash[] };
 
 /** The app as a whole. */
 export class Store extends Model {
@@ -675,7 +725,7 @@ export class Store extends Model {
 	private lostConnection = false;
 	/** Tabs whose connection dropped again while a catch-up was already in flight, so one more catch-up runs when it finishes. */
 	private catchUpAgain = new Set<Tab>();
-	prefs: Prefs = { keepRunning: false, hosts: [], notify: true, updates: true, questionCards: true, worktreeByDefault: true, sidebarLayout: "curved" };
+	prefs: Prefs = { keepRunning: false, hosts: [], notify: true, updates: true, questionCards: true, worktreeByDefault: true, worktreeNudges: true, sidebarLayout: "curved" };
 	/** The themes in the themes folder of pine's home, and the one in force (`ui.theme`, pmndre when none is chosen). */
 	themes: ThemeEntry[] = [];
 	/** Whether `refreshThemes` has answered once, read or not: Settings draws skeletons until then. */
@@ -859,6 +909,8 @@ export class Store extends Model {
 	opened = false;
 	/** Unsent composer drafts and stashes, kept per environment (`host ?? ""`) then conversation key (`agent:session`). */
 	private drafts = new Map<string, Map<string, KeptDraft>>();
+	private referencePreviews = new Map<string, ReferencePreview>();
+	private referencePreviewPending = new Set<string>();
 	/** Per-environment sidebar configurations (`host ?? ""` -> `EnvSidebar`), kept across environment switches. */
 	private envSidebars = new Map<string, EnvSidebar>();
 	/** The environment key (`host ?? ""`) currently loaded into this store, once initialized. */
@@ -967,7 +1019,7 @@ export class Store extends Model {
 		const kept = this.envDrafts(env);
 		for (const tab of this.tabs) {
 			if (tab.kind !== "chat") continue;
-			if (tab.drafted || tab.stashes.length) kept.set(tab.key, { draft: tab.draft, attachments: tab.attachments, quotes: tab.quotes, stashes: tab.stashes });
+			if (tab.drafted || tab.stashes.length) kept.set(tab.key, { draft: tab.draft, attachments: tab.attachments, quotes: tab.quotes, references: tab.references, stashes: tab.stashes });
 			else kept.delete(tab.key);
 		}
 	}
@@ -1335,6 +1387,14 @@ export class Store extends Model {
 		this.touch();
 	}
 
+	/** Whether desktop notifications are sent for an agent while the app is unfocused, set at once. */
+	async notifyAgent(id: string, notify: boolean): Promise<void> {
+		if (!(await this.attempt(() => api.updateAgent(id, { notify })))) return;
+		this.agents = await this.askAgents().catch(() => this.agents);
+		this.touch();
+		this.flash(notify ? `Notifications on for ${id}.` : `Notifications off for ${id}.`);
+	}
+
 	/** The update the app downloaded, installed: the app quits and comes back on the new version, with the pine it started. */
 	async installUpdate(): Promise<void> {
 		this.updateAsk = false;
@@ -1694,6 +1754,8 @@ export class Store extends Model {
 		this.updateWhenDone = false;
 		this.said = [];
 		this.titles = new Map();
+		this.referencePreviews.clear();
+		this.referencePreviewPending.clear();
 		this.titled = false;
 		this.themesRead = false;
 		this.browserChecked = false;
@@ -1929,6 +1991,7 @@ export class Store extends Model {
 							draft: initialDraft.draft,
 							attachments: initialDraft.attachments,
 							quotes: initialDraft.quotes ?? [],
+							references: initialDraft.references ?? [],
 						});
 					}
 					await this.openTab(initialTab.agent, initialTab.session, false, false);
@@ -2143,8 +2206,8 @@ export class Store extends Model {
 		if (this.service.status !== "ready") return;
 		const list = await this.askAgents().catch(() => undefined);
 		if (!list) return;
-		const was = this.agents.map((a) => `${a.id}|${a.description}|${a.color ?? ""}|${a.initials ?? ""}|${a.scroll ?? ""}|${a.model}|${a.ownModel ? 1 : 0}|${a.onboarded ? 1 : 0}|${a.mode}|${a.thinking}|${a.modelProblem ?? ""}`).join("\n");
-		const now = list.map((a) => `${a.id}|${a.description}|${a.color ?? ""}|${a.initials ?? ""}|${a.scroll ?? ""}|${a.model}|${a.ownModel ? 1 : 0}|${a.onboarded ? 1 : 0}|${a.mode}|${a.thinking}|${a.modelProblem ?? ""}`).join("\n");
+		const was = this.agents.map((a) => `${a.id}|${a.description}|${a.color ?? ""}|${a.initials ?? ""}|${a.scroll ?? ""}|${a.notify !== false ? 1 : 0}|${a.model}|${a.ownModel ? 1 : 0}|${a.onboarded ? 1 : 0}|${a.mode}|${a.thinking}|${a.modelProblem ?? ""}`).join("\n");
+		const now = list.map((a) => `${a.id}|${a.description}|${a.color ?? ""}|${a.initials ?? ""}|${a.scroll ?? ""}|${a.notify !== false ? 1 : 0}|${a.model}|${a.ownModel ? 1 : 0}|${a.onboarded ? 1 : 0}|${a.mode}|${a.thinking}|${a.modelProblem ?? ""}`).join("\n");
 		if (was === now) return;
 		const fresh = list.filter((a) => !this.agents.some((x) => x.id === a.id)).map((a) => a.id);
 		const gone = this.agents.filter((a) => !list.some((x) => x.id === a.id)).map((a) => a.id);
@@ -3616,10 +3679,12 @@ export class Store extends Model {
 
 	/**
 	 * Call for the owner while they are away from the app. The main process also suppresses any
-	 * notification while another Pine window is focused.
+	 * notification while another Pine window is focused. Suppressed for agents with notifications off.
 	 */
-	private attention(title: string, body: string, tab: Tab, options?: NotifyOptions): void {
+	private attention(title: string, body: string, tab: Tab, options?: NotifyOptions, agent?: string): void {
 		if (this.focused) return;
+		const who = agent ?? (tab.kind === "chat" || tab.kind === "task" ? tab.agent : undefined);
+		if (who && this.agent(who)?.notify === false) return;
 		void bridge.notify(title, body, tab.key, { groupId: tab.key, ...options });
 	}
 
@@ -4257,7 +4322,7 @@ export class Store extends Model {
 		}
 		const drafts = this.envDrafts();
 		const kept = drafts.get(tab.key);
-		if (kept) ((tab.draft = kept.draft), (tab.attachments = kept.attachments), (tab.quotes = kept.quotes), (tab.stashes = kept.stashes ?? []), drafts.delete(tab.key));
+		if (kept) ((tab.draft = kept.draft), (tab.attachments = kept.attachments), (tab.quotes = kept.quotes), (tab.references = kept.references ?? []), (tab.stashes = kept.stashes ?? []), drafts.delete(tab.key));
 		this.tabs.push(tab);
 		// When `fill(tab)` is about to run, it loads programs and boards in the single `/open` batch call.
 		const skipLiveFetch = fresh || filled;
@@ -4292,6 +4357,7 @@ export class Store extends Model {
 				if (opened.thinking) tab.reasoning = opened.thinking.override;
 				if (opened.mode) tab.mode = opened.mode.override;
 				tab.worktree = opened.worktree ? { branch: opened.worktree.branch, base: opened.worktree.base, path: opened.worktree.path, repo: opened.worktree.repo } : undefined;
+				tab.nudge = opened.nudge ?? undefined;
 				if (opened.goal) tab.goal = opened.goal;
 				if (opened.swarm) tab.swarm = opened.swarm;
 				tab.bookmarks = opened.bookmarks ?? [];
@@ -4314,10 +4380,11 @@ export class Store extends Model {
 			),
 		]);
 		if (!openedOk) {
-			const [folder, goal, tree, model, thinking, mode, swarm, bookmarks, todos] = await Promise.all([
+			const [folder, goal, tree, nudge, model, thinking, mode, swarm, bookmarks, todos] = await Promise.all([
 				api.folder(agent, session).catch(() => undefined),
 				api.goal(agent, session).catch(() => undefined),
 				api.worktree(agent, session).catch(() => undefined),
+				api.nudge(agent, session).catch(() => undefined),
 				api.sessionModel(agent, session).catch(() => undefined),
 				api.sessionThinking(agent, session).catch(() => undefined),
 				api.sessionMode(agent, session).catch(() => undefined),
@@ -4338,6 +4405,7 @@ export class Store extends Model {
 			if (thinking) tab.reasoning = thinking.override;
 			if (mode) tab.mode = mode.override;
 			if (tree) tab.worktree = tree.worktree ? { branch: tree.worktree.branch, base: tree.worktree.base, path: tree.worktree.path, repo: tree.worktree.repo } : undefined;
+			if (nudge) tab.nudge = nudge.nudge ?? undefined;
 			if (goal?.goal) tab.goal = goal.goal;
 			if (swarm?.swarm) tab.swarm = swarm.swarm;
 			tab.bookmarks = bookmarks;
@@ -4718,17 +4786,17 @@ export class Store extends Model {
 			});
 		}
 		const images = (t.meta?.images ?? []).map((img, i) => ({ name: imageName(img, `attached picture ${i + 1}`), url: media.task(t.id, i) }));
-		if (t.kind === "event" && t.meta?.label) {
-			tab.add({ t: "event", label: t.meta.label, body: eventBody(t.prompt), ...waits });
+		if (t.kind === "event") {
+			tab.add({ t: "event", label: eventLabel(t.meta?.label, t.prompt), body: eventBody(t.prompt), steered: t.meta?.steered !== undefined || undefined, at: t.created, ...waits });
 			for (const img of images) tab.add({ t: "media", kind: "image", ...img, ...waits });
 		} else if (isGoalRound(t.kind, t.meta?.label)) {
 			tab.note(`↻ ${t.meta.label}`, "muted", waits);
 			for (const img of images) tab.add({ t: "media", kind: "image", ...img, ...waits });
 		} else if (t.kind === "notify") {
-			tab.add({ ...pineNote(t.meta?.label, t.meta?.body), ...waits });
+			tab.add({ ...pineNote(t.meta?.label, t.meta?.body), steered: t.meta?.steered !== undefined || undefined, at: t.created, ...waits });
 			for (const img of images) tab.add({ t: "media", kind: "image", ...img, ...waits });
 		} else {
-			tab.add({ t: "user", ...ownerText({ prompt: t.prompt, quotes: t.meta?.quotes, body: t.meta?.body }), ...(images.length ? { images } : {}), from: t.kind === "prompt" ? undefined : t.kind === "thread" ? threadFrom(t.meta?.from, t.agent) : t.kind, task: t.kind === "prompt" && t.meta?.trust === "owner" && t.meta?.steered === undefined ? t.id : undefined, at: t.created, steer: t.meta?.steered === undefined ? undefined : { task: t.id, into: t.meta.steered, read: t.meta.read, at: t.created }, ...waits });
+			tab.add({ t: "user", ...ownerText({ prompt: t.prompt, quotes: t.meta?.quotes, references: t.meta?.references, body: t.meta?.body }), ...(images.length ? { images } : {}), from: t.kind === "prompt" ? undefined : t.kind === "thread" ? threadFrom(t.meta?.from, t.agent) : t.kind, task: t.kind === "prompt" && t.meta?.trust === "owner" && t.meta?.steered === undefined ? t.id : undefined, at: t.created, steer: t.meta?.steered === undefined ? undefined : { task: t.id, into: t.meta.steered, read: t.meta.read, at: t.created }, ...waits });
 		}
 		// It was read by work that was already running; the answer is that work's.
 		if (t.meta?.steered !== undefined) return;
@@ -4929,6 +4997,138 @@ export class Store extends Model {
 		this.touch();
 	}
 
+	/** Mark a dragged tab as dropped inside this window (e.g. onto a composer) so it is not torn off into a new window. */
+	markDrop(): void {
+		this.tookDrop = true;
+		this.endDrag();
+	}
+
+	/** Enrich a conversation reference with known title, group, and last activity, then attach it to `tab`. */
+	addReference(tab: Tab, ref: { agent: string; session: string; title?: string; group?: string; last?: number }): boolean {
+		const conv = this.conversations.get(ref.agent)?.find((c) => c.session === ref.session);
+		const title = ref.title?.trim() || (conv ? this.titleOf(ref.agent, ref.session) : ref.session);
+		const group = ref.group?.trim() || conv?.group;
+		const last = ref.last ?? conv?.last;
+		return tab.addReference({
+			agent: ref.agent,
+			session: ref.session,
+			...(title ? { title } : {}),
+			...(group ? { group } : {}),
+			...(last !== undefined ? { last } : {}),
+		});
+	}
+
+	addReferences(tab: Tab, refs: ReadonlyArray<{ agent: string; session: string; title?: string; group?: string; last?: number }>): number {
+		let added = 0;
+		for (const r of refs) if (this.addReference(tab, r)) added++;
+		return added;
+	}
+
+	/**
+	 * Handle pasted clipboard text in a composer: if it consists solely of `pine://conversation/...` URL(s),
+	 * add valid references as chips and return `true` so default text paste is prevented.
+	 */
+	pasteReferences(tab: Tab, text: string): boolean {
+		const parsed = parseReferenceUrls(text);
+		if (!parsed) return false;
+		const added = this.addReferences(tab, parsed);
+		if (!added) {
+			if (parsed.every((r) => isUntrustedSession(r.session))) this.flash("Incognito conversations cannot be referenced.", "warn", 4000);
+			else if (parsed.every((r) => r.agent === tab.agent && r.session === tab.session)) this.flash("A conversation cannot reference itself.", "muted", 3000);
+		}
+		return true;
+	}
+
+	async copyReference(agent: string, session: string): Promise<void> {
+		if (isUntrustedSession(session)) return;
+		await this.copyText(referenceUrl({ agent, session }), "Copied the reference link.");
+	}
+
+	referenceHere(refs: ReadonlyArray<{ agent: string; session: string }>): number {
+		const tab = this.active;
+		if (!tab || tab.kind !== "chat") return 0;
+		const added = this.addReferences(tab, refs);
+		if (added) this.ask_("focus-input");
+		return added;
+	}
+
+	/** Conversations available for `@` completion in `tab`, sorted recent-first (excluding self; `~u` marked untrusted). */
+	referenceCandidates(tab: Tab, query: string): ReferenceCandidate[] {
+		const q = query.trim().toLowerCase();
+		const out: ReferenceCandidate[] = [];
+		for (const [agent, list] of this.conversations) {
+			for (const c of list) {
+				if (agent === tab.agent && c.session === tab.session) continue;
+				const title = this.titleOf(agent, c.session);
+				if (q) {
+					const hit =
+						title.toLowerCase().includes(q) ||
+						c.session.toLowerCase().includes(q) ||
+						agent.toLowerCase().includes(q) ||
+						(c.group?.toLowerCase().includes(q) ?? false);
+					if (!hit) continue;
+				}
+				out.push({
+					agent,
+					session: c.session,
+					title,
+					...(c.group ? { group: c.group } : {}),
+					last: c.last,
+					untrusted: isUntrustedSession(c.session),
+				});
+			}
+		}
+		out.sort((a, b) => b.last - a.last || a.title.localeCompare(b.title));
+		return out;
+	}
+
+	referencePreview(agent: string, session: string): ReferencePreview | undefined {
+		return this.referencePreviews.get(`${agent}:${session}`);
+	}
+
+	async loadReferencePreview(agent: string, session: string): Promise<ReferencePreview> {
+		const key = `${agent}:${session}`;
+		const cached = this.referencePreviews.get(key);
+		if (cached && !cached.loading) return cached;
+		if (this.referencePreviewPending.has(key)) return cached ?? { loading: true };
+		this.referencePreviewPending.add(key);
+		this.referencePreviews.set(key, { loading: true });
+		this.touch();
+		try {
+			const tasks = await api.history(agent, session, 6);
+			const conv = this.conversations.get(agent)?.find((c) => c.session === session);
+			let text: string | undefined;
+			let last: number | undefined = conv?.last;
+			for (const t of tasks) {
+				if (!isConversationTurn(t)) continue;
+				const res = typeof t.result === "string" && t.result.trim() && !t.result.startsWith("steered into task #") ? t.result.trim() : "";
+				if (res) {
+					text = short(oneLine(res), 220);
+					last = t.finished ?? t.created ?? last;
+					break;
+				}
+				const saidText = stripReferencesNote(ownerSaid(t)).replace(/\n\n\[(?:your owner points at|files attached by your owner,)[\s\S]*$/m, "").trim();
+				if (saidText) {
+					text = short(oneLine(saidText), 220);
+					last = t.created ?? last;
+					break;
+				}
+			}
+			const preview: ReferencePreview = !conv && !tasks.length ? { missing: true } : { ...(text ? { text } : {}), ...(last !== undefined ? { last } : {}) };
+			this.referencePreviews.set(key, preview);
+			this.touch();
+			return preview;
+		} catch {
+			const conv = this.conversations.get(agent)?.find((c) => c.session === session);
+			const preview: ReferencePreview = conv ? { ...(conv.last ? { last: conv.last } : {}) } : { missing: true };
+			this.referencePreviews.set(key, preview);
+			this.touch();
+			return preview;
+		} finally {
+			this.referencePreviewPending.delete(key);
+		}
+	}
+
 	private dragTimer?: number;
 	/** The drag under way was let go on this window, which took it (App.tsx, `landed`). */
 	private tookDrop = false;
@@ -4955,9 +5155,9 @@ export class Store extends Model {
 		const draft = got.draft;
 		if (tab) {
 			// Open here already: the draft comes along only where this one has none.
-			if (draft && !(tab.draft.trim() || tab.attachments.length || tab.quotes.length)) ((tab.draft = draft.draft), (tab.attachments = draft.attachments), (tab.quotes = draft.quotes ?? []), tab.touch());
+			if (draft && !(tab.draft.trim() || tab.attachments.length || tab.quotes.length || tab.references.length)) ((tab.draft = draft.draft), (tab.attachments = draft.attachments), (tab.quotes = draft.quotes ?? []), (tab.references = draft.references ?? []), tab.touch());
 		} else {
-			if (draft) this.envDrafts().set(key, { draft: draft.draft, attachments: draft.attachments, quotes: draft.quotes ?? [] });
+			if (draft) this.envDrafts().set(key, { draft: draft.draft, attachments: draft.attachments, quotes: draft.quotes ?? [], references: draft.references ?? [] });
 			await this.openTab(agent, session, true, false);
 			tab = this.tabs.find((t) => t.kind === "chat" && t.key === key);
 			if (!tab) return;
@@ -5062,7 +5262,7 @@ export class Store extends Model {
 					this.placed.delete(tab.key);
 					continue;
 				}
-				if (tab.drafted || tab.stashes.length) this.envDrafts().set(tab.key, { draft: tab.draft, attachments: tab.attachments, quotes: tab.quotes, stashes: tab.stashes });
+				if (tab.drafted || tab.stashes.length) this.envDrafts().set(tab.key, { draft: tab.draft, attachments: tab.attachments, quotes: tab.quotes, references: tab.references, stashes: tab.stashes });
 				// The conversation's terminal ends with its last tab.
 				if (!this.tabs.some((t) => t.kind === "chat" && t.key === tab.key)) void bridge.termClose(tab.key).catch(() => {});
 				// What a conversation was subscribed to on its own ends when its tab closes (not for an agent's main one).
@@ -5102,7 +5302,7 @@ export class Store extends Model {
 		tab.approvals.set(req.id, tab.add({ t: "approval", req, state: "open" }));
 		if (fresh) {
 			const n = formatApprovalNotification(req, this.notificationContext(tab));
-			this.attention(n.title, n.body, tab, n.options);
+			this.attention(n.title, n.body, tab, n.options, req.agent);
 		}
 		tab.touch();
 		this.touch();
@@ -5554,6 +5754,7 @@ export class Store extends Model {
 					if (t.kind === "chat" && t.agent === agent && t.session === session) {
 						if (folder) ((t.folder = folder.folder), (t.repo = folder.repo));
 						if (tree) t.worktree = worktree;
+						if (t.folder || t.worktree) t.nudge = undefined;
 						t.codeTick++;
 						t.touch();
 					}
@@ -5571,6 +5772,41 @@ export class Store extends Model {
 		if (!made) return;
 		await this.followWorktree(tab.agent, tab.session);
 		tab.note(worktreeNote(made));
+	}
+
+	/** Refreshes the passive worktree/repo nudge for an unattached conversation. */
+	private async followNudge(agent: string, session: string): Promise<void> {
+		const showing = this.tabs.filter((t) => t.kind === "chat" && t.agent === agent && t.session === session);
+		if (!showing.length) return;
+		const res = await api.nudge(agent, session).catch(() => undefined);
+		if (!res) return;
+		for (const t of showing) {
+			t.nudge = res.nudge ?? undefined;
+			t.touch();
+		}
+	}
+
+	/** Attach an existing linked git worktree to this conversation. */
+	async adoptWorktree(tab: Tab, targetPath: string): Promise<void> {
+		if (tab.kind !== "chat" || tab.busy) return;
+		const adopted = await this.attempt(() => api.adoptWorktree(tab.agent, tab.session, targetPath));
+		if (!adopted) return;
+		for (const t of this.tabs) if (t.kind === "chat" && t.agent === tab.agent && t.session === tab.session) t.nudge = undefined;
+		await this.followWorktree(tab.agent, tab.session);
+		tab.note(`Attached worktree ${adopted.branch} (${tilde(adopted.path)}). Git diff, Code panel, and PR tracking are now linked to this conversation.`);
+	}
+
+	/** Dismiss the worktree/repo nudge for this conversation. */
+	async dismissNudge(tab: Tab, paths?: string[]): Promise<void> {
+		if (tab.kind !== "chat") return;
+		for (const t of this.tabs) {
+			if (t.kind === "chat" && t.agent === tab.agent && t.session === tab.session) {
+				t.nudge = undefined;
+				t.touch();
+			}
+		}
+		this.touch();
+		await api.dismissNudge(tab.agent, tab.session, paths).catch(() => undefined);
 	}
 
 	/** What can be done with a conversation's worktree: merge it, bring its base in, discard it; or make one. */
@@ -6269,7 +6505,7 @@ export class Store extends Model {
 		const pins = alone ? [] : tab.design.pins;
 		const designBlock = !alone && pins.length ? formatDesignPinsForPrompt(pins) : "";
 		const typed = [designBlock, typed0].filter(Boolean).join("\n\n");
-		if ((!typed && (alone || (!tab.quotes.length && !tab.attachments.length))) || tab.kind !== "chat") return;
+		if ((!typed && (alone || (!tab.quotes.length && !tab.attachments.length && !tab.references.length))) || tab.kind !== "chat") return;
 		// Board task draft: posts the first task directly to the agent's main board and opens it without creating a conversation.
 		if (tab.draftSetup?.loop === "board-task") {
 			if (!typed) return;
@@ -6342,8 +6578,10 @@ export class Store extends Model {
 		if (pins.length) void this.clearDesignPins(tab);
 		if (typed) tab.inputs.push(typed);
 		const quotes = alone ? [] : tab.quotes.splice(0);
+		const references = alone ? [] : tab.references.splice(0);
 		if (!alone) tab.replying = undefined;
 		const sent = quotes.length ? quotes.map((q): SentQuote => ({ text: q.text, source: q.source, ...(q.reply?.trim() ? { reply: q.reply.trim() } : {}) })) : undefined;
+		const sentRefs = references.length ? references.map((r): SentReference => ({ ...r })) : undefined;
 		const text = withQuotes(sent ?? [], typed);
 		const files = alone ? [] : tab.attachments.splice(0);
 		if (!alone && !draftCleared) {
@@ -6354,7 +6592,7 @@ export class Store extends Model {
 		const waits = tab.busy || tab.isQueued ? { waits: true as const } : {};
 		const otherFiles = files.filter((f) => !f.preview).map((f) => f.name);
 		const images = files.filter((f): f is Attachment & { preview: string } => Boolean(f.preview)).map((f) => ({ name: f.name, url: f.preview }));
-		const mine = tab.add({ t: "user", text: typed, ...(otherFiles.length ? { files: otherFiles } : {}), ...(images.length ? { images } : {}), quotes: sent, at: Date.now(), ...waits });
+		const mine = tab.add({ t: "user", text: typed, ...(otherFiles.length ? { files: otherFiles } : {}), ...(images.length ? { images } : {}), quotes: sent, ...(sentRefs ? { references: sentRefs } : {}), at: Date.now(), ...waits });
 		if (files.length) this.sentFiles.set(mine, files);
 		tab.awaiting.push(text);
 		const titleKey = `${tab.agent}:${tab.session}`;
@@ -6373,7 +6611,7 @@ export class Store extends Model {
 			const busy = tab.busy;
 			const attached = new Set(files.map((f) => f.name));
 			const mentions = [...typed.matchAll(/(?:^|\s)@([^\s@]+)/g)].map((m) => m[1]).filter((m) => !attached.has(m) && tab.files.has(m.split("#")[0]));
-			const { task, steered } = await api.prompt(tab.agent, typed, tab.session, files.length ? files.map((f) => ({ name: f.name, data: f.data })) : undefined, whenBusy, mentions.length ? mentions : undefined, sent, !this.remote);
+			const { task, steered } = await api.prompt(tab.agent, typed, tab.session, files.length ? files.map((f) => ({ name: f.name, data: f.data })) : undefined, whenBusy, mentions.length ? mentions : undefined, sent, !this.remote, sentRefs);
 			tab.roots.add(task);
 			// A sign-in's choice the owner folded away is set aside by what they wrote: it is closed without an answer, so that
 			// the agent goes on and reads the message, which was given to its work first (a message after it would wait for the choice).
@@ -6402,6 +6640,7 @@ export class Store extends Model {
 			tab.awaiting = tab.awaiting.filter((p) => p !== text);
 			tab.attachments.unshift(...files);
 			tab.quotes.unshift(...quotes);
+			tab.references.unshift(...references);
 			tab.remove(mine);
 			if (!alone) {
 				tab.draft = typed;
@@ -6469,8 +6708,10 @@ export class Store extends Model {
 			if (edit) {
 				if (tab.drafted) tab.stash();
 				const quotes = r.quotes ?? before?.quotes ?? [];
+				const references = r.references ?? before?.references ?? [];
 				tab.draft = quotes.length ? (r.body ?? before?.text ?? "") : (r.prompt ?? before?.text ?? "");
 				tab.quotes = quotes.map((q) => ({ id: quoteId(), text: q.text, tab: tab.key, source: q.source, ...(q.reply ? { reply: q.reply } : {}) }));
+				tab.references = references.map((ref) => ({ ...ref }));
 				tab.attachments = files ? [...files] : [];
 				tab.replying = undefined;
 				this.ask_("focus-input");
@@ -6500,15 +6741,17 @@ export class Store extends Model {
 		if (!redo) {
 			tab.draft = r.quotes?.length ? (r.body ?? "") : r.prompt;
 			tab.quotes = (r.quotes ?? []).map((q) => ({ id: quoteId(), text: q.text, tab: tab.key, source: q.source, ...(q.reply ? { reply: q.reply } : {}) }));
+			tab.references = (r.references ?? []).map((ref) => ({ ...ref }));
 			tab.replying = undefined;
 			// Later messages that had not started went with it, and nothing brings them back: they wait as stashes, newest first as stashes are.
-			for (const w of r.withdrawn ?? []) tab.stashes.unshift({ id: ++stashIds, at: Date.now(), draft: w.quotes?.length ? (w.body ?? "") : w.prompt, attachments: [], quotes: (w.quotes ?? []).map((q) => ({ id: quoteId(), text: q.text, tab: tab.key, source: q.source, ...(q.reply ? { reply: q.reply } : {}) })) });
+			for (const w of r.withdrawn ?? []) tab.stashes.unshift({ id: ++stashIds, at: Date.now(), draft: w.quotes?.length ? (w.body ?? "") : w.prompt, attachments: [], quotes: (w.quotes ?? []).map((q) => ({ id: quoteId(), text: q.text, tab: tab.key, source: q.source, ...(q.reply ? { reply: q.reply } : {}) })), references: (w.references ?? []).map((ref) => ({ ...ref })) });
 			// The text is back to be edited: the input takes the focus, as it does after a click on a message.
 			this.ask_("focus-input");
 		} else if (tab.draft === (r.quotes?.length ? (r.body ?? "") : r.prompt)) {
 			// The message is in the conversation again: what its undo put into the input goes, unless it was edited.
 			tab.draft = "";
 			tab.quotes = [];
+			tab.references = [];
 		}
 		tab.codeTick++;
 		tab.touch();
@@ -6579,7 +6822,13 @@ export class Store extends Model {
 		if (tab.draftSetup) return this.setDraftFolder(tab, folder);
 		const r = await this.attempt(() => api.setFolder(tab.agent, tab.session, folder));
 		if (!r) return;
-		for (const t of this.tabs) if (t.kind === "chat" && t.agent === tab.agent && t.session === tab.session) ((t.folder = r.folder), (t.repo = r.repo), t.codeTick++);
+		for (const t of this.tabs)
+			if (t.kind === "chat" && t.agent === tab.agent && t.session === tab.session) {
+				t.folder = r.folder;
+				t.repo = r.repo;
+				if (r.folder) t.nudge = undefined;
+				t.codeTick++;
+			}
 		tab.note(r.folder ? `This conversation now works in ${tilde(r.folder)}. From your next message on, ${tab.agent}'s tools start there and can read and change the files in it.` : `This conversation works in ${tab.agent}'s own workspace again. The folder is closed to it from your next message on.`);
 		tab.touch();
 		this.touch();
@@ -7080,7 +7329,7 @@ export class Store extends Model {
 		return open.length === definedCount ? item : { ...item, asked: open };
 	}
 
-	/** Whether an agent's open questions show as an interactive card inline in the conversation (Settings > General); off, the thread shows them as plain text. */
+	/** Whether an agent's open questions get their card above the composer (Settings > General); off, the thread shows them in full. */
 	get questionCards(): boolean {
 		return this.prefs.questionCards !== false;
 	}
@@ -7088,6 +7337,11 @@ export class Store extends Model {
 	/** Whether a new conversation in a git repository starts in a worktree by default (Settings > General). */
 	get worktreeByDefault(): boolean {
 		return this.prefs.worktreeByDefault !== false;
+	}
+
+	/** Whether unattached Agent workspace conversations show a quiet nudge when editing a git repo or orphan worktree (Settings > General). */
+	get worktreeNudges(): boolean {
+		return this.prefs.worktreeNudges !== false;
 	}
 
 	/** How the sidebar indents rows under folders and agents (Settings > General and the sidebar view menu). */
@@ -7105,10 +7359,20 @@ export class Store extends Model {
 		this.touch();
 	}
 
-	/** The open questions shown as an interactive card inline in the conversation, while the card is on (`questionCards`). */
+	/** The open questions whose card stands above the composer: those the owner did not fold away, while the card is on at all. */
 	shownQuestions(tab: Tab): Of<"questions"> | undefined {
 		if (!this.questionCards) return undefined;
-		return this.openQuestions(tab);
+		const open = this.openQuestions(tab);
+		return open && tab.folded !== open.task ? open : undefined;
+	}
+
+	/** Fold the open questions' card away, or bring it back (`FoldButton` in the card's corner, `FoldedCard` in its place). */
+	foldQuestions(tab: Tab, fold: boolean): void {
+		const open = this.openQuestions(tab);
+		if (!open) return;
+		tab.folded = fold ? open.task : undefined;
+		tab.touch();
+		this.touch();
 	}
 
 	/** Whether a tab waits for the owner: an approval, or questions that are open (its "!", the app's icon). */
@@ -7152,12 +7416,13 @@ export class Store extends Model {
 
 	/**
 	 * Which card stands above a conversation's composer: a sign-in's choice first (its flow waits for
-	 * it), else pine's own step in "Onboarding". Agent questions render inline in the conversation
-	 * thread instead of above the composer.
+	 * it), else the agent's open questions, else pine's own step in "Onboarding". The one place that
+	 * decides it.
 	 */
-	cardAbove(tab: Tab): "choice" | "setup" | undefined {
+	cardAbove(tab: Tab): "choice" | "questions" | "setup" | undefined {
 		if (tab.kind !== "chat") return undefined;
 		if (this.openChoice(tab)) return "choice";
+		if (this.shownQuestions(tab)) return "questions";
 		return this.isSetup(tab) ? "setup" : undefined;
 	}
 
@@ -7682,7 +7947,7 @@ export class Store extends Model {
 			const tab = this.tabs.find((t) => t.kind === "chat" && t.agent === p.agent && t.session === p.session) ?? this.tabs.find((t) => t.kind === "chat" && t.agent === p.agent) ?? this.active;
 			if (!tab) return;
 			const n = formatQuestionNotification(String(p.agent), { header: typeof p.header === "string" ? p.header : undefined, question: typeof p.question === "string" ? p.question : undefined }, this.notificationContext(tab));
-			this.attention(n.title, n.body, tab, n.options);
+			this.attention(n.title, n.body, tab, n.options, String(p.agent));
 			this.dirty.add(tab);
 			return;
 		}
@@ -7734,6 +7999,7 @@ export class Store extends Model {
 		if (e.topic === "pine/git-remote") return void this.refreshGit();
 		if (e.topic === "pine/skills") return void (this.briefDetails.clear(), this.checkSkills(), this.refreshSkills());
 		if (e.topic === "pine/settings") return void (p.key === "ui.theme" ? this.refreshThemes() : p.key === "ui.view" ? this.refreshViews() : p.key === "ui.toolCalls" ? this.refreshToolCalls() : p.key === "defaults.model" && this.refreshAgents());
+		if (e.topic === "pine/agents") return void this.refreshAgents();
 		if (ns !== "agent") return;
 		if (kind === "goal") return (WORK.touch(), this.goalEvent(p));
 		if (kind === "swarm") return (WORK.touch(), this.swarmEvent(p));
@@ -7800,11 +8066,12 @@ export class Store extends Model {
 				if (p.kind === "prompt" && !p.compact && !this.titles.has(key)) {
 					const conv = this.conversations.get(p.agent)?.find((c) => c.session === p.session);
 					const rawText = typeof p.body === "string" && p.body.trim() ? p.body : typeof p.prompt === "string" ? p.prompt : "";
-					const clean = oneLine(rawText.replace(/\n\n\[(?:your owner points at|files attached by your owner,)[\s\S]*$/m, "").trim());
+					const clean = oneLine(stripReferencesNote(rawText).replace(/\n\n\[(?:your owner points at|files attached by your owner,)[\s\S]*$/m, "").trim());
 					if (clean && !conv?.topic) this.titles.set(key, short(clean, 48));
 				}
 				this.dirty.add(this);
 			} else if (kind === "done" || kind === "failed") {
+				this.referencePreviews.delete(key);
 				for (const [bKey, tasks] of this.busy) {
 					tasks.delete(p.task);
 					if (!tasks.size) {
@@ -7938,6 +8205,15 @@ export class Store extends Model {
 				if (p.kind === "prompt") {
 					const waits = tab.running.has(steer.into) ? { waits: steer.task } : {};
 					tab.add({ t: "user", ...ownerText(p), ...(images.length ? { images } : {}), from: "elsewhere", steer, ...waits });
+				} else if (p.kind === "event") {
+					this.endWork(tab);
+					const rawPrompt = String(p.prompt ?? "");
+					tab.add({ t: "event", label: eventLabel(p.label, rawPrompt), body: eventBody(rawPrompt), steered: true, at });
+					for (const img of images) tab.add({ t: "media", kind: "image", ...img });
+				} else if (p.kind === "notify") {
+					this.endWork(tab);
+					if (!isGoalRound(p.kind, p.label)) tab.add({ ...pineNote(p.label, p.body), steered: true, at });
+					for (const img of images) tab.add({ t: "media", kind: "image", ...img });
 				} else {
 					this.endWork(tab);
 					tab.add({ t: "user", ...ownerText(p), ...(images.length ? { images } : {}), from: p.kind });
@@ -7985,12 +8261,13 @@ export class Store extends Model {
 				} else if (!own.roots.has(p.task)) {
 					// What came with it and was not typed here: a photo sent on Telegram, a picture a camera saved, or a message from another conversation.
 					const images = Array.from({ length: Number(p.images ?? 0) }, (_, n) => ({ name: `picture ${n + 1}`, url: media.task(p.task, n) }));
-					if (p.kind === "event" && p.label) {
-						own.add({ t: "event", label: String(p.label), body: eventBody(String(p.prompt ?? "")) });
+					if (p.kind === "event") {
+						const rawPrompt = String(p.prompt ?? "");
+						own.add({ t: "event", label: eventLabel(p.label, rawPrompt), body: eventBody(rawPrompt), at: Number(e.ts) || Date.now() });
 						for (const img of images) own.add({ t: "media", kind: "image", ...img });
 					} else if (p.kind === "notify") {
 						// A round of a goal was announced by the goal's own line; its text is the same every round.
-						if (!isGoalRound(p.kind, p.label)) own.add(pineNote(p.label, p.body));
+						if (!isGoalRound(p.kind, p.label)) own.add({ ...pineNote(p.label, p.body), at: Number(e.ts) || Date.now() });
 						for (const img of images) own.add({ t: "media", kind: "image", ...img });
 					} else {
 						own.add({ t: "user", ...ownerText(p), ...(images.length ? { images } : {}), from: p.kind === "prompt" ? "elsewhere" : p.kind === "thread" ? threadFrom(p.from, p.agent) : p.kind });
@@ -8068,6 +8345,7 @@ export class Store extends Model {
 		else if (p.change === "model") return void (await this.followModel(agent, session), this.touch());
 		else if (p.change === "thinking") return void (await this.followThinking(agent, session), this.touch());
 		else if (p.change === "mode") return void (await this.followMode(agent, session), this.touch());
+		else if (p.change === "nudge") return void (await this.followNudge(agent, session), this.touch());
 		else if (p.change === "taint") return void (await this.refreshTaints());
 		void this.refreshConversations(agent);
 		this.touch();
@@ -8466,7 +8744,7 @@ export class Store extends Model {
 				const isSilent = p.status === "done" && silent(rawAnswer);
 				if (p.kind !== "thread" && p.status !== "cancelled" && !tab.busy && !isSilent) {
 					const n = formatDoneNotification(tab.agent, String(p.status ?? ""), rawAnswer, typeof p.error === "string" ? p.error : undefined, this.notificationContext(tab));
-					this.attention(n.title, n.body, tab, n.options);
+					this.attention(n.title, n.body, tab, n.options, tab.agent);
 				}
 				const compactItem = tab.items.findLast((it): it is Of<"compact"> => it.t === "compact" && it.task === p.task);
 				if (compactItem || p.compact) {

@@ -3,12 +3,12 @@
 // The parts are shadcn's chat components, composed the way its AI Elements pages show: the thread
 // is Message Scroller, a turn is Message (and Bubble for the owner's), the work of a turn is Trace
 // (Task, Tool, Reasoning, Subagent and Plan), a request is an Item (Confirmation), a note is a Marker.
-import { ArrowUpRightIcon, BookmarkIcon, BrainIcon, CheckIcon, ChevronDownIcon, ChevronUpIcon, CircleCheckIcon, CircleDotIcon, CircleIcon, ClockIcon, FoldVerticalIcon, GitBranchIcon, InfoIcon, ListChecksIcon, type LucideIcon, MessageCircleQuestionIcon, PencilIcon, PlayIcon, QuoteIcon, ReplyIcon, SearchIcon, SettingsIcon, SquareIcon, StarIcon, TargetIcon, TriangleAlertIcon, CopyIcon, Undo2Icon, UsersIcon, XIcon, ZapIcon } from "lucide-react";
+import { ArrowUpRightIcon, BookmarkIcon, BrainIcon, CheckIcon, ChevronDownIcon, ChevronUpIcon, CircleCheckIcon, CircleDotIcon, CircleIcon, ClockIcon, FoldVerticalIcon, GitBranchIcon, InfoIcon, ListChecksIcon, type LucideIcon, PencilIcon, PlayIcon, QuoteIcon, ReplyIcon, SearchIcon, SettingsIcon, SquareIcon, StarIcon, TargetIcon, TriangleAlertIcon, CopyIcon, Undo2Icon, UsersIcon, XIcon } from "lucide-react";
 import { Fragment, memo, type ReactNode, type RefObject, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { Sound } from "@/components/sound";
 import { contextMenu } from "@/components/page-menu";
 import { onMediaContextMenu } from "./media-menu.ts";
-import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { EventRow } from "@/components/event-row";
 import { Attachment, AttachmentContent, AttachmentGroup, AttachmentMedia, AttachmentTitle } from "@/components/ui/attachment";
 import { AgentAvatar } from "@/components/agent-avatar";
 import { AgentFacts } from "@/components/agent-facts";
@@ -25,7 +25,8 @@ import { Card, CardContent } from "@/components/ui/card";
 import { HoverCard, HoverCardContent, HoverCardTrigger } from "@/components/ui/hover-card";
 import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput, InputGroupText } from "@/components/ui/input-group";
 import { Item as ItemCard, ItemActions, ItemContent, ItemDescription, ItemMedia, ItemTitle } from "@/components/ui/item";
-import { AskedInFull, AskedLines, COMPOSER_QUESTION, ComposerCardSlot, QuestionCard, QuestionCardHost, questionNumbers, QuestionsCard, QuestionTrace } from "@/components/question-card";
+import { AskedInFull, AskedLines, COMPOSER_QUESTION_CARD_SCROLL, ComposerCardSlot, FoldedQuestionBar, QuestionCard, QuestionCardHost, questionNumbers, QuestionsCard, QuestionTrace } from "@/components/question-card";
+import { WorktreeNudgeBar } from "@/components/worktree-nudge";
 import { Kbd } from "@/components/ui/kbd";
 import { Marker, MarkerContent, MarkerIcon } from "@/components/ui/marker";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
@@ -37,24 +38,23 @@ import { ScrollArea } from "@/components/ui/scroll-area";
 import { Separator } from "@/components/ui/separator";
 import { HoverTooltip } from "@/components/hover-tooltip";
 import { SwirlMarker } from "@/components/swirl-marker";
+import { ConversationChip } from "@/components/conversation-chip";
 import { QuoteChip } from "@/components/quote-chip";
 import { BookmarkList } from "@/components/bookmark-list";
-import { LocationMenu } from "@/components/location-menu";
 import { SelectionToolbar, SelectionToolbarButton, useTextSelection } from "@/components/selection-toolbar";
 import { TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { Trace, TraceCollapsible, TraceCollapsibleContent, TraceCollapsibleTrigger, TraceDescription, TraceIcon, TraceLine, TraceTitle } from "@/components/ui/trace";
 import { cn } from "@/lib/utils";
-import { type AgentDetail, api, type AskedQuestion, media, type TranscriptEntry } from "./api.ts";
+import { type AgentDetail, type AskedQuestion, media, type TranscriptEntry } from "./api.ts";
 import { bridge } from "./bridge.ts";
 import { Composer } from "./Composer.tsx";
-import { SHOW_IN } from "./FileActions.tsx";
 import { WelcomeLetter } from "./WelcomeLetter.tsx";
 import { fileIconOf } from "@/components/file-icon";
 import { LightboxGalleryProvider, LightboxGroupProvider } from "@/components/image-lightbox";
 import { ImageAttachment, ImageLightbox, Markdown, MEDIA } from "./markdown.tsx";
 import { useTick } from "./use-load.ts";
 import { runs, workShown } from "./work-runs.ts";
-import { type Bookmark, isPick, type Item, type OwnerImage, type Part, type QuoteSource, quoteId, type SentQuote, type Steer, store, type Tab, type Tone, useModel, useSignal } from "./model.ts";
+import { type Bookmark, isPick, type Item, type OwnerImage, type Part, type QuoteSource, quoteId, type SentQuote, type SentReference, type Steer, store, type Tab, type Tone, useModel, useSignal } from "./model.ts";
 import { SetupCard, SetupScript } from "./setup/engine.tsx";
 import { ago, childKind, clock, count, formatCompactionSummary, formatCompactionTokens, formatCost, oneLine, plural, queuePlace, resetsIn, short, shortcut, speedText, tilde, took } from "./text.ts";
 import { Pulse } from "@/components/pulse";
@@ -307,8 +307,24 @@ function FileAttachment({ name, className }: { name: string; className?: string 
 }
 
 /** The owner's turn (or a task's prompt): a bubble on the owner's side, with the files and pictures it brought. */
+function SentReferenceChip({ reference, onOpen }: { reference: SentReference; onOpen?: (ref: SentReference) => void }) {
+	useModel(store);
+	const liveConv = store.conversations.get(reference.agent)?.find((c) => c.session === reference.session);
+	return (
+		<ConversationChip
+			reference={reference}
+			title={liveConv ? store.titleOf(reference.agent, reference.session) : reference.title}
+			group={liveConv?.group ?? reference.group}
+			last={liveConv?.last ?? reference.last}
+			preview={store.referencePreview(reference.agent, reference.session)}
+			onPreview={() => void store.loadReferencePreview(reference.agent, reference.session)}
+			onOpen={onOpen ? () => onOpen(reference) : undefined}
+		/>
+	);
+}
+
 /** A message of the owner's. With `menu`, a right click on it offers to branch from it. */
-export function OwnerTurn({ text, from, files, images, menu, skeleton, footer, actions, quotes, onQuote, quoteTask }: { text?: string; from?: string; files?: string[]; images?: OwnerImage[]; menu?: () => void; quotes?: SentQuote[]; onQuote?: (quote: SentQuote) => void; quoteTask?: number; /** While the conversation loads: a bubble's shape on the owner's side, from stock Skeleton. */ skeleton?: boolean; /** A line under the bubble (whether running work read it). */ footer?: ReactNode; /** What can be done with the message (`OwnerActions`): shown while the pointer or the focus is on it, and always on a touch screen. */ actions?: ReactNode }) {
+export function OwnerTurn({ text, from, files, images, references, onOpenReference, menu, skeleton, footer, actions, quotes, onQuote, quoteTask }: { text?: string; from?: string; files?: string[]; images?: OwnerImage[]; references?: SentReference[]; onOpenReference?: (ref: SentReference) => void; menu?: () => void; quotes?: SentQuote[]; onQuote?: (quote: SentQuote) => void; quoteTask?: number; /** While the conversation loads: a bubble's shape on the owner's side, from stock Skeleton. */ skeleton?: boolean; /** A line under the bubble (whether running work read it). */ footer?: ReactNode; /** What can be done with the message (`OwnerActions`): shown while the pointer or the focus is on it, and always on a touch screen. */ actions?: ReactNode }) {
 	if (skeleton)
 		return (
 			<Message align="end" data-item="user-skeleton">
@@ -340,7 +356,14 @@ export function OwnerTurn({ text, from, files, images, menu, skeleton, footer, a
 						))}
 					</AttachmentGroup>
 				) : null}
-				{/* Files sent without a word: no empty bubble under them. */}
+				{references?.length ? (
+					<AttachmentGroup className="max-w-full justify-end" role="group" aria-label="Referenced conversations">
+						{references.map((ref) => (
+							<SentReferenceChip key={`${ref.agent}:${ref.session}`} reference={ref} onOpen={onOpenReference} />
+						))}
+					</AttachmentGroup>
+				) : null}
+				{/* Files or references sent without a word: no empty bubble under them. */}
 				{body.trim() || quotes?.length ? (
 					<Bubble align="end" variant="muted">
 						<BubbleContent className="whitespace-pre-wrap select-text">
@@ -571,12 +594,11 @@ function ApprovalCard({ item }: { item: Extract<Item, { t: "approval" }> }) {
 }
 
 /**
- * A turn's questions in the conversation, by the rule of open questions (`openQuestions`): while
- * open, an interactive `QuestionsCard` right inside the chat (or `AskedInFull`, read only, when
- * cards are turned off in Settings > General), so the owner can freely scroll the conversation
- * above them; once the owner's next message (which follows) or the agent's next turn closed them,
- * one line each (`AskedLines`). Each is numbered in its turn ("Q2"), and the text is quoted as an
- * answer's is (`data-quote-part="questions"`).
+ * A turn's questions in the conversation, by the rule of open questions (`openQuestions`): one line
+ * each while their card above the composer shows them; in full, read only, while the owner folded the
+ * card away or turned it off (Settings > General); one line each again once the owner's next message
+ * (which follows) or the agent's next turn closed them. Each is numbered in its turn ("Q2"),
+ * whichever of those it is in, and the text is quoted as an answer's is (`data-quote-part="questions"`).
  */
 function Questions({ item, tab, open }: { item: Extract<Item, { t: "questions" }>; tab: Tab; open?: boolean }) {
 	if (open) return <LiveQuestions item={item} tab={tab} />;
@@ -594,35 +616,16 @@ function LiveQuestions({ item, tab }: { item: Extract<Item, { t: "questions" }>;
 	const open = store.openQuestions(tab);
 	const asking = open?.task === item.task ? open.asked : [];
 	const answered = all.filter((q) => !asking.includes(q));
+	const state = !asking.length ? "closed" : store.shownQuestions(tab)?.task === item.task ? "open" : "folded";
 	const quote = { "data-quote-task": item.task, "data-quote-part": "questions" };
 	const lines = (questions: AskedQuestion[], state: string) => <AskedLines data-item="questions" data-state={state} {...quote} questions={questions} numbers={questionNumbers(item.asked, questions)} />;
-	if (!asking.length) return lines(all, "closed");
-	const numbers = questionNumbers(item.asked, asking);
-	const openBlock = store.questionCards ? (
-		<div data-item="questions" data-state="open" {...quote}>
-			<Card>
-				<CardContent>
-					<QuestionsCard
-						key={item.task}
-						questions={asking}
-						numbers={numbers}
-						from={`${item.agent} asks`}
-						outside={store.taints.has(`${tab.agent}:${tab.session}`)}
-						autoFocus={keyboardFree() && Boolean(asking[0]?.options?.length)}
-						onSend={(text) => void store.answerQuestions(tab, text)}
-					/>
-				</CardContent>
-			</Card>
-		</div>
-	) : (
-		<AskedInFull data-item="questions" data-state="plain" {...quote} questions={asking} numbers={numbers} from={`${item.agent} asks`} />
+	if (state === "closed") return lines(all, state);
+	return (
+		<>
+			{answered.length > 0 && lines(answered, "closed")}
+			{state === "folded" ? <AskedInFull data-item="questions" data-state={state} {...quote} questions={asking} numbers={questionNumbers(item.asked, asking)} from={`${item.agent} asks`} /> : lines(asking, state)}
+		</>
 	);
-	return answered.length > 0 ? (
-		<div className="flex flex-col gap-3">
-			{lines(answered, "closed")}
-			{openBlock}
-		</div>
-	) : openBlock;
 }
 
 /**
@@ -635,9 +638,44 @@ function keyboardFree(): boolean {
 }
 
 /**
- * The button in the top right corner of a sign-in choice card above the composer that folds it
- * away: `FoldedCard` then stands in the card's place and brings it back. What the owner types
- * while a sign-in choice is folded closes it without an answer (`submit`), so that its flow goes on.
+ * The open questions of a conversation's latest turn, as a collapsible card docked above its
+ * composer: never drowned out by prose written after the `question` call, and capped in height so
+ * the chat stays visible on short windows. What the card sends is the owner's message, as typed.
+ */
+function ComposerQuestions({ tab }: { tab: Tab }) {
+	const item = store.shownQuestions(tab);
+	if (!item) return null;
+	const questions = item.asked.filter(Boolean);
+	// Numbered by the turn's whole record, as the thread numbers them: some may be answered already.
+	const turn = tab.items.findLast((it) => it.t === "questions" && it.task === item.task);
+	return (
+		<Card size="sm" data-slot="composer-question" className="min-h-0">
+			<ScrollArea className={COMPOSER_QUESTION_CARD_SCROLL}>
+				<ScrollContent>
+					<CardContent>
+						<QuestionsCard
+							key={item.task}
+							questions={questions}
+							numbers={questionNumbers(turn?.t === "questions" ? turn.asked : item.asked, questions)}
+							from={`${item.agent} asks`}
+							outside={store.taints.has(`${tab.agent}:${tab.session}`)}
+							autoFocus={keyboardFree() && Boolean(questions[0]?.options?.length)}
+							fold={<FoldButton label={`Hide ${item.agent}'s ${questions.length > 1 ? "questions" : "question"}`} onClick={() => store.foldQuestions(tab, true)} />}
+							onSend={(text) => void store.answerQuestions(tab, text)}
+						/>
+					</CardContent>
+				</ScrollContent>
+			</ScrollArea>
+		</Card>
+	);
+}
+
+/**
+ * The button in the top right corner of the card above the composer that folds it away: the card's
+ * own control, in the corner where shadcn's Card example puts its progress. `FoldedCard` then stands
+ * in the card's place and brings it back. Folded, the thread shows the questions in full, and what
+ * the owner types goes as an ordinary message, as it always does. (A folded sign-in's choice is
+ * closed without an answer by that message, `submit`, so that its flow goes on.)
  */
 function FoldButton({ label, onClick }: { label: string; onClick: () => void }) {
 	return (
@@ -651,24 +689,37 @@ function FoldButton({ label, onClick }: { label: string; onClick: () => void }) 
 }
 
 /**
- * In the place of a sign-in choice card the owner folded away: one line that says who asks, and
- * brings the card back. The status line says nothing of it.
+ * In the place of a card the owner folded away (a sign-in's choice, or the agent's open questions):
+ * a compact bar showing what is asked and its choices/topics, and bringing the card back on click.
+ * The status line says nothing of it.
  */
 function FoldedCard({ tab }: { tab: Tab }) {
 	const choice = store.hiddenChoice(tab);
-	if (!choice) return null;
+	// With the card turned off (Settings > General) there is nothing to bring back: the thread shows the questions in full.
+	const questions = choice || !store.questionCards || store.shownQuestions(tab) ? undefined : store.openQuestions(tab);
+	if (!choice && !questions) return null;
+	if (choice) {
+		return (
+			<FoldedQuestionBar
+				from={`${choice.req.agent} asks`}
+				questions={[{ question: choice.req.summary, options: (choice.req.choices ?? []).map((label) => ({ label })) }]}
+				onExpand={() => store.ask(choice.req.id)}
+			/>
+		);
+	}
 	return (
-		<Button data-question-toggle variant="ghost" size="sm" className="self-start" aria-expanded={false} onClick={() => store.ask(choice.req.id)}>
-			<MessageCircleQuestionIcon data-icon="inline-start" />
-			{choice.req.agent} asks you a question
-			<ChevronUpIcon data-icon="inline-end" />
-		</Button>
+		<FoldedQuestionBar
+			from={`${questions!.agent} asks`}
+			questions={questions!.asked.filter(Boolean)}
+			onExpand={() => store.foldQuestions(tab, false)}
+		/>
 	);
 }
 
 /**
- * A sign-in's choice that is open in a conversation, as a card inline above its composer. What is
- * typed below goes as an ordinary message: words of the owner's would mean nothing to its flow.
+ * A sign-in's choice that is open in a conversation, as a collapsible card docked above its
+ * composer. What is typed below goes as an ordinary message: words of the owner's would mean
+ * nothing to its flow.
  */
 function ComposerChoice({ tab }: { tab: Tab }) {
 	const item = store.openChoice(tab);
@@ -676,20 +727,24 @@ function ComposerChoice({ tab }: { tab: Tab }) {
 	const { req } = item;
 	const options = (req.choices ?? []).map((label) => ({ label }));
 	return (
-		<ScrollArea data-slot="composer-question" className={COMPOSER_QUESTION}>
-			<ScrollContent>
-				<QuestionCard
-					key={req.id}
-					question={req.summary}
-					from={`${req.agent} asks`}
-					options={options}
-					autoFocus={keyboardFree() && options.length > 0}
-					fold={<FoldButton label={`Hide ${req.agent}'s question`} onClick={() => store.putOff(req.id)} />}
-					onAnswer={(picked) => void store.answer(req, picked)}
-					onNoAnswer={() => void store.decide(req.id, false)}
-				/>
-			</ScrollContent>
-		</ScrollArea>
+		<Card size="sm" data-slot="composer-question" className="min-h-0">
+			<ScrollArea className={COMPOSER_QUESTION_CARD_SCROLL}>
+				<ScrollContent>
+					<CardContent>
+						<QuestionCard
+							key={req.id}
+							question={req.summary}
+							from={`${req.agent} asks`}
+							options={options}
+							autoFocus={keyboardFree() && options.length > 0}
+							fold={<FoldButton label={`Hide ${req.agent}'s question`} onClick={() => store.putOff(req.id)} />}
+							onAnswer={(picked) => void store.answer(req, picked)}
+							onNoAnswer={() => void store.decide(req.id, false)}
+						/>
+					</CardContent>
+				</ScrollContent>
+			</ScrollArea>
+		</Card>
 	);
 }
 
@@ -849,7 +904,7 @@ function rowContent(item: Item, tab: Tab, last?: boolean, openQuestions?: boolea
 			const task = tab.kind === "chat" ? item.task : undefined;
 			const steer = tab.kind === "chat" ? item.steer : undefined;
 			const queuedTask = typeof item.waits === "number" ? item.waits : task !== undefined && tab.queued.has(task) ? task : undefined;
-			return <OwnerTurn text={item.text} from={item.from} files={item.files} images={item.images} quotes={item.quotes} quoteTask={task ?? steer?.task} onQuote={tab.kind === "chat" ? (q) => q.source && store.showQuote(tab.key, q.source) : undefined} menu={task === undefined ? undefined : () => void branchMenu(tab, task)} footer={steer ? <SteerLine tab={tab} steer={steer} /> : queuedTask !== undefined ? <QueuedLine tab={tab} task={queuedTask} editable={task !== undefined} /> : undefined} actions={task === undefined ? undefined : <OwnerActions at={item.at} text={item.text} last={last} onRewind={() => void store.undo(tab, false, task)} onBranch={() => void (tab.folder ? branchMenu(tab, task) : store.branch(tab.agent, tab.session, task))} />} />;
+			return <OwnerTurn text={item.text} from={item.from} files={item.files} images={item.images} references={item.references} onOpenReference={(ref) => void store.openTab(ref.agent, ref.session)} quotes={item.quotes} quoteTask={task ?? steer?.task} onQuote={tab.kind === "chat" ? (q) => q.source && store.showQuote(tab.key, q.source) : undefined} menu={task === undefined ? undefined : () => void branchMenu(tab, task)} footer={steer ? <SteerLine tab={tab} steer={steer} /> : queuedTask !== undefined ? <QueuedLine tab={tab} task={queuedTask} editable={task !== undefined} /> : undefined} actions={task === undefined ? undefined : <OwnerActions at={item.at} text={item.text} last={last} onRewind={() => void store.undo(tab, false, task)} onBranch={() => void (tab.folder ? branchMenu(tab, task) : store.branch(tab.agent, tab.session, task))} />} />;
 		}
 		case "answer":
 			return (
@@ -899,13 +954,7 @@ function rowContent(item: Item, tab: Tab, last?: boolean, openQuestions?: boolea
 			) : null;
 		}
 		case "event":
-			return (
-				<Alert className="select-text" data-pine={item.pine ? "" : undefined}>
-					{item.pine ? <InfoIcon /> : <ZapIcon />}
-					<AlertTitle>{item.label}</AlertTitle>
-					{item.body.trim() ? <AlertDescription className="wrap-anywhere">{short(oneLine(tilde(item.body)), 400)}</AlertDescription> : null}
-				</Alert>
-			);
+			return <EventRow label={item.label} body={item.body} pine={item.pine} steered={item.steered} at={item.at} />;
 		case "approval":
 			return <ApprovalCard item={item} />;
 		case "questions":
@@ -1429,7 +1478,7 @@ function FirstPromptTitle({ title, prompt, onJump }: { title: string; prompt: Ex
 	const label = useRef<HTMLSpanElement>(null);
 	useTick(60_000, Boolean(open && prompt.at));
 	const body = prompt.text.trim();
-	const hasMedia = Boolean(prompt.images?.length || prompt.files?.length);
+	const hasMedia = Boolean(prompt.images?.length || prompt.files?.length || prompt.references?.length);
 	const hasContent = Boolean(body || hasMedia || prompt.quotes?.length);
 	const hasExtra = Boolean(hasMedia || prompt.quotes?.length || body !== title);
 	const onOpenChange = (next: boolean) => {
@@ -1510,33 +1559,15 @@ function FirstPromptTitle({ title, prompt, onJump }: { title: string; prompt: Ex
 }
 
 /**
- * What a conversation is, in one line at its top, as a path from general to specific: where it works
- * (its worktree, folder, or group), what it branched from, and which conversation or task it is; plus
- * bookmarks and context usage on the right. Whose it is, its tab says.
+ * What a conversation is, in one line at its top, as a path from general to specific: its group (if
+ * any), what it branched from, and which conversation or task it is; plus bookmarks and context
+ * usage on the right. Whose it is, its tab says; where it works, the composer footer bar says.
  */
 function ConvHead({ tab, firstPrompt, onJumpToFirstPrompt }: { tab: Tab; firstPrompt?: Extract<Item, { t: "user" }>; onJumpToFirstPrompt?: () => void }) {
 	useModel(store);
 	const chat = tab.kind === "chat";
-	const branch = chat ? store.branchOf(tab) : undefined;
-	const showIn = SHOW_IN[store.platform] ?? SHOW_IN.darwin;
 	const conv = chat ? (store.conversations.get(tab.agent) ?? []).find((c) => c.session === tab.session) : undefined;
-	const where = chat && (tab.worktree || tab.folder) ? (
-		<LocationMenu
-			folder={tab.folder}
-			branch={tab.worktree ? undefined : branch}
-			worktree={tab.worktree}
-			loadWorktree={tab.worktree ? () => api.worktree(tab.agent, tab.session).then((r) => r.worktree, () => undefined) : undefined}
-			revealLabel={showIn}
-			onCopy={(text, said) => void store.copyText(text, said)}
-			onReveal={store.remote ? undefined : (p) => void bridge.reveal(p)}
-			onOpenTerminal={() => void store.command("code-terminal")}
-			onWorktreeAction={(info, action) => void store.runWorktreeAction(tab.agent, tab.session, info, action, tab)}
-			onManageWorktree={() => void store.worktreeMenu(tab)}
-			onMakeWorktree={tab.folder && tab.repo && !tab.worktree && !tab.session.endsWith("~u") ? () => void store.makeWorktree(tab) : undefined}
-			onChangeFolder={() => void store.pickFolder(tab)}
-		/>
-	) : null;
-	const group = !where ? conv?.group : undefined;
+	const group = conv?.group;
 	const ancestors = above(tab);
 	const titleKnown = !chat || store.titleKnown(tab.agent, tab.session);
 	const firstLine = firstPrompt?.text.split(/\r?\n/).find((l) => l.trim())?.trim();
@@ -1546,17 +1577,12 @@ function ConvHead({ tab, firstPrompt, onJumpToFirstPrompt }: { tab: Tab; firstPr
 			: chat
 				? store.titleOf(tab.agent, tab.session)
 				: `task #${tab.task}`;
-	const leadButton = Boolean(where || (!group && !ancestors.length && chat && titleKnown && firstPrompt));
+	const leadButton = Boolean(!group && !ancestors.length && chat && titleKnown && firstPrompt);
 	return (
 		<div data-slot="conversation-head" data-agent={tab.agent} data-session={tab.session} className={cn("flex h-10 min-w-0 shrink-0 items-center gap-2 pr-2 text-xs", leadButton ? "pl-2" : "pl-4")}>
 			<Breadcrumb className="min-w-0 shrink">
 				<BreadcrumbList className="flex-nowrap text-xs">
-					{where ? (
-						<>
-							<BreadcrumbItem className="max-w-56 shrink-0">{where}</BreadcrumbItem>
-							<BreadcrumbSeparator className="shrink-0" />
-						</>
-					) : group ? (
+					{group ? (
 						<>
 							<BreadcrumbItem className="max-w-40 shrink-0">
 								<span data-slot="conversation-group" className="truncate">{group}</span>
@@ -1788,6 +1814,24 @@ function PromptJump({ targetId, ready, root, done }: { targetId?: number; ready:
 	return null;
 }
 
+/** Quiet worktree/repo nudge strip above the composer; subscribes to `store` so the Settings toggle applies immediately. */
+function WorktreeNudgeSlot({ tab }: { tab: Tab }) {
+	useModel(store);
+	useModel(tab);
+	if (!store.worktreeNudges || tab.kind !== "chat" || tab.folder || tab.worktree || tab.draftSetup) return null;
+	const candidates = tab.nudge?.candidates;
+	if (!candidates?.length) return null;
+	return (
+		<WorktreeNudgeBar
+			candidates={candidates}
+			busy={tab.busy}
+			onAttach={(path) => void store.adoptWorktree(tab, path)}
+			onDismiss={(paths) => void store.dismissNudge(tab, paths)}
+			onOpenFolderMenu={() => store.ask_("open-folder-menu")}
+		/>
+	);
+}
+
 /**
  * The column of the transcript, and the size of what is said in it, set once here: messages and the owner's
  * bubbles read at the reading size (text-read, with its relaxed line height), larger than the stock parts' text-sm, which the lines of
@@ -1918,9 +1962,9 @@ export function Conversation({ tab }: { tab: Tab }) {
 					<BookmarkJump tab={tab} root={scroller} />
 					<ChatScrollSync sent={sent} mode={scroll} checkpoint={checkpoint} />
 					<PromptJump targetId={jumpPromptId} ready={visibleStart === 0} root={scroller} done={() => setJumpPromptId(undefined)} />
-					{/* However short the pane, the thread keeps a few lines of room above a card (`COMPOSER_QUESTION`). */}
+					{/* However short the pane, the thread keeps comfortable room above a card (`COMPOSER_QUESTION_CARD_SCROLL`). */}
 					<LightboxGalleryProvider>
-					<ChatScrollArea className="min-h-12 flex-1">
+					<ChatScrollArea className="min-h-24 flex-1">
 						<ChatScrollViewport ref={scroller}>
 							{/* The column of the conversation, under the head and above the input. */}
 							<ChatScrollContent className={TRANSCRIPT} aria-busy={tab.busy}>
@@ -1976,12 +2020,14 @@ export function Conversation({ tab }: { tab: Tab }) {
 			)}
 			<div className="flex min-h-0 flex-col px-4 pb-2">
 				<div className="relative mx-auto flex min-h-0 w-full max-w-3xl flex-col gap-2">
-					{/* A sign-in's choice comes first; pine's own step in "Onboarding" is there when nothing is. Agent questions live inline in the chat thread above. */}
+					{/* What is asked comes first (a sign-in's choice, then the agent's questions); pine's own step in "Onboarding" is there when nothing is. */}
 					<QuestionCardHost.Provider value={slot}>
+						{/* A folded card's bar is there whatever card is shown: a folded sign-in's choice waits behind the agent's questions too. */}
 						<FoldedCard tab={tab} />
-						{above === "choice" ? <ComposerChoice tab={tab} /> : above === "setup" ? <SetupCard tab={tab} /> : null}
+						{above === "choice" ? <ComposerChoice tab={tab} /> : above === "questions" ? <ComposerQuestions tab={tab} /> : above === "setup" ? <SetupCard tab={tab} /> : null}
 					</QuestionCardHost.Provider>
 					<StatusLine tab={tab} />
+					{chat && !above ? <WorktreeNudgeSlot tab={tab} /> : null}
 					{chat ? (
 						<Composer tab={tab} host={slot} />
 					) : tab.busy || tab.isQueued ? (

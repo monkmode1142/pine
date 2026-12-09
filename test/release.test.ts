@@ -4,6 +4,15 @@ import { test } from "node:test";
 import { ahead, bumpOf, nextVersion, previewOf } from "../scripts/version.mjs";
 // @ts-ignore: a plain script, without types
 import { changesOf } from "../scripts/changes.mjs";
+import {
+	extractMedia,
+	formatChangelogEntry,
+	formatGallery,
+	formatReleaseNotesPrefix,
+	pickGalleryMedia,
+	prNumbersOf,
+	upsertChangelog,
+} from "../scripts/changelog.mjs";
 
 test("release: the next version follows from the commits since the last one", () => {
 	// What the commit messages call for.
@@ -63,4 +72,117 @@ test("release: the package says what each version changed, from the commits betw
 	assert.deepEqual(changesOf("tag: v0.3.0\tfeat: a conversation list\n", "0.3.1"), [{ version: "0.3.0", changes: ["feat: a conversation list"] }]);
 	assert.deepEqual(changesOf(log, "0.4.0", 2).map((x: any) => x.version), ["0.4.0", "0.3.0"]);
 	assert.deepEqual(changesOf("", "0.4.0"), []);
+});
+
+test("changelog: extracts PR numbers, filters PR media safely, and formats mobile-safe galleries", () => {
+	assert.deepEqual(
+		prNumbersOf([
+			"feat(skills): load ~/.agents/skills (#292)",
+			"Merge pull request #290 from pmndre/glow",
+			"fix: duplicate reference (#292)",
+			"docs: local commit without pr",
+			"chore: mentions #42 in the middle",
+		].join("\n")),
+		[292, 290],
+	);
+
+	const pr = { number: 292, title: "feat(skills): standard skills", url: "https://github.com/pmndre/pine/pull/292" };
+	const body = [
+		`<img width="420" alt="Before: old app's menu" src="https://gist.githubusercontent.com/u/1/raw/before.png" />`,
+		`<img width="420" alt="Settings > Skills & toggles" src="https://gist.githubusercontent.com/u/1/raw/after-skills.png" />`,
+		`![Dialog view](https://gist.githubusercontent.com/u/1/raw/dialog.png "dialog")`,
+		`![Ignored](https://gist.githubusercontent.com/u/1/raw/debug.png) <!-- changelog-ignore -->`,
+		`![Badge](https://img.shields.io/badge/tests-passing-green)`,
+		`![Local](file:///tmp/secret.png)`,
+		`![Duplicate](https://gist.githubusercontent.com/u/1/raw/dialog.png)`,
+	].join("\n");
+
+	const media = extractMedia(body, pr);
+	assert.equal(media.length, 3);
+	assert.deepEqual(
+		media.map((m: any) => [m.role, m.alt]),
+		[
+			["before", "Before: old app's menu"],
+			["after", "Settings > Skills & toggles"],
+			["capture", "Dialog view"],
+		],
+	);
+	assert.deepEqual(extractMedia(`<!-- changelog-ignore-pr -->\n![x](https://example.com/a.png)`, pr), []);
+
+	// Gallery strip prefers "after" / regular captures over "before" and renders without <table>.
+	const picked = pickGalleryMedia([{ ...pr, media }], { maxPerPr: 2 });
+	assert.deepEqual(picked.map((m: any) => m.role), ["after", "capture"]);
+
+	// Round-robin fairness: every visual PR gets one thumbnail before any gets a second, while keeping each PR's picks adjacent.
+	const manyPrs = [1, 2, 3].map((n) => ({
+		number: n,
+		title: `feat: pr ${n}`,
+		url: `https://github.com/pmndre/pine/pull/${n}`,
+		media: [1, 2].map((k) => ({
+			url: `https://example.com/${n}-${k}.png`,
+			alt: `PR ${n} shot ${k}`,
+			kind: "image" as const,
+			role: "capture" as const,
+			prNumber: n,
+			prUrl: `https://github.com/pmndre/pine/pull/${n}`,
+			prTitle: `feat: pr ${n}`,
+		})),
+	}));
+	assert.deepEqual(
+		pickGalleryMedia(manyPrs, { maxPerPr: 2, maxTotal: 4 }).map((m: any) => `${m.prNumber}:${m.alt}`),
+		["1:PR 1 shot 1", "1:PR 1 shot 2", "2:PR 2 shot 1", "3:PR 3 shot 1"],
+	);
+
+	const gallery = formatGallery([{ ...pr, media }]);
+	assert.match(gallery, /^<p>\n/);
+	assert.doesNotMatch(gallery, /<table/i);
+	assert.match(gallery, /width="210"/);
+	assert.match(gallery, /Settings &gt; Skills &amp; toggles \(#292\)/);
+
+	// Release notes prefix combines TestFlight link, reel, and gallery; returns empty when none apply.
+	assert.equal(formatReleaseNotesPrefix({ version: "v0.79.0", prs: [] }), "");
+	const prefix = formatReleaseNotesPrefix({
+		version: "v0.79.0",
+		testflightLink: "https://testflight.apple.com/join/ABC123",
+		reel: { poster: "https://example.com/reel.webp", video: "https://example.com/reel.mp4" },
+		prs: [{ ...pr, media }],
+	});
+	assert.match(prefix, /On iPhone and iPad, install Pine with TestFlight: https:\/\/testflight\.apple\.com\/join\/ABC123/);
+	assert.match(prefix, /\[!\[v0\.79\.0 release reel\]\(https:\/\/example\.com\/reel\.webp\)\]\(https:\/\/example\.com\/reel\.mp4\)/);
+	assert.match(prefix, /### Visual highlights\n\n<p>/);
+});
+
+test("changelog: formats a full CHANGELOG.md entry and upserts versions idempotently", () => {
+	const visualPr = {
+		number: 292,
+		title: "feat(skills): load standard ~/.agents/skills by default",
+		url: "https://github.com/pmndre/pine/pull/292",
+		media: [{ url: "https://example.com/skills.png", alt: "Skills", kind: "image" as const, role: "capture" as const, prNumber: 292, prUrl: "https://github.com/pmndre/pine/pull/292", prTitle: "feat(skills): load standard ~/.agents/skills by default" }],
+	};
+	const textPrs = Array.from({ length: 4 }, (_, i) => ({
+		number: 280 + i,
+		title: `fix: item ${i + 1}`,
+		url: `https://github.com/pmndre/pine/pull/${280 + i}`,
+		media: [],
+	}));
+	const entry = formatChangelogEntry({
+		version: "v0.79.0",
+		date: "2026-12-09",
+		prs: [visualPr, ...textPrs],
+		commits: ["feat(skills): load standard ~/.agents/skills by default (#292)", "chore: extra local commit"],
+		visibleLimit: 2,
+	});
+	assert.match(entry, /^## v0\.79\.0 — 2026-12-09/);
+	assert.match(entry, /### Visual highlights/);
+	assert.match(entry, /### Also in this release/);
+	assert.match(entry, /<details><summary>3 more changes<\/summary>/);
+
+	const initial = upsertChangelog("", "v0.78.0", "## v0.78.0 — 2026-11-28\n\n- Old release\n");
+	const withNew = upsertChangelog(initial, "v0.79.0", entry);
+	assert.ok(withNew.indexOf("## v0.79.0") < withNew.indexOf("## v0.78.0"));
+	// Re-running upsert for v0.79.0 replaces in place without duplicating.
+	const updated = upsertChangelog(withNew, "v0.79.0", "## v0.79.0 — 2026-12-09\n\n- Replaced\n");
+	assert.equal(updated.match(/^## v0\.79\.0/gm)?.length, 1);
+	assert.match(updated, /- Replaced/);
+	assert.match(updated, /## v0\.78\.0/);
 });

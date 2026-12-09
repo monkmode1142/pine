@@ -199,7 +199,7 @@ async function attach(h: Harness, spec: Options, storage?: Map<string, string>):
 		(what: Page["outside"][number]["what"]) =>
 		async (...args: unknown[]) =>
 			void outside.push({ what, args });
-	let prefs = { keepRunning: false, hosts: [], notify: false, updates: false, questionCards: true, worktreeByDefault: true, sidebarLayout: "curved", ...(spec.prefs ?? {}) } as Prefs;
+	let prefs = { keepRunning: false, hosts: [], notify: false, updates: false, questionCards: true, worktreeByDefault: true, worktreeNudges: true, sidebarLayout: "curved", ...(spec.prefs ?? {}) } as Prefs;
 	let savedLayout: WindowLayout | undefined = spec.windowLayout ? cleanWindowLayout(spec.windowLayout) : undefined;
 	const envSidebars: Record<string, EnvSidebar> = { ...(spec.envSidebars ?? {}) };
 	let currentHost: string | undefined = spec.host;

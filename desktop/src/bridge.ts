@@ -67,6 +67,7 @@ export interface Prefs {
 	questionCards?: boolean;
 	/** Whether a new conversation in a git repository starts in a worktree by default. Absent: on. */
 	worktreeByDefault?: boolean;
+	worktreeNudges?: boolean;
 	/** How the sidebar indents rows under folders and agents ("curved" by default for a rounded tree rail, "tree" for a straight rail, or "flush" for flush-left). */
 	sidebarLayout?: SidebarLayout;
 	/** Whether the app downloads a newer release and installs it on a restart or a quit (the desktop app's own; the others leave it out). */

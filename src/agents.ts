@@ -17,9 +17,9 @@ import {
 	SettingsManager,
 } from "@earendil-works/pi-coding-agent";
 import { mcpNamespace } from "@earendil-works/pi-mcp";
-import { allUnreadSkills, dropConversationSkills, expandSkillPrompt, renameConversationSkills, skillDirs, unreadSkills, unreadText } from "./skills.ts";
+import { allUnreadSkills, dropConversationSkills, expandSkillPrompt, localSkillsDir, renameConversationSkills, skillDirs, standardSkillPaths, unreadSkills, unreadText } from "./skills.ts";
 import { loadedFor } from "./extensions.ts";
-import { holdsProtected, isProtected, type AgentConfig, loadConfig, agentDesignsDir, agentSkillsDir, conversationsDir, delegateTargets, effectiveMcp, type Level, mainAgentId, type McpServerConfig, mcpTaints, type Mode, MODES, ownText, PINE_ROOT, type PineConfig, purposeOf, sharedFiles, stricter, toPiMcp, unsandboxed, WORKSPACE_FILES, type Cleanup, cleanupOf, TRASH_DIR, trashDir, trashMetaFile } from "./config.ts";
+import { holdsProtected, isProtected, type AgentConfig, loadConfig, agentDesignsDir, agentSkillsDir, conversationsDir, delegateTargets, effectiveMcp, globalSkillsDir, type Level, mainAgentId, type McpServerConfig, mcpTaints, type Mode, MODES, ownText, PINE_ROOT, type PineConfig, purposeOf, sharedFiles, stricter, toPiMcp, unsandboxed, WORKSPACE_FILES, type Cleanup, cleanupOf, TRASH_DIR, trashDir, trashMetaFile } from "./config.ts";
 import { Limiter, type Slot } from "./limiter.ts";
 import { authEntries, modelKeys, modelRuntime, providerConfigs } from "./models.ts";
 import { families, NOT_A_SUBAGENTS, SUBAGENT_CANNOT_ASK, serverTool } from "./catalogue.ts";
@@ -30,6 +30,8 @@ import { type AgentChange, applyAgentChange, checkAgentChange, checkAgentId, cou
 import { createAgent, type NewAgent } from "./agent-admin.ts";
 import type { Router } from "./router.ts";
 import { fitQuotes, type SentQuote, shortQuotes, withQuotes } from "./quotes.ts";
+import { formatReferencesNote, isUntrustedSession, readReferences, type SentReference, stripReferencesNote } from "./references.ts";
+import { Refusal } from "./owner.ts";
 import { type DesignState, EMPTY_DESIGN, formatDesignNote, sanitizeDesignState } from "./design.ts";
 import { pruneOldDesigns, resolveWorkspaceDir } from "./design-store.ts";
 import { type Bookmark, bookmarkList, MAX_BOOKMARKS, readBookmark, remapBookmarks } from "./bookmarks.ts";
@@ -55,6 +57,7 @@ import { INTRODUCE, introducedKey, ONBOARDED_KEY } from "./hatch.ts";
 import { BACKGROUND_HELP, BACKGROUND_NOT_HERE, BACKGROUND_PARAM, backgroundRefused, endedLabel, endedNotice, endedReport, startedText, tailOf, terminalNotice, terminalReport, type TerminalRun, TIMEOUT_HINT } from "./background.ts";
 import { Snapshots } from "./snapshots.ts";
 import * as worktrees from "./worktrees.ts";
+import { detectTargetAt, extractBashWritePaths, mergeCandidate, type WorktreeNudge, type WorktreeNudgeCandidate } from "./worktree-nudge.ts";
 import { caches, capCaches, clearCaches, deleteFromTrash, emptyAllTrash, emptyTrash, listTrash, listWorkspace, nameIn, removeAll, removeOld, restoreFromTrash, scanMinutes, scanned, type Size, sizeOf, sizeText, toTrash, type TrashEntry, type WorkspaceEntry } from "./cleanup.ts";
 import type { Notices } from "./notices.ts";
 import { type GitBrief, type GitPrBrief, gitBrief, homePath, uncommittedDiffStat, worktreeDiffStat } from "./workspace-view.ts";
@@ -66,7 +69,7 @@ import { classify, LOOK_TOOLS, pineOwn, pineOwnRefusal, PLAN_REFUSAL, SETUP_TOOL
 import { type Quota, Quotas } from "./quota.ts";
 import { Type } from "typebox";
 import type { AskedQuestion, ContextUse, CostUse, ImageRef, PineEvent, PublishOptions, ReplyTarget, Task, TaskKind, TaskResult, TaskStatus, Todo, TranscriptEntry, Trust } from "./types.ts";
-import { AUTO_SESSION, callTiming, cleanName, errText, expandHome, type Logger, hashedKey, onPath, programName, safeName, since, sleep, speedOf, speedText, truncate } from "./util.ts";
+import { AUTO_SESSION, callTiming, cleanName, conversationTitle, errText, expandHome, type Logger, hashedKey, onPath, programName, safeName, since, sleep, speedOf, speedText, truncate } from "./util.ts";
 
 const BUILTIN_TOOLS = ["read", "bash", "edit", "write", "grep", "find", "ls"];
 const DEFAULT_TOOLS = ["read", "bash", "edit", "write"];
@@ -462,6 +465,7 @@ export interface SubmitOptions {
 	/** Files of the conversation's folder that the owner pointed at in the message ("src/a.ts", "src/a.ts#20-45"). */
 	mentions?: string[];
 	quotes?: SentQuote[];
+	references?: SentReference[];
 	/**
 	 * What a UI shows of the message, where `prompt` holds words of pine's for the agent: the owner's
 	 * own words in the first message of a goal or a swarm, and of a note of pine's (`notify`) what it
@@ -533,13 +537,14 @@ export interface Withdrawn {
 	task: number;
 	prompt: string;
 	quotes?: SentQuote[];
+	references?: SentReference[];
 	body?: string;
 	steered?: number;
 }
 
-/** Remove the notes pine appended to an owner's prompt (mentions, attachments) so editing restores what was typed. */
+/** Remove the notes pine appended to an owner's prompt (references, mentions, attachments) so editing restores what was typed. */
 const stripPineSuffix = (s: string) =>
-	s
+	stripReferencesNote(s)
 		.replace(/\n\n\[your owner points at [^\]]*\]$/, "")
 		.replace(/(?:\n\n)?\[files attached by your owner, saved in your workspace: [^\]]*\]$/, "");
 
@@ -551,6 +556,7 @@ interface Steering {
 	/** What the work is given: the owner's message with pine's word that it is to be answered. */
 	said: string;
 	kind: Task["kind"];
+	label?: string;
 	images?: ImageRef[];
 	tainted?: string;
 	reply?: Task["reply"];
@@ -1542,6 +1548,49 @@ export class AgentManager {
 			});
 			prompt += `\n\n[your owner points at ${named.length === 1 ? "this file" : "these files"} in your working folder: ${named.join(", ")}. Read ${named.length === 1 ? "it" : "them"} before you answer.]`;
 		}
+		// Conversations the owner referenced: validated against live state, enriched with display metadata,
+		// appended as a metadata-only note, and persisted as a scoped read-only grant for this conversation.
+		const beforeRefs = prompt;
+		let references: SentReference[] | undefined;
+		if (o.references?.length) {
+			if (trust !== "owner") throw new Refusal(400, "only the owner can reference conversations");
+			const parsed = readReferences(o.references);
+			if (typeof parsed === "string") throw new Refusal(400, parsed);
+			const openTabs = this.uiTabs().tabs;
+			const resolved: SentReference[] = [];
+			const seenRefs = new Set<string>();
+			for (const ref of parsed) {
+				const targetAgent = this.cfg.agents[ref.agent];
+				if (!targetAgent) throw new Refusal(400, `unknown referenced agent "${ref.agent}"`);
+				if (isUntrustedSession(ref.session)) throw new Refusal(400, `conversation "${ref.session}" of ${targetAgent.id} is untrusted and cannot be referenced`);
+				const all = this.conversations(targetAgent.id);
+				const exact = all.find((c) => c.session === ref.session);
+				const key = exact ? exact.session : this.existingKey(ref.session, targetAgent.id);
+				if (isUntrustedSession(key)) throw new Refusal(400, `conversation "${key}" of ${targetAgent.id} is untrusted and cannot be referenced`);
+				const found = exact ?? all.find((c) => c.session === key);
+				const isOpenTab = openTabs.some((t) => t.agent === targetAgent.id && (t.session === key || this.existingKey(t.session, targetAgent.id) === key));
+				if (!found && !isOpenTab) throw new Refusal(400, `${targetAgent.id} has no conversation "${ref.session}"`);
+				if (targetAgent.id === agent.id && key === session) throw new Refusal(400, "a conversation cannot reference itself");
+				const dedupeKey = `${targetAgent.id}\0${key}`;
+				if (seenRefs.has(dedupeKey)) continue;
+				seenRefs.add(dedupeKey);
+				const title = found ? conversationTitle(found, (s) => all.find((c) => c.session === s)) : (ref.title || key);
+				const group = found?.group ?? ref.group;
+				const last = found?.last ?? ref.last;
+				resolved.push({
+					agent: targetAgent.id,
+					session: key,
+					...(title ? { title } : {}),
+					...(group ? { group } : {}),
+					...(last !== undefined ? { last } : {}),
+				});
+			}
+			if (resolved.length) {
+				references = resolved;
+				prompt += `${prompt ? "\n\n" : ""}${formatReferencesNote(references)}`;
+				if (!ephemeral) this.grantReferences(`${agent.id}:${session}`, references);
+			}
+		}
 		// A message of the owner's own answers what is open in the conversation (`TaskStore.questions`): every client is told.
 		const kind = o.kind ?? (o.event ? "event" : "prompt");
 		const answering = trust === "owner" && !ephemeral && !o.parent && !o.tainted && o.answers === undefined && (kind === "prompt" || (kind === "event" && o.reply)) ? this.openQuestions(agent.id, session) : [];
@@ -1549,7 +1598,13 @@ export class AgentManager {
 			for (const turn of answering) for (const q of turn.asked) this.bus.publish("question/answered", { id: q.id, agent: turn.agent, session: turn.session, task: turn.task, at: q.at, by: "message", message }, { source: "questions" });
 		};
 		const head = quotes ? withQuotes(quotes, "") : "";
-		const body = quotes ? (prompt.startsWith(head) ? prompt.slice(head.length).replace(/^\n\n/, "") : "") : (trust === "owner" || o.kind === "notify") && typeof o.shown === "string" ? truncate(o.shown, limit) : undefined;
+		const body = quotes
+			? (beforeRefs.startsWith(head) ? beforeRefs.slice(head.length).replace(/^\n\n/, "") : "")
+			: (trust === "owner" || o.kind === "notify") && typeof o.shown === "string"
+				? truncate(o.shown, limit)
+				: references?.length
+					? beforeRefs
+					: undefined;
 
 		if (o.whenBusy === "steer" && !ephemeral) {
 			const live = this.lives.get(`${agent.id}:${session}`);
@@ -1558,7 +1613,8 @@ export class AgentManager {
 			const sameReply = !o.reply || JSON.stringify(o.reply) === JSON.stringify(live?.current?.task.reply);
 			if (live?.current && live.session.isStreaming && !this.stopping && sameReply) {
 				const into = live.current.task;
-				const steered = this.tasks.insert({ agent: agent.id, session, kind: o.kind ?? "event", prompt, status: "done", priority: o.priority ?? 0, created: Date.now(), event: o.event?.id || undefined, hops: o.event?.hops ?? 0, depth: 0, meta: { trust, images, steered: into.id, label: `steered into #${into.id}`, quotes, body, tainted: o.tainted, answers: o.answers } });
+				const label = o.label ?? `steered into #${into.id}`;
+				const steered = this.tasks.insert({ agent: agent.id, session, kind: o.kind ?? "event", prompt, status: "done", priority: o.priority ?? 0, created: Date.now(), event: o.event?.id || undefined, hops: o.event?.hops ?? 0, depth: 0, meta: { trust, images, steered: into.id, label, quotes, references, body, tainted: o.tainted, answers: o.answers } });
 				this.tasks.update(steered.id, { finished: Date.now(), result: `steered into task #${into.id}` });
 				// What a source that is not the owner's reports marks the conversation that reads it, steered in as
 				// when it starts a turn (execute): before the work reads it, so that what it sends next is asked about.
@@ -1570,10 +1626,10 @@ export class AgentManager {
 				// Read is not answered: a model deep in long work keeps going unless it is told to answer. Only the
 				// owner's own message is said to be theirs; anything else goes in as it came.
 				const said = trust === "owner" && steered.kind === "prompt" ? `<pine-note>\n${STEER_NOTE}\n</pine-note>\n\n${text}` : text;
-				const entry: Steering = { id: steered.id, text, said, kind: steered.kind, images, tainted: o.tainted, reply: o.reply, event: o.event, level, read: false, answers: o.answers };
+				const entry: Steering = { id: steered.id, text, said, kind: steered.kind, label: o.label, images, tainted: o.tainted, reply: o.reply, event: o.event, level, read: false, answers: o.answers };
 				live.steering.push(entry);
 				this.queueSteer(live, entry);
-				this.bus.publish(`agent/${agent.id}/steered`, { task: into.id, by: steered.id, agent: agent.id, session, kind: steered.kind, prompt: truncate(prompt, 2000), images: images?.length || undefined, quotes: shortQuotes(quotes), body: body === undefined ? undefined : truncate(body, 2000), depth: 0 }, { persist: false, source: `agent:${agent.id}` });
+				this.bus.publish(`agent/${agent.id}/steered`, { task: into.id, by: steered.id, agent: agent.id, session, kind: steered.kind, label: o.label, prompt: truncate(prompt, 2000), images: images?.length || undefined, quotes: shortQuotes(quotes), references, body: body === undefined ? undefined : truncate(body, 2000), depth: 0 }, { persist: false, source: `agent:${agent.id}` });
 				told(steered.id);
 				return steered;
 			}
@@ -1612,6 +1668,7 @@ export class AgentManager {
 				compact: o.compact,
 				via: trust === "owner" && o.via === "app" ? "app" : undefined,
 				quotes,
+				references,
 				body,
 				trust,
 				tainted: o.tainted,
@@ -1785,7 +1842,9 @@ export class AgentManager {
 		const words = (): Withdrawn => ({
 			task: t.id,
 			prompt: stripPineSuffix(t.meta.quotes?.length ? t.prompt : (t.meta.body ?? t.prompt)),
-			...(t.meta.quotes?.length ? { quotes: t.meta.quotes, body: stripPineSuffix(t.meta.body ?? "") } : {}),
+			...(t.meta.quotes?.length ? { quotes: t.meta.quotes } : {}),
+			...(t.meta.references?.length ? { references: t.meta.references } : {}),
+			...(t.meta.quotes?.length || t.meta.references?.length ? { body: stripPineSuffix(t.meta.body ?? "") } : {}),
 			...(t.meta.steered !== undefined ? { steered: t.meta.steered } : {}),
 		});
 		if (t.meta.steered !== undefined) {
@@ -2258,7 +2317,7 @@ export class AgentManager {
 				fs.renameSync(dir, `${dir}.reset-${Date.now()}`);
 				found = true;
 			}
-			this.clearSessionState(agentId, key, ["taint", "keep", "prefix", "note", "branch", "visited", "chrome", "bookmarks"]);
+			this.clearSessionState(agentId, key, ["taint", "keep", "prefix", "note", "branch", "visited", "chrome", "bookmarks", "refgrant"]);
 		}
 		const detached = this.detachedOf(agentId, [sessionKey(session), `${sessionKey(session)}~u`]);
 		// What was said in it is not its history any more: a UI reads a conversation from its tasks.
@@ -2440,8 +2499,18 @@ export class AgentManager {
 		}
 		const tree = this.worktreeOf(agentId, key);
 		if (tree && !(folder && isInside(tree.path, folder))) throw new Error(`the conversation ${session} works in the worktree ${tree.branch}. Merge it or discard it first (/worktree), or branch the conversation to work elsewhere`);
+		// Selecting a linked git worktree adopts it automatically so PR chips, diffs, and the Code panel work seamlessly.
+		if (folder && !tree) {
+			const adopted = await worktrees.adoptPath(folder).catch(() => undefined);
+			if (adopted) {
+				this.kv.set(`worktree:${agentId}:${key}`, adopted);
+				this.kv.set(treeKey("orphan", adopted.path), null);
+				this.rememberRepo(adopted.repo);
+			}
+		}
 		const prev = this.kv.get<string>(`folder:${agentId}:${key}`) ?? undefined;
 		this.kv.set(`folder:${agentId}:${key}`, folder ?? null);
+		if (folder) this.kv.set(`nudge:${agentId}:${key}`, null);
 		// Another folder can carry its own AGENTS.md and cwd: drop any cached HTTP head so steady() takes it anew,
 		// while keeping `files` so an open ACP session can report added/removed folder instructions in its note.
 		if (prev !== folder) {
@@ -2729,6 +2798,152 @@ export class AgentManager {
 		return out;
 	}
 
+	/** Whether another conversation besides `agentId:key` still points to the same worktree on disk. */
+	private otherWorktreeOwners(treePath: string, agentId: string, key: string): boolean {
+		const target = realish(treePath);
+		return this.worktreeRecords().some((r) => (r.agent !== agentId || r.session !== key) && realish(r.tree.path) === target);
+	}
+
+	/**
+	 * Adopt an existing linked git worktree on disk for a conversation (does not require it to be
+	 * unowned so shared N:1 bindings remain possible).
+	 */
+	async adoptWorktree(agentId: string, session: string, targetPath: string): Promise<{ folder: string; branch: string; base: string; path: string; repo: string }> {
+		const agent = this.cfg.agents[agentId];
+		if (!agent) throw new Error(`unknown agent "${agentId}"`);
+		if (session.endsWith("~u")) throw new Error("this conversation holds what came from outside; attach the worktree for the conversation it belongs to");
+		const key = sessionKey(session);
+		this.notWorking(agentId, key, "attach a worktree to it");
+		const had = this.worktreeOf(agentId, key);
+		const resolved = realish(path.resolve(expandHome(targetPath)));
+		if (had && fs.existsSync(had.path) && realish(had.path) !== resolved) throw new Error(`the conversation ${key} works in the worktree ${had.branch} already. Branch the conversation into a separate worktree instead`);
+		const problem = this.folderProblem(agent, resolved);
+		if (problem) throw new Error(problem);
+		const adopted = await worktrees.adoptPath(resolved);
+		if (!adopted) throw new Error(`${targetPath} is not a linked git worktree on a branch`);
+		this.kv.set(`worktree:${agentId}:${key}`, adopted);
+		this.kv.set(treeKey("orphan", adopted.path), null);
+		this.kv.set(`nudge:${agentId}:${key}`, null);
+		this.rememberRepo(adopted.repo);
+		const { folder: now } = await this.setFolder(agentId, key, worktreeFolder(adopted));
+		this.log.info(`the conversation ${key} of ${agentId} adopted the worktree ${adopted.branch} (${adopted.path})`);
+		return { folder: now!, branch: adopted.branch, base: adopted.base, path: adopted.path, repo: adopted.repo };
+	}
+
+	/** Canonical paths of worktrees currently owned by any conversation or active sub-task. */
+	private boundWorktreePaths(): Set<string> {
+		return new Set([
+			...this.worktreeRecords().map((r) => realish(r.tree.path)),
+			...this.taskWorktreeRecords().filter((r) => Boolean(r.tree.owner)).map((r) => realish(r.tree.path)),
+		]);
+	}
+
+	/** Current passive worktree/repo nudge for an Agent workspace conversation, or null when nothing applies. */
+	worktreeNudgeOf(agentId: string, session: string): WorktreeNudge | null {
+		if (!this.cfg.agents[agentId] || session.endsWith("~u")) return null;
+		const key = sessionKey(session);
+		if (this.folderOf(agentId, key) || this.worktreeOf(agentId, key)) return null;
+		const saved = this.kv.get<WorktreeNudgeCandidate[]>(`nudge:${agentId}:${key}`);
+		if (!Array.isArray(saved) || !saved.length) return null;
+		const dismissed = new Set((this.kv.get<string[]>(`nudge-dismiss:${agentId}:${key}`) ?? []).map(realish));
+		const bound = this.boundWorktreePaths();
+		const candidates: WorktreeNudgeCandidate[] = [];
+		for (const c of saved) {
+			const canon = realish(c.path);
+			if (dismissed.has(canon)) continue;
+			if (!fs.existsSync(canon)) continue;
+			if (c.kind === "worktree" && bound.has(canon)) continue;
+			const slug = this.slugCache.get(realish(c.repo))?.slug;
+			const pr = c.kind === "worktree" && c.branch && slug ? this.prCache.get(slug)?.prs.get(c.branch) : undefined;
+			candidates.push({
+				...c,
+				...(slug ? { label: slug } : {}),
+				...(pr ? { pr: { number: pr.number, state: pr.state } } : {}),
+			});
+		}
+		return candidates.length ? { candidates } : null;
+	}
+
+	/** Permanently hide the current nudge candidate(s) for this conversation. */
+	dismissWorktreeNudge(agentId: string, session: string, paths?: string[]): void {
+		if (!this.cfg.agents[agentId]) throw new Error(`unknown agent "${agentId}"`);
+		const key = sessionKey(session.replace(/~u$/, ""));
+		const cur = this.kv.get<WorktreeNudgeCandidate[]>(`nudge:${agentId}:${key}`) ?? [];
+		const toDismiss = paths?.length ? paths.map((p) => realish(path.resolve(expandHome(p)))) : cur.map((c) => realish(c.path));
+		if (!toDismiss.length) return;
+		const prev = new Set((this.kv.get<string[]>(`nudge-dismiss:${agentId}:${key}`) ?? []).map(realish));
+		for (const p of toDismiss) prev.add(p);
+		this.kv.set(`nudge-dismiss:${agentId}:${key}`, [...prev]);
+		const remaining = cur.filter((c) => !prev.has(realish(c.path)));
+		this.kv.set(`nudge:${agentId}:${key}`, remaining.length ? remaining : null);
+		this.conversationChanged("nudge", agentId, key);
+	}
+
+	/**
+	 * Observe mutating file/git tool completions in an unattached Agent workspace conversation and
+	 * record a quiet nudge candidate when files are edited in a git repo or an orphan worktree.
+	 * Never runs on read-only tools or normal chat.
+	 */
+	private noteWorktreeWrite(agent: AgentConfig, live: Live, tool: string, input: any): void {
+		if (live.trust !== "owner" || live.ephemeral || live.leaf) return;
+		const key = sessionKey(live.key.replace(/~u$/, ""));
+		if (this.folderOf(agent.id, key) || this.worktreeOf(agent.id, key)) return;
+		let paths: string[] = [];
+		if ((tool === "write" || tool === "edit") && typeof input?.path === "string" && input.path.trim()) {
+			paths = [path.resolve(agent.workspace, expandHome(input.path.trim()))];
+		} else if (tool === "bash" && typeof input?.command === "string" && input.command.trim()) {
+			paths = extractBashWritePaths(input.command, agent.workspace);
+		} else {
+			return;
+		}
+		if (!paths.length) return;
+		const skipRoots = [agent.workspace, this.cfg.home];
+		const dismissed = new Set((this.kv.get<string[]>(`nudge-dismiss:${agent.id}:${key}`) ?? []).map(realish));
+		const bound = this.boundWorktreePaths();
+		const existing = this.kv.get<WorktreeNudgeCandidate[]>(`nudge:${agent.id}:${key}`) ?? [];
+		let next = existing;
+		let changed = false;
+		const reposToEnrich = new Map<string, string[]>();
+		for (const p of paths) {
+			const cand = detectTargetAt(p, skipRoots);
+			if (!cand) continue;
+			if (dismissed.has(realish(cand.path))) continue;
+			if (cand.kind === "worktree" && bound.has(realish(cand.path))) continue;
+			const updated = mergeCandidate(next, cand);
+			if (updated !== next) {
+				next = updated;
+				changed = true;
+			}
+			if (cand.kind === "worktree" && cand.branch) {
+				const list = reposToEnrich.get(cand.repo) ?? [];
+				if (!list.includes(cand.branch)) list.push(cand.branch);
+				reposToEnrich.set(cand.repo, list);
+			}
+		}
+		if (!changed) return;
+		this.kv.set(`nudge:${agent.id}:${key}`, next);
+		this.conversationChanged("nudge", agent.id, key);
+		// Quietly warm GitHub slug/PR cache in background so an open/merged PR badge appears on the nudge.
+		for (const [repo, branches] of reposToEnrich) {
+			const canon = realish(repo);
+			void (async () => {
+				try {
+					let slug = this.slugCache.get(canon)?.slug;
+					if (!slug) {
+						slug = await repoGitHubSlug(repo).catch(() => undefined);
+						this.slugCache.set(canon, { at: Date.now(), slug });
+					}
+					if (!slug) return;
+					const auth = await resolveGitHubToken(this.cfg).catch(() => undefined);
+					if (auth && this.prNeedsRefresh(slug, branches, false)) {
+						this.refreshRemotePrs(slug, branches, auth.token, auth.source);
+					}
+					this.conversationChanged("nudge", agent.id, key);
+				} catch {}
+			})();
+		}
+	}
+
 	/**
 	 * Take a conversation's worktree away, with its branch unless that is to stay, and let the
 	 * conversation work in the folder it came from again.
@@ -2736,11 +2951,12 @@ export class AgentManager {
 	async discardWorktree(agentId: string, session: string, o: { keepBranch?: boolean } = {}): Promise<{ folder?: string }> {
 		const { key, tree } = this.needWorktree(agentId, session);
 		this.notWorking(agentId, key, "discard the worktree");
-		await worktrees.remove(tree, o);
+		const shared = this.otherWorktreeOwners(tree.path, agentId, key);
+		if (!shared) await worktrees.remove(tree, o);
 		this.kv.set(`worktree:${agentId}:${key}`, null);
 		const back = tree.sub && fs.existsSync(path.join(tree.repo, tree.sub)) ? path.join(tree.repo, tree.sub) : tree.repo;
 		const r = await this.setFolder(agentId, key, fs.existsSync(back) ? back : null);
-		this.log.info(`the worktree ${tree.branch} of the conversation ${key} of ${agentId} was discarded${o.keepBranch ? "; the branch stays" : ""}`);
+		this.log.info(`the worktree ${tree.branch} of the conversation ${key} of ${agentId} was ${shared ? "detached (still shared by another conversation)" : `discarded${o.keepBranch ? "; the branch stays" : ""}`}`);
 		return r;
 	}
 
@@ -2772,9 +2988,10 @@ export class AgentManager {
 		let kept: string | undefined;
 		const tree = this.worktreeOf(agentId, key);
 		if (tree) {
+			const shared = this.otherWorktreeOwners(tree.path, agentId, key);
 			this.kv.set(`worktree:${agentId}:${key}`, null);
 			this.gitCache = undefined;
-			kept = await settle(tree);
+			if (!shared) kept = await settle(tree);
 		}
 		for (const r of this.taskWorktreeRecords()) {
 			if (r.tree.owner?.agent !== agentId || r.tree.owner?.session !== key) continue;
@@ -3091,6 +3308,31 @@ export class AgentManager {
 		return name.includes("~") && this.tasks.sessions(agentId).some((s) => s.session === name) ? name : undefined;
 	}
 
+	/** Record read-only conversation reference grants for `callerPerm` (`"<agent>:<session>"`), persisted in KV. */
+	private grantReferences(callerPerm: string, refs: ReadonlyArray<{ agent: string; session: string }>): void {
+		const key = `refgrant:${callerPerm}`;
+		const existing = this.kv.get<Array<{ agent: string; session: string }>>(key);
+		const list = Array.isArray(existing) ? existing.filter((r) => typeof r?.agent === "string" && typeof r?.session === "string" && !isUntrustedSession(r.session)) : [];
+		const seen = new Set(list.map((r) => `${r.agent}\0${r.session}`));
+		let changed = false;
+		for (const r of refs) {
+			if (isUntrustedSession(r.session)) continue;
+			const k = `${r.agent}\0${r.session}`;
+			if (seen.has(k)) continue;
+			seen.add(k);
+			list.push({ agent: r.agent, session: r.session });
+			changed = true;
+		}
+		if (changed) this.kv.set(key, list);
+	}
+
+	/** Whether `callerPerm` (`"<agent>:<session>"`) holds a scoped read-only reference grant for `(targetAgent, targetSession)`. */
+	hasReferenceGrant(callerPerm: string, targetAgent: string, targetSession: string): boolean {
+		if (isUntrustedSession(targetSession)) return false;
+		const list = this.kv.get<Array<{ agent: string; session: string }>>(`refgrant:${callerPerm}`);
+		return Array.isArray(list) && list.some((r) => r?.agent === targetAgent && r?.session === targetSession);
+	}
+
 	/** A conversation's key to read it, close its tab or remove it. Nothing runs or is set up under a "~" key by its name. */
 	existingKey(name: string, agentId: string): string {
 		return this.kept(agentId, cleanName(name)) ?? this.conversationKey(name, agentId);
@@ -3143,6 +3385,7 @@ export class AgentManager {
 			programs: this.programsOf(agentId, session),
 			boards: this.boardsFor(agentId, session),
 			design: this.designOf(agentId, session),
+			nudge: this.worktreeNudgeOf(agentId, session),
 		};
 	}
 
@@ -3573,7 +3816,7 @@ export class AgentManager {
 	 * works now, a UI asks. Nothing is kept of it: what is kept is the list of tabs, which a UI
 	 * that starts later opens.
 	 */
-	conversationChanged(change: "open" | "close" | "rename" | "remove" | "pin" | "folder" | "group" | "model" | "thinking" | "mode" | "taint", agentId: string, session: string, to?: string): void {
+	conversationChanged(change: "open" | "close" | "rename" | "remove" | "pin" | "folder" | "group" | "model" | "thinking" | "mode" | "taint" | "nudge", agentId: string, session: string, to?: string): void {
 		this.bus.publish("pine/conversation", { change, agent: agentId, session, ...(to ? { to } : {}) }, { persist: false, source: "pine" });
 	}
 
@@ -3585,6 +3828,11 @@ export class AgentManager {
 	settingChanged(key: string): void {
 		this.limiter.setMax(this.cfg.limits.maxConcurrentRuns);
 		this.bus.publish("pine/settings", { key }, { persist: false, source: "pine" });
+	}
+
+	/** Tell running UIs that an agent's configuration changed so they refresh their agent list immediately. */
+	agentsChanged(agentId?: string): void {
+		this.bus.publish("pine/agents", agentId ? { id: agentId } : {}, { persist: false, source: "pine" });
 	}
 
 	/**
@@ -3644,8 +3892,16 @@ export class AgentManager {
 				fs.rmSync(path.join(root, name), { recursive: true, force: true });
 				removed = true;
 			}
-			if (this.clearSessionState(agentId, key, ["taint", "keep", "prefix", "note", "branch", "visited", "chrome", "bookmarks", "todos", "design", "folder", "model", "thinking", "mode", "group", "name"])) removed = true;
+			if (this.clearSessionState(agentId, key, ["taint", "keep", "prefix", "note", "branch", "visited", "chrome", "bookmarks", "todos", "design", "folder", "model", "thinking", "mode", "group", "name", "refgrant", "nudge", "nudge-dismiss"])) removed = true;
 			if (this.sessionEphemeralMode.delete(`${agentId}:${key}`)) removed = true;
+		}
+		// Revoke reference grants pointing to the removed conversation so a later session with the same key never inherits access.
+		const removedKeys = new Set(keys);
+		for (const gKey of this.kv.keys("refgrant:")) {
+			const list = this.kv.get<Array<{ agent: string; session: string }>>(gKey);
+			if (!Array.isArray(list) || !list.some((r) => r?.agent === agentId && removedKeys.has(r.session))) continue;
+			const kept = list.filter((r) => !(r?.agent === agentId && removedKeys.has(r.session)));
+			this.kv.set(gKey, kept.length ? kept : null);
 		}
 		// Drop references to the removed conversation from workspace release records.
 		const verdict = this.kv.get<Verdict>(`verdict:${agentId}`);
@@ -3690,6 +3946,7 @@ export class AgentManager {
 		const made = createAgent(this.cfg, spec);
 		this.sources?.agentsChanged();
 		this.schedules?.agentsChanged();
+		this.agentsChanged(made.id);
 		await this.refreshSessions();
 		this.log.info(`created the agent ${made.id}`);
 		return made;
@@ -3715,6 +3972,8 @@ export class AgentManager {
 			}
 		}
 		await this.refreshSessions(change.delegates ? undefined : [agentId]);
+		if (change.standardSkills !== undefined) this.lookAtSkills();
+		this.agentsChanged(agentId);
 		this.log.info(`agent ${agentId} updated: ${checked.lines.join("; ")}`);
 		return { lines: checked.lines, warnings: checked.warnings };
 	}
@@ -3922,7 +4181,7 @@ export class AgentManager {
 				map.delete(was);
 				if (had !== undefined) map.set(now, had);
 			}
-			for (const mark of ["taint", "keep", "prefix", "note", "visited", "bookmarks", "todos", "design", "name"]) {
+			for (const mark of ["taint", "keep", "prefix", "note", "visited", "bookmarks", "todos", "design", "name", "refgrant"]) {
 				const had = this.kv.get(`${mark}:${agentId}:${a}${end}`);
 				this.kv.set(`${mark}:${agentId}:${a}${end}`, null);
 				if (had !== undefined && had !== null) this.kv.set(`${mark}:${agentId}:${b}${end}`, had);
@@ -3946,6 +4205,11 @@ export class AgentManager {
 		}
 		for (const r of this.taskWorktreeRecords()) {
 			if (r.tree.owner?.agent === agentId && r.tree.owner?.session === a) this.kv.set(r.key, { ...r.tree, owner: { agent: agentId, session: b } });
+		}
+		for (const gKey of this.kv.keys("refgrant:")) {
+			const list = this.kv.get<Array<{ agent: string; session: string }>>(gKey);
+			if (!Array.isArray(list) || !list.some((r) => r?.agent === agentId && r.session === a)) continue;
+			this.kv.set(gKey, list.map((r) => (r?.agent === agentId && r.session === a ? { ...r, session: b } : r)));
 		}
 		const ephMode = this.sessionEphemeralMode.get(`${agentId}:${a}`);
 		this.sessionEphemeralMode.delete(`${agentId}:${a}`);
@@ -5267,7 +5531,7 @@ export class AgentManager {
 		// written or an event that cannot go out would keep the place and leave the task running for good.
 		try {
 			this.tasks.update(task.id, { status: "running", started });
-			this.publishLive(task, `agent/${agent.id}/started`, { ...ids, kind: task.kind, reply: task.reply, label: task.meta.label, from: task.meta.from, ...(origin ? { origin } : {}), prompt: truncate(task.prompt, 2000), images: task.meta.images?.length || undefined, requeued: task.meta.requeued, compact: task.meta.compact, quotes: shortQuotes(task.meta.quotes), body: task.meta.body === undefined ? undefined : truncate(task.meta.body, 2000) }, { source, cause: this.causeOf(task) });
+			this.publishLive(task, `agent/${agent.id}/started`, { ...ids, kind: task.kind, reply: task.reply, label: task.meta.label, from: task.meta.from, ...(origin ? { origin } : {}), prompt: truncate(task.prompt, 2000), images: task.meta.images?.length || undefined, requeued: task.meta.requeued, compact: task.meta.compact, quotes: shortQuotes(task.meta.quotes), references: task.meta.references, body: task.meta.body === undefined ? undefined : truncate(task.meta.body, 2000) }, { source, cause: this.causeOf(task) });
 		} catch (e) {
 			slot.release();
 			this.liveTurns.delete(task.id);
@@ -5485,7 +5749,7 @@ export class AgentManager {
 				} else {
 					// Direct owner `/skill:<name>` or `/skill:<pack>:<name>` prompts expand daemon-side (never on untrusted, event or leaf runs).
 					const conversation = this.permSession(task).replace(/~u$/, "");
-					const expanded = task.kind === "prompt" && live.trust === "owner" && !live.leaf ? ((await expandSkillPrompt(this.cfg, agent, conversation, task.prompt)) ?? task.prompt) : task.prompt;
+					const expanded = task.kind === "prompt" && live.trust === "owner" && !live.leaf ? ((await expandSkillPrompt(this.cfg, agent, conversation, task.prompt, live.folder)) ?? task.prompt) : task.prompt;
 					// Nobody but the daemon writes a note; an incoming text (or skill file) that carries the tag loses it.
 					let prompt = expanded.replace(/<(\/?)pine-note>/gi, "<$1pine_note>");
 					this.lookAtSkills();
@@ -5560,6 +5824,7 @@ export class AgentManager {
 							prompt: s.text,
 							trust: live.trust,
 							kind: s.kind,
+							label: s.label,
 							images: s.images,
 							tainted: s.tainted,
 							reply: s.reply,
@@ -5600,7 +5865,7 @@ export class AgentManager {
 	 * Whether the skill files pine cannot read are others than last time. Said in the log and on
 	 * pine/skills, which holds a count and no word of a file: a UI asks the control API which they are.
 	 */
-	private lookAtSkills(): void {
+	lookAtSkills(): void {
 		try {
 			const list = allUnreadSkills(this.cfg);
 			const now = list.map((s) => `${s.agent ?? ""} ${s.file} ${s.why}`).join("\n");
@@ -6236,6 +6501,12 @@ export class AgentManager {
 			if (!roots.ownedRead.includes(dir)) roots.ownedRead.push(dir);
 			if (!roots.read.includes(dir)) roots.read.push(dir);
 		}
+		// Standard cross-tool skills (~/.agents/skills and opened folder .agents/skills, .claude/skills), read-only in the sandbox.
+		const standard = standardSkillPaths(cfg, agent, folder);
+		for (const dir of standard.sandboxReadRoots) {
+			if (!roots.ownedRead.includes(dir)) roots.ownedRead.push(dir);
+			if (!roots.read.includes(dir)) roots.read.push(dir);
+		}
 		if (folder) {
 			roots.cwd = roots.folder = folder;
 			roots.read.push(folder);
@@ -6342,9 +6613,27 @@ export class AgentManager {
 		const conversation = ephemeral && this.permSession(task) === task.session ? "main" : this.permSession(task).replace(/~u$/, "");
 		// Skills set up by tool call: those for all agents and those of this conversation. The agent's own are found in its folder.
 		const moreSkills = skillDirs(cfg, agent, conversation);
+		const localDir = conversation === "main" ? [] : [localSkillsDir(agent, conversation)].filter((d) => fs.existsSync(d));
+		const ownSkillsDir = fs.existsSync(agentSkillsDir(agent)) ? [agentSkillsDir(agent)] : [];
+		const globalDir = fs.existsSync(globalSkillsDir(cfg)) ? [globalSkillsDir(cfg)] : [];
+		const trustedWorkspaceSkills = agent.trustWorkspace
+			? [path.join(roots.workspace, ".pi", "skills"), path.join(roots.workspace, ".agents", "skills")].filter((d) => fs.existsSync(d))
+			: [];
+		// Precedence order (nearest wins): conversation -> project -> agent -> global -> installed extensions -> ~/.agents/skills -> trusted workspace.
+		const orderedSkillPaths = [
+			...localDir,
+			...standard.projectDirs,
+			...ownSkillsDir,
+			...agent.skills,
+			...globalDir,
+			...cfg.skills,
+			...installed.skills,
+			...(standard.userDir ? [standard.userDir] : []),
+			...trustedWorkspaceSkills,
+		];
 		// What another conversation of this agent set up for itself lies in the agent's folder too, and is not this one's.
 		const others = realish(conversationsDir(agent));
-		const owned = [realish(agent.dir), ...cfg.skills.map(realish), ...agent.skills.map(realish), ...moreSkills.map(realish), ...installed.skills.map(realish), ...(agent.trustWorkspace ? [roots.workspace] : [])];
+		const owned = [realish(agent.dir), ...cfg.skills.map(realish), ...agent.skills.map(realish), ...moreSkills.map(realish), ...installed.skills.map(realish), ...standard.ownedRoots, ...(agent.trustWorkspace ? [roots.workspace] : [])];
 		const isOwned = (file: string) => owned.some((r) => isInside(r, file)) && (!isInside(others, file) || moreSkills.some((d) => isInside(realish(d), file)));
 		const createRuntime = async (o: any) => {
 			const settingsManager = SettingsManager.create(o.cwd, agent.dir, { projectTrusted: agent.trustWorkspace });
@@ -6370,9 +6659,11 @@ export class AgentManager {
 					systemPromptOverride: (base: string | undefined) => base ?? basePrompt(this.cfg, agent, trust),
 					extensionFactories,
 					additionalExtensionPaths: [...cfg.extensions, ...agent.extensions, ...installed.extensions],
-					additionalSkillPaths: [...cfg.skills, ...agent.skills, ...moreSkills, ...installed.skills],
-					// pi also discovers skills and instruction files in the user's home and in the folders
-					// above the workspace. An agent gets only what its own configuration names.
+					// Disable pi's ambient skill walking (parent dirs, ~/.pi, unconditional ~/.agents/skills)
+					// and supply pine's exact ordered, validated skill paths instead.
+					noSkills: true,
+					additionalSkillPaths: orderedSkillPaths,
+					// Defense in depth: every loaded skill file must resolve inside an owned root.
 					skillsOverride: (base: any) => ({ ...base, skills: base.skills.filter((sk: any) => isOwned(realish(sk.filePath))) }),
 					// Exactly the files pine names, read safely with symlink containment: pi's own search would also take what lies in
 					// the folders above.
@@ -7383,6 +7674,7 @@ export class AgentManager {
 				if (event.isError) return reminded();
 				// What the conversation writes into its own instruction files it knows: it is not told again in a note.
 				if (short(live.trust) && (tool === "write" || tool === "edit") && typeof event.input?.path === "string") this.wroteOwn(agent, live, event.input.path);
+				this.noteWorktreeWrite(agent, live, tool, event.input);
 				noteLinks(tool, event.content);
 				// A picture a server made is drawn for the owner where the tool ran (keepToolImages). A
 				// model that reads text sees only a file name and a link in the answer, and would fetch
@@ -7749,7 +8041,7 @@ export class AgentManager {
 			if (ownTypes.length) lines.push(`Kinds of event source this pine has besides the built-in ones: ${ownTypes.map((t) => `${t.name} (${t.summary}. Options: ${describeOptions(t.options)})`).join("; ")}`);
 		}
 		// A skill file pine cannot read is a skill the agent does not know it should have.
-		const unread = live.trust === "owner" && !live.leaf ? unreadSkills(this.cfg, agent, conversationOf(agent.id, live.perm)) : [];
+		const unread = live.trust === "owner" && !live.leaf ? unreadSkills(this.cfg, agent, conversationOf(agent.id, live.perm), live.folder) : [];
 		if (unread.length) lines.push(unreadText(unread, agent.workspace));
 		// What its commands left running, so that it knows without looking and can stop it.
 		const running = live.trust === "owner" ? this.programs.list(live.perm) : [];

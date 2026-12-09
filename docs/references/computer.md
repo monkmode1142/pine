@@ -42,7 +42,7 @@ Registered as `mcp__computer__<tool>` (or actions of the `computer` tool in owne
 - **Whole screen**: Asked once per conversation for `app_screenshot` without `app`. `apps` never asks.
 - **Modes**: `bypass` never asks; `plan` mode on an `auto`/`bypass` session allows only read-only tools (`apps`, `app_snapshot`, `app_screenshot`); switching mid-conversation to a sandboxed mode (`safe`, `manual`) blocks calls. `"approve": "always"` on the server prompts on every call.
 
-Everything read from a window marks the conversation as tainted ([security.md](security.md)). Actions are bound to the approved app: references must belong to its PID, coordinates must land inside its window, and keystrokes target only it.
+Everything read from a window marks the conversation as tainted ([security.md](security.md)). Actions are bound to the approved app: references must belong to its PID, coordinates must land inside its window, and keystrokes target only it. When pine takes over focus, mouse, or keyboard (`app_open`, `app_click`, `app_drag`, `app_scroll`, `app_type`, `app_key`, menu picks, or accessibility fallbacks), a click-through pmndre green (`#5de4c7`) border glows around that display and fades out after about 5.5 s idle. Read-only calls and direct `app_press`/`app_set_text` edits don't trigger it, and it stays out of screenshots.
 
 pine refuses to click, type, or pick menu items in the terminal running pine or in the Pine app itself (read-only inspection still works). No other apps are blocked—approving a terminal or Finder grants full access there.
 

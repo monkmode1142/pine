@@ -113,6 +113,8 @@ export interface AgentInfo {
 	mode: "manual" | "safe" | "auto" | "bypass" | "plan";
 	thinking: string;
 	delegates: string[];
+	/** Whether UIs notify the owner for this agent when unfocused (default true). */
+	notify?: boolean;
 	/** Why its model cannot answer, when it cannot. */
 	modelProblem?: string;
 }
