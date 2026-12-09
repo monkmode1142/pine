@@ -23,9 +23,11 @@
 // are the same in every conversation of an agent, in one order, which is what lets a model
 // server keep what it has read (see steady() in agents.ts).
 import { defineTool } from "@earendil-works/pi-coding-agent";
+import { mcpNamespace } from "@earendil-works/pi-mcp";
 import { Type } from "typebox";
 import { LOOK_TOOLS, SETUP_TOOLS } from "./actions.ts";
 import { SETTINGS } from "./admin.ts";
+import type { McpServerConfig } from "./config.ts";
 
 export const FIND_TOOLS = "find_tools";
 
@@ -783,6 +785,19 @@ const RESERVED_TOOL_NAMES = new Set<string>([
 export function serverTool(namespace: string): string {
 	const plain = namespace.replace(/^mcp__/, "");
 	return RESERVED_TOOL_NAMES.has(plain) ? `mcp_${plain}` : plain;
+}
+
+/**
+ * How the opening words name one MCP server. A server with exposure "codemode" has no tool of its own:
+ * its tools are called from a codemode script, and naming a tool it does not have sends the model looking for it.
+ * A tool set to "direct" in toolExposure still gets the server its tool, so then the tool is named.
+ */
+export function serverLine(name: string, server: McpServerConfig, families: boolean): string {
+	const ns = mcpNamespace(name);
+	const direct = Object.values(server.toolExposure ?? {}).includes("direct");
+	if (server.exposure === "codemode" && !direct) return `${name} (via codemode: tools.${ns}__*; use searchTools/describeNamespace)`;
+	if (!families) return `${name} (${ns}__)`;
+	return server.pine === "web" ? `${name} (${ns}__*)` : `${name} (tool "${serverTool(ns)}")`;
 }
 
 /**

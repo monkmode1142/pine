@@ -22,7 +22,7 @@ import { loadedFor } from "./extensions.ts";
 import { holdsProtected, isProtected, type AgentConfig, loadConfig, agentDesignsDir, agentSkillsDir, conversationsDir, delegateTargets, effectiveMcp, globalSkillsDir, type Level, mainAgentId, type McpServerConfig, mcpTaints, type Mode, MODES, ownText, PINE_ROOT, type PineConfig, purposeOf, sharedFiles, stricter, toPiMcp, unsandboxed, WORKSPACE_FILES, type Cleanup, cleanupOf, TRASH_DIR, trashDir, trashMetaFile } from "./config.ts";
 import { Limiter, type Slot } from "./limiter.ts";
 import { authEntries, modelKeys, modelRuntime, providerConfigs } from "./models.ts";
-import { families, NOT_A_SUBAGENTS, SUBAGENT_CANNOT_ASK, serverTool } from "./catalogue.ts";
+import { families, NOT_A_SUBAGENTS, SUBAGENT_CANNOT_ASK, serverLine } from "./catalogue.ts";
 import { type Occupant, type Page, SlotBook } from "./slots.ts";
 import { type ApprovalDecision, type ApprovalRequest, type Approvals, BETWEEN_AGENTS, checkPath, denialTools, gitForWindows, globMatch, grantable, grantPath, isInside, isOpen, isOwn, levelOf, matchesToolPattern, outsidePath, ownFileOf, ownKind, realish, received, type Roots, bin, rootsFor, SANDBOX_BIN, sandboxArgv, sandboxAvailable, sandboxGuard, type SandboxVariant, shellEnv, shellRefuses, shq, skillFolders, tilde, toolSubject } from "./security.ts";
 import { openInBrowser, webLink } from "./open-link.ts";
@@ -8319,8 +8319,8 @@ export class AgentManager {
 	private contextBlock(agent: AgentConfig, profile: Profile, download: boolean, families = false): string {
 		const lines = ["<pine>", `You are the agent "${agent.id}"${agent.description ? ` (${agent.description})` : ""}.`];
 		const servers = Object.keys(profile.mcp);
-		if (servers.length && families) lines.push(`MCP servers: ${servers.map((n) => (profile.mcp[n].pine === "web" ? `${n} (${mcpNamespace(n)}__*)` : `${n} (tool "${serverTool(mcpNamespace(n))}")`)).join(", ")}.`);
-		else if (servers.length) lines.push(`MCP servers (tool prefixes): ${servers.map((n) => `${n} (${mcpNamespace(n)}__)`).join(", ")}.`);
+		if (servers.length && families) lines.push(`MCP servers: ${servers.map((n) => serverLine(n, profile.mcp[n], true)).join(", ")}.`);
+		else if (servers.length) lines.push(`MCP servers (tool prefixes): ${servers.map((n) => serverLine(n, profile.mcp[n], false)).join(", ")}.`);
 		// A server reached over the network keeps its files where it runs. A small model takes a
 		// path in an answer for a path on its own disk unless it is told.
 		const far = servers.filter((n) => remoteHost(profile.mcp[n].url));
