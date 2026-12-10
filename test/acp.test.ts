@@ -2323,3 +2323,38 @@ test("acp: a program that takes pine's prompt in _meta.antigravity.systemPrompt.
 	}
 	assert.equal(countOf(record(h).find((e) => e.kind === "prompt").text, "Likes tea."), 0, "the first message does not repeat pine's prompt");
 });
+
+test("acp: when a conversation's agent session is disposed, a program that can close and resume its session is told to close it, and one that cannot keeps it", { skip }, async () => {
+	for (const [canClose, env] of [[true, { ACP_STANDIN_SLOW_CLOSE: "1" }], [false, { ACP_STANDIN_NO_CLOSE: "1" }], [false, { ACP_STANDIN_NO_RESUME: "1" }]] as const) {
+		const h = await harness({ files: acpFiles({}, env), agents: { main: { agent: { model: "acp-standin/smart", idleMs: "150ms" } } } });
+		const say = (text: string) => h.pine.agents.run({ agent: "main", session: "conv", trust: "owner", prompt: text });
+		const first = await say(`first ${acp([{ say: "P1" }])}`);
+		assert.equal(first.status, "done", first.error ?? "");
+		const opened = record(h).find((e) => e.kind === "new")?.session;
+		assert.ok(opened, "a session opened");
+		await until(() => !h.pine.agents.status().sessions.some((s) => s.agent === "main" && s.session === "conv"), 5000, "the agent session was disposed after idleMs");
+		if (canClose) await until(() => record(h).some((e) => e.kind === "close" && e.session === opened), 5000, "the program was told to close the session");
+		const second = await say(`second ${acp([{ say: "P2" }])}`);
+		assert.equal(second.status, "done", second.error ?? "");
+		if (canClose) assert.deepEqual(record(h).filter((e) => e.session === opened && ["close", "closed", "resume"].includes(e.kind)).map((e) => e.kind), ["close", "closed", "resume"], "the next turn takes the session up again once it is closed");
+		else assert.deepEqual(record(h).filter((e) => e.kind === "new" || e.kind === "resume" || e.kind === "close").map((e) => e.kind), ["new"], "the next turn goes on in the same open session");
+		await h.close();
+	}
+});
+
+test("acp: a one-off run, or a conversation that is reset, closes its program session and leaves no resume note", { skip }, async (t) => {
+	const h = await harness({ files: acpFiles(), agents: { main: { agent: { model: "acp-standin/smart" } } } });
+	t.after(() => h.close());
+	const file = path.join(h.home, "acp", "standin", "sessions.json");
+	const notes = () => Object.values(fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, "utf8")) : {}).map((n: any) => n.session);
+	const once = await h.pine.agents.run({ agent: "main", session: "new", trust: "owner", prompt: `once ${acp([{ say: "O" }])}` });
+	assert.equal(once.status, "done", once.error ?? "");
+	const kept = await h.pine.agents.run({ agent: "main", session: "conv", trust: "owner", prompt: `kept ${acp([{ say: "K" }])}` });
+	assert.equal(kept.status, "done", kept.error ?? "");
+	const [oneOff, conv] = record(h).filter((e) => e.kind === "new").map((e) => e.session);
+	await until(() => record(h).some((e) => e.kind === "closed" && e.session === oneOff), 5000, "the one-off run's session was closed");
+	assert.ok(notes().includes(conv) && !notes().includes(oneOff), "a conversation that goes on keeps its note, a one-off run does not");
+	await h.pine.agents.resetSession("main", "conv");
+	await until(() => record(h).some((e) => e.kind === "closed" && e.session === conv), 5000, "the reset conversation's session was closed");
+	assert.ok(!notes().includes(conv), "a reset conversation is never taken up again");
+});

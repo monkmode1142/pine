@@ -214,7 +214,7 @@ async function handle(msg) {
 				protocolVersion: 1,
 				// As Claude Agent says it: the modes of a system prompt it takes. Its sign-in in a terminal only for a client that runs one.
 				// With ACP_STANDIN_AGY_SYSTEM=1 as Antigravity says it too: it takes a prompt after its own in `_meta`.
-				agentCapabilities: { loadSession: false, promptCapabilities: { image: true }, mcpCapabilities: { http }, sessionCapabilities: { ...(process.env.ACP_STANDIN_NO_SYSTEM === "1" ? {} : { systemPrompt: { mode: { override: {} } } }), ...(process.env.ACP_STANDIN_NO_RESUME === "1" ? {} : { resume: {} }), close: {} }, ...(process.env.ACP_STANDIN_AGY_SYSTEM === "1" ? { _meta: { antigravity: { systemPrompt: { append: true } } } } : {}) },
+				agentCapabilities: { loadSession: false, promptCapabilities: { image: true }, mcpCapabilities: { http }, sessionCapabilities: { ...(process.env.ACP_STANDIN_NO_SYSTEM === "1" ? {} : { systemPrompt: { mode: { override: {} } } }), ...(process.env.ACP_STANDIN_NO_RESUME === "1" ? {} : { resume: {} }), ...(process.env.ACP_STANDIN_NO_CLOSE === "1" ? {} : { close: {} }) }, ...(process.env.ACP_STANDIN_AGY_SYSTEM === "1" ? { _meta: { antigravity: { systemPrompt: { append: true } } } } : {}) },
 				authMethods: [{ id: "standin", name: "Sign in", type: "agent" }, ...(p.clientCapabilities?.auth?.terminal ? [{ id: "standin-terminal", name: "Sign in in a terminal", type: "terminal", args: ["--login"] }] : [])],
 			};
 		case "session/new": {
@@ -287,7 +287,10 @@ async function handle(msg) {
 		}
 		case "session/close":
 			record({ kind: "close", session: p.sessionId });
+			// A program that takes a while to close: requests that come meanwhile are handled side by side.
+			if (process.env.ACP_STANDIN_SLOW_CLOSE === "1") await new Promise((r) => setTimeout(r, 150));
 			sessions.delete(p.sessionId);
+			record({ kind: "closed", session: p.sessionId });
 			return {};
 		case "authenticate": {
 			// What Antigravity does: the page to sign in on goes to stderr (stdout is the protocol), and the browser comes

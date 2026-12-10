@@ -1339,7 +1339,7 @@ export class AgentManager {
 				JSON.stringify(oldRt.getModel(provider, id)) !== JSON.stringify(newRt.getModel(provider, id));
 			if (!changed) continue;
 			if (live.current) live.stale = true;
-			else await this.dispose(live);
+			else await this.dispose(live, "keep");
 		}
 	}
 
@@ -2540,7 +2540,7 @@ export class AgentManager {
 		for (const key of [sessionKey(session), `${sessionKey(session)}~u`]) {
 			const live = this.lives.get(`${agentId}:${key}`);
 			if (live?.current) throw new Error(`session ${key} of ${agentId} is busy`);
-			if (live) await this.dispose(live);
+			if (live) await this.dispose(live, "end");
 			const dir = path.join(agent.dir, "sessions", key);
 			if (fs.existsSync(dir)) {
 				fs.renameSync(dir, `${dir}.reset-${Date.now()}`);
@@ -2754,7 +2754,7 @@ export class AgentManager {
 		}
 		this.gitCache = undefined;
 		// The session is made anew with the next message: another place to start, another sandbox, other instruction files.
-		for (const live of [...this.lives.values()]) if (live.agent.id === agentId && live.perm === `${agentId}:${key}` && !live.current) await this.dispose(live);
+		for (const live of [...this.lives.values()]) if (live.agent.id === agentId && live.perm === `${agentId}:${key}` && !live.current) await this.dispose(live, "keep");
 		this.log.info(folder ? `the conversation ${session} of ${agentId} works in ${folder}` : `the conversation ${session} of ${agentId} works in the agent's own workspace again`);
 		// Another UI that shows this conversation says where it works too (a worktree is a folder: making and discarding one end here).
 		this.conversationChanged("folder", agentId, key);
@@ -4154,7 +4154,7 @@ export class AgentManager {
 		const root = path.join(agent.dir, "sessions");
 		for (const key of keys) {
 			const live = this.lives.get(`${agentId}:${key}`);
-			if (live) await this.dispose(live);
+			if (live) await this.dispose(live, "end");
 			// The conversation itself and the copies kept of it when it was reset.
 			for (const name of fs.existsSync(root) ? fs.readdirSync(root) : []) {
 				if (name !== key && !(name.startsWith(`${key}.reset-`) && /^\d+$/.test(name.slice(key.length + 7)))) continue;
@@ -4287,7 +4287,7 @@ export class AgentManager {
 		for (const name of Object.keys(agent.sources)) await this.sources?.remove(agentId, name);
 		for (const sub of [...agent.subscribe]) await this.sources?.unsubscribe(agentId, sub.source);
 		for (const s of (this.schedules?.available(agentId) ?? []).filter((x) => x.scope === agentId)) this.schedules!.remove(agentId, s.name);
-		for (const live of [...this.lives.values()]) if (live.agent.id === agentId) await this.dispose(live);
+		for (const live of [...this.lives.values()]) if (live.agent.id === agentId) await this.dispose(live, "end");
 		for (const key of ["main", "main~u"]) {
 			this.programs.stopAll(`${agentId}:${key}`);
 			this.goals.drop(agentId, key);
@@ -6289,7 +6289,7 @@ export class AgentManager {
 				if (live.tainted) this.taints.set(task.id, live.tainted);
 				live.current = undefined;
 				live.lastUsed = Date.now();
-				if (live.ephemeral || live.stale || this.stopping) await this.dispose(live);
+				if (live.ephemeral || live.stale || this.stopping) await this.dispose(live, live.ephemeral ? "end" : live.stale ? "keep" : "close");
 				else this.armIdle(live);
 			}
 		}
@@ -7305,8 +7305,8 @@ export class AgentManager {
 		for (const live of [...this.lives.values()]) {
 			if (!match(live)) continue;
 			if (live.current) live.stale = true;
-			else if (background) void this.dispose(live).catch((e) => this.log.warn(`could not refresh ${live.agent.id}/${live.key}: ${errText(e)}`));
-			else await this.dispose(live);
+			else if (background) void this.dispose(live, "keep").catch((e) => this.log.warn(`could not refresh ${live.agent.id}/${live.key}: ${errText(e)}`));
+			else await this.dispose(live, "keep");
 		}
 	}
 
@@ -9348,7 +9348,8 @@ export class AgentManager {
 		live.idleTimer.unref?.();
 	}
 
-	private async dispose(live: Live): Promise<void> {
+	/** `acp`: what becomes of its program session: kept open (a refresh), closed to be resumed (the conversation goes on), or ended (a one-off run, or a conversation reset or removed). */
+	private async dispose(live: Live, acp: "keep" | "close" | "end" = "close"): Promise<void> {
 		clearTimeout(live.idleTimer);
 		// A one-off run takes its permissions with it; a sub-agent's belong to its conversation and stay.
 		if (live.ephemeral && live.perm === `${live.agent.id}:${live.key}`) {
@@ -9358,6 +9359,9 @@ export class AgentManager {
 		const id = `${live.agent.id}:${live.key}`;
 		if (this.lives.get(id) === live) this.lives.delete(id);
 		for (const [word, o] of this.openWords) if (o.live === live) this.openWords.delete(word);
+		// Its program session goes now, not after the await below: a new turn of the same conversation must not pick up a session that is about to close.
+		const acpSession = piSessionId(live.session);
+		if (acpSession && acp !== "keep" && !this.stopping) this.acp.forget(acpSession, acp === "close" && !live.ephemeral);
 		try {
 			// The runtime, not the session, shuts extensions down; that is what stops MCP server processes.
 			await live.runtime?.dispose();

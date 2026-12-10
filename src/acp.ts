@@ -588,6 +588,8 @@ export class AcpHost {
 	private windows = new Map<string, number | null>();
 	/** Whether the last completed `end_turn` step of a pi session had only pine own-tool notice(s) and no model text. */
 	private noticeOnly = new Map<string, { harness: string; name: string; afterRefusal: boolean }>();
+	/** Sessions that forget is closing, by conversation: its next turn waits for the close before it takes the session up again. */
+	private closing = new Map<string, Promise<void>>();
 	private door?: http.Server;
 	private doorPort = 0;
 	private file: AcpFile = { harnesses: {} };
@@ -652,11 +654,20 @@ export class AcpHost {
 		this.noticeOnly.clear();
 	}
 
-	/** Forget a conversation's session: its next turn opens a new one and hands the program the conversation so far. */
-	forget(piSession: string): void {
+	/**
+	 * Forget a conversation's session: a program that can close it closes it now, keeping its resume note unless a one-off.
+	 * One that cannot close it, or cannot resume a conversation that goes on, keeps it open: a new session would lose its context.
+	 */
+	forget(piSession: string, keepNote = true): void {
 		this.noticeOnly.delete(piSession);
 		const s = this.bySess.get(piSession);
-		if (s) this.close(s);
+		const can = s?.proc.caps?.agentCapabilities?.sessionCapabilities;
+		if (!s || !can?.close || (keepNote && !can.resume)) return;
+		if (keepNote) this.note(s);
+		else this.unnote(s);
+		const closed = this.close(s);
+		this.closing.set(piSession, closed);
+		void closed.finally(() => this.closing.get(piSession) === closed && this.closing.delete(piSession));
 	}
 
 	/**
@@ -833,6 +844,8 @@ export class AcpHost {
 		}
 		let resumed: SessionNote | undefined;
 		if (!sess) {
+			// A program may answer a resume before an earlier close of the same session (it handles requests side by side).
+			await this.closing.get(pi);
 			const proc = await this.proc(id);
 			const word = crypto.randomBytes(18).toString("base64url");
 			// A program may connect to the bridge while it opens the session (Claude Code does, and lists the tools then):
