@@ -3706,12 +3706,13 @@ ${found.description}`,
 			}),
 		);
 	}
-	if (live.trust === "owner") {
+	// The log holds what sources and conversations said: like sources and read_conversation, only the owner's own conversations read it, never a sub-agent.
+	if (live.trust === "owner" && !profile.leaf) {
 		tools.push(
 			defineTool({
 				name: "events",
 				label: "Read events",
-				description: "Read recent events from pine's event log that you are allowed to see (your sources, readable state, your own tasks and schedules, pine/started, your boards, and listed topics; the main agent sees all topics except state outside its state.read). Filter by topic (+ and # wildcards), after (event id, oldest first), trace (an event id and the events it caused), and limit (default 50, max 200). If any returned event is untrusted, your conversation is marked as having read outside content.",
+				description: "Read recent events from pine's event log that you are allowed to see (your sources, readable state, your own tasks and schedules, pine/started, your boards, and listed topics; the main agent sees all topics except state outside its state.read). Filter by topic (+ and # wildcards), after (event id, oldest first), trace (an event id and the events it caused), and limit (default 50, max 200). If any returned event is untrusted, your conversation is marked as having read outside content. Pine's own events such as pine/started and agent/<id>/done count as untrusted too, since an answer can repeat what was read from outside: give a topic to read only what you need.",
 				parameters: Type.Object({
 					topic: Type.Optional(Type.String({ description: "Topic or wildcard (+ for one level, # for the rest), e.g. source/mail/# or agent/main/done. Leave out for all visible events" })),
 					after: Type.Optional(Type.Number({ description: "Only events with id greater than this, oldest first" })),

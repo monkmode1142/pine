@@ -64,6 +64,13 @@ test("events tool: non-main visibility, board isolation, and scanning past invis
 	const [mainTasks, mainState] = h.toolResults().slice(-2);
 	assert.ok(mainTasks.includes(`#${ownTask.id} `) && mainTasks.includes(`#${otherTask.id} `), mainTasks);
 	assert.ok(mainState.includes(`#${stateOk.id} `) && !mainState.includes(`#${secretState.id} `), mainState);
+
+	// A sub-agent is not given the log, like sources and read_conversation.
+	h.mock.state.scripts.sub = [{ tools: [call("events", { topic: "agent/+/done" })] }, { text: "looked" }];
+	await h.pine.agents.run({ agent: "main", prompt: mockMsg([{ tools: [call("subagent", { tasks: ["@@REF:sub@@"] })] }]), ...owner });
+	const sub = h.mock.state.requests.findLast((q: any) => /@@REF:sub@@/.test(JSON.stringify(q.body.messages.find((m: any) => m.role === "user")?.content)) && !/<<MOCK/.test(JSON.stringify(q.body.messages.find((m: any) => m.role === "user")?.content)));
+	const [subOut] = h.toolResults(sub);
+	assert.ok(subOut !== undefined && !subOut.includes(`#${otherTask.id} `), subOut);
 });
 
 test("events tool: wildcards, after cursor, trace causal tree, and limit cap at 200", async (t) => {
