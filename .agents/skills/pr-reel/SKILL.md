@@ -47,7 +47,21 @@ node .agents/skills/pr-reel/scripts/ensure-model.mjs --device <id>   # defaults 
 
 Copy the printed `credit` object into `<film>/brief.json`'s `credits`, and use the returned `screenMaterial` / `screenMesh` (and `outerScreenMaterial` for foldables) to bind the captured footage cleanly in Blender. Models flagged `nonCommercial: true` (`CC-BY-NC` / `CC-BY-NC-SA`) are suitable for open-source PR/release demos; stick to `nonCommercial: false` models for commercial promotional assets. Build Blender scenes directly from the brief and the chosen look `.md` per `device-reel` steps 5–6.
 
-## 5. Attach to the PR (`## Screenshots`)
+## 5. Mandatory post-render video QA gate (before publishing)
+
+Never publish a Gist or edit a PR until the **final assembled `<slug>.mp4`** (not just pre-render test stills) passes all basic visual and technical sanity checks:
+
+1. **Inspect `sheet.jpg` (and/or frames sampled directly from `<slug>.mp4`) visually:**
+   - **No blank / all-black / all-white / uniform studio frames** — verify the device is actually in frame and facing the camera (not showing the back casing or an empty backdrop).
+   - **Upright, unmirrored, legible UI text** — read real words on screen across every shot (first, middle, and last frame) to catch flipped UVs (`v` inverted), mirrored text, clipped modals/tooltips, or heavy aspect-ratio stretching.
+   - **Feature clearly demonstrated** — every beat of the PR change is visible, sharp, and free of personal data or placeholder stubs.
+2. **Basic technical sanity (`ffprobe` + size):**
+   - Confirm `1280x720`, `30 fps`, expected duration (`6–10 s`), silent, and non-trivial bitrate/file size (an unusually tiny MP4 like `< 300 KB` for a 3D reel is a strong red flag for frozen or uniform/blank frames).
+   - Confirm animated `preview.gif` is `< 5 MB` (GitHub Camo limit).
+
+If any check fails, fix the orientation, UVs, framing, or capture and re-render before publishing.
+
+## 6. Attach to the PR (`## Screenshots`)
 
 After `device-reel` finishes and `sheet.jpg` passes local review:
 

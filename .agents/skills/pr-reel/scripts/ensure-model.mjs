@@ -214,8 +214,8 @@ export const MODELS = {
 		filename: "apple_pro_display_xdr.glb",
 		url: `${CATALOG_GIST_RAW}/apple_pro_display_xdr.glb`,
 		sha256: "e7412d139b024768fa3494cacdee1282949566f58b96663f5200c330db0b3250",
-		screenMaterial: "rdnAZnoRcBBxxCG",
-		screenMesh: "hGwEfDVTEHoAURp",
+		screenMaterial: "XeZeLWSRqDmtPEC",
+		screenMesh: "USjagBfuEQpHyxx",
 		nonCommercial: false,
 		credit: {
 			asset: "Apple Pro Display XDR (GLB)",
@@ -232,8 +232,8 @@ export const MODELS = {
 		filename: "apple_studio_display.glb",
 		url: `${CATALOG_GIST_RAW}/apple_studio_display.glb`,
 		sha256: "5372ff7a335a20de6b47ab2da36684959107e07fecd11e8208919d6c86491b30",
-		screenMaterial: "LhHAAcdoCntFPYX",
-		screenMesh: "bhbFzYZQdysNFpy",
+		screenMaterial: "eiyvwciksFOahcg",
+		screenMesh: "NYVmzMLiovxElXF",
 		nonCommercial: false,
 		credit: {
 			asset: "Apple Studio Display (GLB)",
