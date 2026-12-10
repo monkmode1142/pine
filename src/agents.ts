@@ -3585,6 +3585,7 @@ export class AgentManager {
 
 	/** The session keys a conversation's name stands for: its own and the one outside content is handled in. */
 	private keysOf(agentId: string, session: string): string[] {
+		if (/^_t\d+$/.test(session)) return [session];
 		if (session.endsWith("~u")) return [`${this.kept(agentId, session.slice(0, -2)) ?? sessionKey(session.slice(0, -2))}~u`];
 		const key = this.kept(agentId, session) ?? sessionKey(session);
 		return [key, `${key}~u`];
@@ -3640,7 +3641,7 @@ export class AgentManager {
 	 * An agent's conversations: pinned ones first, then the most recently used. `expires` is when
 	 * one is removed by itself if nothing more is said in it; one without it stays.
 	 */
-	conversations(agentId: string): Array<{ session: string; name?: string; topic?: string; tasks: number; last: number; pinned: boolean; open: boolean; working: boolean; outside?: string; expires?: number; folder?: string; repo?: boolean; model?: string; thinking?: string; mode?: Mode; group?: string; branch?: { from: string; at?: number }; worktree?: { branch: string; base: string; path: string; repo: string } }> {
+	conversations(agentId: string, opts?: { ephemeral?: boolean }): Array<{ session: string; name?: string; topic?: string; tasks: number; last: number; pinned: boolean; open: boolean; working: boolean; outside?: string; expires?: number; folder?: string; repo?: boolean; model?: string; thinking?: string; mode?: Mode; group?: string; branch?: { from: string; at?: number }; worktree?: { branch: string; base: string; path: string; repo: string } }> {
 		const agent = this.cfg.agents[agentId];
 		if (!agent) throw new Error(`unknown agent "${agentId}"`);
 		const pinned = new Set(this.pinned());
@@ -3763,6 +3764,34 @@ export class AgentManager {
 		// A branch whose conversation is gone is a conversation like any other.
 		const names = new Set(list.map((s) => s.session));
 		for (const s of list) if (s.branch && !names.has(s.branch.from)) s.branch = undefined;
+		if (opts?.ephemeral) {
+			const ephDays = cleanupOf(this.cfg, agent).ephemeralDays;
+			const pinnedEphemeral = new Set(
+				[...pinned].filter((k) => k.startsWith(`${agentId}:_t`)).map((k) => k.slice(agentId.length + 1)),
+			);
+			for (const s of this.tasks.ephemeralSessions(agentId, pinnedEphemeral)) {
+				const isPinned = pinned.has(`${agentId}:${s.session}`);
+				const isOpen = open.has(s.session);
+				const working = workingSessions.has(s.session);
+				const stays = isPinned || !(ephDays > 0);
+				list.push({
+					session: s.session,
+					tasks: s.tasks,
+					last: s.last,
+					...(s.topic ? { topic: s.topic } : {}),
+					pinned: isPinned,
+					open: isOpen,
+					working,
+					outside: outsideFor(s.session),
+					expires: stays ? undefined : s.finished + ephDays * 86_400_000,
+					folder: undefined,
+					branch: undefined,
+					worktree: undefined,
+				});
+			}
+			const byLast = (a: { last: number }, b: { last: number }) => b.last - a.last;
+			return [...list.filter((s) => s.pinned).sort(byLast), ...list.filter((s) => !s.pinned).sort(byLast)];
+		}
 		return [...list.filter((s) => s.pinned), ...list.filter((s) => !s.pinned)];
 	}
 

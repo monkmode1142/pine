@@ -353,7 +353,7 @@ export class HttpServer {
 					};
 					if (parts.length === 3) {
 						if (sub === "sources") return send(200, this.sources?.available(needAgent(), session) ?? []);
-						if (sub === "sessions") return send(200, this.manager.conversations(needAgent()));
+						if (sub === "sessions") return send(200, this.manager.conversations(needAgent(), { ephemeral: q.get("ephemeral") === "1" }));
 						if (sub === "groups") return send(200, this.manager.groupList(needAgent()));
 						if (sub === "open") return send(200, await this.manager.openConversation(needAgent(), session));
 						if (sub === "folder") {

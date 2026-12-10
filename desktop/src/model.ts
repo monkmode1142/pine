@@ -2951,6 +2951,21 @@ export class Store extends Model {
 			if (at < 0) rows.push({ session: t.session, tasks: eph?.tasks ?? 0, last: eph?.last ?? (t.session === "main" ? 0 : t.createdAt), pinned: this.pins.has(t.key), open: true, group: this.placed.get(`${id}:${t.session}`), ...(t.folder ? { folder: t.folder } : {}), ...(t.repo ? { repo: true } : {}), ...(t.worktree ? { worktree: t.worktree } : {}) });
 			else if (!rows[at].tasks) rows[at] = { ...rows[at], last: rows[at].last || (t.session === "main" ? 0 : t.createdAt), pinned: rows[at].pinned || this.pins.has(t.key), open: true, ...(!rows[at].folder && t.folder ? { folder: t.folder } : {}), ...(!rows[at].repo && t.repo ? { repo: true } : {}), ...(!rows[at].worktree && t.worktree ? { worktree: t.worktree } : {}) };
 		}
+		// Any session with an active standing (working, queued, failed, unread, waits) not yet in the daemon list
+		// or open tabs — e.g. a fresh: true ephemeral run in flight, or on an older daemon without ?ephemeral=1 —
+		// gets a row so expanding the agent always reveals whatever raised the collapsed agent's badge.
+		const prefix = `${id}:`;
+		const seen = new Set(rows.map((c) => c.session));
+		const { bySession } = this.standingMaps();
+		for (const key of bySession.keys()) {
+			if (!key.startsWith(prefix)) continue;
+			const session = key.slice(prefix.length);
+			if (seen.has(session)) continue;
+			seen.add(session);
+			const eph = session.startsWith("_t") ? this.ephemeralMeta.get(key) : undefined;
+			const last = eph?.last || this.busySince.get(key) || this.queuedOf(id, session)?.since || 0;
+			rows.push({ session, tasks: eph?.tasks ?? (last ? 1 : 0), last, pinned: this.pins.has(key), open: false, group: this.placed.get(key) });
+		}
 		if (!rows.length && !(this.groups.get(id)?.groups.length)) rows.push({ session: "main", tasks: 0, last: 0, pinned: false, open: false });
 		return rows;
 	}
@@ -6285,7 +6300,7 @@ export class Store extends Model {
 						else this.pins.delete(`${id}:${c.session}`);
 					}
 					// Older daemons omitted `topic` on /sessions; fall back to `refreshSaid` only when needed.
-					if (!this.titled && list.some((c) => c.tasks > 0 && !c.name && !c.topic && !c.session.endsWith("~u"))) void this.refreshSaid();
+					if (!this.titled && list.some((c) => c.tasks > 0 && !c.name && !c.topic && !c.session.endsWith("~u") && !c.session.startsWith("_t"))) void this.refreshSaid();
 				}
 				this.briefDetails.delete(id);
 			} finally {
@@ -7449,6 +7464,7 @@ export class Store extends Model {
 		const newer = maxId !== undefined && this.tabs.some((t) => t.kind === "chat" && t.agent === agent && t.session === session && t.id > maxId);
 		if (!newer) {
 			this.ended.delete(key);
+			this.ephemeralMeta.delete(key);
 			this.titles.delete(key);
 			this.pins.delete(key);
 			this.taints.delete(key);
@@ -8436,6 +8452,11 @@ export class Store extends Model {
 				const noReply = status === "done" && typeof p.text === "string" && silent(p.text);
 				if (!front && !stillBusy && !loopActive && !bgActive && !noReply && (status === "failed" || status === "done")) {
 					this.ended.set(key, this.ended.get(key) === "failed" || status === "failed" ? "failed" : "unread");
+					if (p.session.startsWith("_t")) {
+						const prev = this.ephemeralMeta.get(key);
+						const ts = Number(e.ts) || Date.now();
+						if (!prev?.last) this.ephemeralMeta.set(key, { origin: prev?.origin, last: ts, tasks: prev?.tasks || 1 });
+					}
 				}
 				this.dirty.add(this);
 				this.installWhenDone();

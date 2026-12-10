@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { silent } from "./silent.ts";
 import type { AskedQuestion, PineEvent, PublishOptions, Task, TaskStatus, Trust } from "./types.ts";
 import { errText, promptTopic, topicMatches, type Logger } from "./util.ts";
 
@@ -544,6 +545,65 @@ export class TaskStore {
 			const topic = topics.get(r.session);
 			return { session: r.session, tasks: r.tasks, last: r.last, ...(topic ? { topic } : {}) };
 		});
+	}
+
+	/**
+	 * Standalone top-level ephemeral sessions (`_t<id>`, `depth = 0`, no parent) worth showing in a UI:
+	 * currently active (`pending`/`running`), failed, replied with something other than `NO_REPLY`/`SILENT`,
+	 * had an owner prompt, or pinned. Sub-agents, delegated children, and silent `NO_REPLY` checks stay hidden.
+	 */
+	ephemeralSessions(agent: string, pinned: ReadonlySet<string> = new Set()): Array<{ session: string; tasks: number; last: number; finished: number; topic?: string }> {
+		const rows = this.db
+			.prepare(
+				"SELECT session, kind, status, result, created, finished, prompt, meta FROM tasks WHERE agent = ? AND session LIKE '\\_t%' ESCAPE '\\' AND depth = 0 AND parent IS NULL ORDER BY id ASC",
+			)
+			.all(agent) as Array<{ session: string; kind: string; status: string; result: string | null; created: number; finished: number | null; prompt: string; meta: string | null }>;
+		const bySession = new Map<string, { tasks: number; last: number; finished: number; notable: boolean; topic?: string }>();
+		for (const r of rows) {
+			let entry = bySession.get(r.session);
+			if (!entry) {
+				entry = { tasks: 0, last: 0, finished: 0, notable: pinned.has(r.session) };
+				bySession.set(r.session, entry);
+			}
+			entry.tasks++;
+			if (r.created > entry.last) entry.last = r.created;
+			let meta: { body?: unknown; quotes?: unknown[]; compact?: unknown; restoredAt?: unknown } | undefined;
+			if (r.meta) {
+				try {
+					meta = JSON.parse(r.meta);
+				} catch {}
+			}
+			const endAt = Math.max(r.finished ?? r.created, typeof meta?.restoredAt === "number" ? meta.restoredAt : 0);
+			if (endAt > entry.finished) entry.finished = endAt;
+			if (
+				!entry.notable &&
+				(r.status === "pending" ||
+					r.status === "running" ||
+					r.status === "failed" ||
+					(r.status === "done" && !silent(r.result ?? undefined)) ||
+					r.kind === "prompt")
+			) {
+				entry.notable = true;
+			}
+			if (!entry.topic && r.kind === "prompt" && meta?.compact !== true && meta?.compact !== 1) {
+				const raw = Array.isArray(meta?.quotes) && meta.quotes.length
+					? typeof meta.body === "string" && meta.body.trim()
+						? meta.body
+						: r.prompt
+					: typeof meta?.body === "string"
+						? meta.body
+						: r.prompt;
+				const topic = promptTopic(raw);
+				if (topic) entry.topic = topic;
+			}
+		}
+		const out: Array<{ session: string; tasks: number; last: number; finished: number; topic?: string }> = [];
+		for (const [session, e] of bySession) {
+			if (!e.notable) continue;
+			out.push({ session, tasks: e.tasks, last: e.last, finished: e.finished, ...(e.topic ? { topic: e.topic } : {}) });
+		}
+		out.sort((a, b) => b.last - a.last);
+		return out;
 	}
 
 	/** Delete everything said in these conversations of an agent, with all the work they started (except messages sent into other named conversations). */

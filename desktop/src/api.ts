@@ -1034,7 +1034,7 @@ export const api = {
 	agents: () => get<AgentInfo[]>("/agents"),
 	status: () => get<Status>("/status"),
 	models: () => get<string[]>("/models"),
-	sessions: (agent: string) => get<Conversation[]>(`${a(agent)}/sessions`),
+	sessions: (agent: string) => get<Conversation[]>(`${a(agent)}/sessions?ephemeral=1`),
 	removeSession: (agent: string, session: string) => post<{ removed: boolean; unsubscribed: string[]; sources: string[]; servers: string[] }>(`${a(agent)}/remove`, { session }),
 	renameSession: (agent: string, session: string, to: string) => post<{ session: string; name?: string }>(`${a(agent)}/rename`, { session, to }),
 	pinSession: (agent: string, session: string, pinned: boolean) => post<{ pinned: boolean }>(`${a(agent)}/pin`, { session, pinned }),
