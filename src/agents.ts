@@ -755,6 +755,8 @@ export class AgentManager {
 	private doingsCache = new Map<string, { mtimeMs: number; size: number; entries: Array<{ at: number; text: string }> }>();
 	/** The worktrees of tasks whose call is committing and removing them right now (`finishTaskWorktree`). */
 	private gathering = new Set<string>();
+	/** Worktrees of tasks handed on without waiting that pine is settling right now (`settleForAsker`): a stop waits for them. */
+	private settling = new Set<Promise<void>>();
 	/** Set by pine.ts. Routes of pine.json that are added or removed while the daemon runs go through it. */
 	router?: Router;
 	/** Set by the daemon once the scheduler exists. */
@@ -5652,7 +5654,7 @@ export class AgentManager {
 			void r.live?.session.abort().catch(() => {});
 		}
 		let grace: NodeJS.Timeout | undefined;
-		await Promise.race([Promise.allSettled([...this.lanes.values(), this.tidying]), new Promise((r) => (grace = setTimeout(r, 5000)))]);
+		await Promise.race([Promise.allSettled([...this.lanes.values(), this.tidying, ...this.settling]), new Promise((r) => (grace = setTimeout(r, 5000)))]);
 		clearTimeout(grace);
 		await Promise.allSettled([...this.lives.values()].map((l) => this.dispose(l)));
 		this.openWords.clear();
@@ -6347,7 +6349,7 @@ export class AgentManager {
 	 * A cancelled task is settled too, but its note goes nowhere: its asker is not told (`tellAsker`).
 	 */
 	private settleForAsker(task: Task, tree: worktrees.Worktree): void {
-		void this.settleTaskWorktree(tree, { created: Boolean(task.meta.worktreeNew) })
+		const p: Promise<void> = this.settleTaskWorktree(tree, { created: Boolean(task.meta.worktreeNew) })
 			.then(
 				(r) => r.text,
 				(e) => `The worktree ${tree.path} could not be looked at (${errText(e)}). What the task did is on the branch ${tree.branch} or in that folder.`,
@@ -6358,7 +6360,9 @@ export class AgentManager {
 				this.tasks.update(task.id, { meta });
 				if (!this.stopping) this.tellAsker({ ...task, meta });
 			})
-			.catch((e) => this.log.warn(`the answer of task #${task.id} could not be passed on`, errText(e)));
+			.catch((e) => this.log.warn(`the answer of task #${task.id} could not be passed on`, errText(e)))
+			.finally(() => this.settling.delete(p));
+		this.settling.add(p);
 	}
 
 	/** Tasks handed on without waiting that ended while pine stopped: their asker is told now (`TaskMeta.notify`). */
