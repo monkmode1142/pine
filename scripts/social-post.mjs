@@ -6,15 +6,18 @@
 //
 // Usage:
 //   node scripts/social-post.mjs --extract --tag v0.87.0 [--repo pmndre/pine]
+//   node scripts/social-post.mjs --contributors --tag v0.87.0 [--repo pmndre/pine] [--state state.json] [--exclude abernier]
 //   node scripts/social-post.mjs --plan plan.json [--platform x|linkedin|all] [--state state.json] [--dry-run] [--keep-compiled out.mp4]
 //   node scripts/social-post.mjs --edit-linkedin <postUrn> (--text <text> | --text-file <path>) [--dry-run]
+//   node scripts/social-post.mjs --comment-linkedin <postUrn> (--text <text> | --text-file <path>) [--author <urn>] [--dry-run]
+//   node scripts/social-post.mjs --reply-x <tweetId> (--text <text> | --text-file <path>) [--dry-run]
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { fetchPrsMedia, repoSlugOf } from "./changelog.mjs";
-import { DEFAULT_LINKEDIN_VERSION, linkedinFetch, loadSocialEnv, xFetch } from "./social-auth.mjs";
+import { DEFAULT_LINKEDIN_VERSION, linkedinFetch, loadSocialEnv, resolveLinkedinAuthorUrn, xFetch } from "./social-auth.mjs";
 
 const X_CHUNK_BYTES = 4 * 1024 * 1024;
 const X_TCO_URL_LEN = 23;
@@ -654,9 +657,11 @@ async function postToLinkedin(liPlan, { env, tmpDir, dryRun, keepCompiled }) {
 		}
 	}
 
+	const authorUrn = resolveLinkedinAuthorUrn(env, liPlan.authorUrn || null);
 	if (dryRun) {
 		return {
 			dryRun: true,
+			authorUrn,
 			chars: [...liPlan.text].length,
 			text: liPlan.text,
 			title: liPlan.title || null,
@@ -667,18 +672,17 @@ async function postToLinkedin(liPlan, { env, tmpDir, dryRun, keepCompiled }) {
 		};
 	}
 
-	const personUrn = env.LINKEDIN_PERSON_URN;
-	if (!personUrn) throw new Error("Missing LINKEDIN_PERSON_URN — run: node scripts/social-auth.mjs linkedin");
+	if (!authorUrn) throw new Error("Missing LINKEDIN_AUTHOR_URN / LINKEDIN_PERSON_URN — run: node scripts/social-auth.mjs linkedin");
 
 	const ctx = { env, versionBox: {} };
 	let videoUrn = null;
 	if (finalVideoPath) {
-		videoUrn = await uploadVideoToLinkedin(finalVideoPath, personUrn, ctx);
+		videoUrn = await uploadVideoToLinkedin(finalVideoPath, authorUrn, ctx);
 	}
 
 	/** @type {Record<string, unknown>} */
 	const payload = {
-		author: personUrn,
+		author: authorUrn,
 		commentary: liPlan.text,
 		visibility: "PUBLIC",
 		distribution: {
@@ -774,6 +778,178 @@ async function editLinkedinPostText(postUrn, commentary, { env, dryRun }) {
 	};
 }
 
+/**
+ * Posts a comment on an existing LinkedIn post (e.g. for async contributor thanks after publish).
+ * @param {string} postUrn
+ * @param {string} text
+ * @param {{ env: Record<string, string>; authorUrn?: string | null; dryRun: boolean }} opts
+ */
+async function commentOnLinkedinPost(postUrn, text, { env, authorUrn: authorOverride = null, dryRun }) {
+	if (!postUrn || !text) throw new Error("--comment-linkedin requires a post URN and non-empty text");
+	const authorUrn = resolveLinkedinAuthorUrn(env, authorOverride);
+	if (dryRun) {
+		return { dryRun: true, postUrn, actor: authorUrn, chars: [...text].length, text };
+	}
+	if (!authorUrn) throw new Error("Missing LINKEDIN_AUTHOR_URN / LINKEDIN_PERSON_URN");
+	const ctx = { env, versionBox: {} };
+	const res = await linkedinRest(
+		`https://api.linkedin.com/rest/socialActions/${encodeURIComponent(postUrn)}/comments`,
+		{
+			method: "POST",
+			headers: { "Content-Type": "application/json" },
+			body: JSON.stringify({
+				actor: authorUrn,
+				object: postUrn,
+				message: { text },
+			}),
+		},
+		ctx,
+	);
+	if (!res.ok) {
+		const errText = await res.text();
+		return {
+			ok: false,
+			postUrn,
+			actor: authorUrn,
+			apiVersion: ctx.versionBox.version,
+			error: `LinkedIn comment failed (${res.status}): ${errText}`,
+		};
+	}
+	const commentId = res.headers.get("x-restli-id") || "";
+	return {
+		ok: true,
+		postUrn,
+		actor: authorUrn,
+		commentId,
+		apiVersion: ctx.versionBox.version,
+		url: `https://www.linkedin.com/feed/update/${postUrn}/`,
+	};
+}
+
+/**
+ * Posts a standalone reply tweet on X (e.g. for async contributor thanks after a thread went live).
+ * @param {string} replyToId
+ * @param {string} text
+ * @param {{ env: Record<string, string>; dryRun: boolean }} opts
+ */
+async function replyOnX(replyToId, text, { env, dryRun }) {
+	if (!replyToId || !text) throw new Error("--reply-x requires a tweet ID and non-empty text");
+	const weighted = xWeightedLength(text);
+	if (weighted > X_MAX_CHARS) {
+		throw new Error(`X reply exceeds ${X_MAX_CHARS} weighted chars (${weighted})`);
+	}
+	if (dryRun) {
+		return { dryRun: true, replyToId, weightedChars: weighted, text };
+	}
+	const res = await xFetch("https://api.x.com/2/tweets", {
+		env,
+		method: "POST",
+		headers: { "Content-Type": "application/json" },
+		body: JSON.stringify({
+			text,
+			reply: { in_reply_to_tweet_id: String(replyToId) },
+		}),
+	});
+	const json = await res.json().catch(() => ({}));
+	if (!res.ok || !json.data?.id) {
+		return { ok: false, replyToId, error: `X reply failed (${res.status}): ${JSON.stringify(json)}` };
+	}
+	const id = String(json.data.id);
+	return { ok: true, id, replyToId, url: `https://x.com/i/status/${id}` };
+}
+
+/**
+ * Resolves unique external contributors from a release's changelog (`by @login in .../pull/N`),
+ * deduplicating multi-PR authors into `mentionIn: "first-post"` vs `"pr-reply"`, and looking up
+ * X/LinkedIn handles from GitHub user profiles + social_accounts (cached in state.contributors).
+ * Never blocks when a handle cannot be resolved.
+ * @param {string} tag
+ * @param {{ repo?: string; statePath?: string | null; exclude?: string[] }} [opts]
+ */
+function resolveReleaseContributors(tag, { repo: repoArg, statePath = null, exclude = ["abernier"] } = {}) {
+	const repo = repoArg || repoSlugOf();
+	const raw = execFileSync(
+		"gh",
+		["release", "view", tag, "-R", repo, "--json", "tagName,body,url"],
+		{ encoding: "utf8" },
+	);
+	const rel = JSON.parse(raw);
+	const body = rel.body || "";
+	const excluded = new Set(exclude.map((s) => s.toLowerCase()));
+
+	/** @type {Map<string, number[]>} */
+	const byAuthor = new Map();
+	const lineRe = /\bby @([A-Za-z0-9-]+)\s+in\s+https:\/\/github\.com\/[^\s]+\/pull\/(\d+)/g;
+	for (const m of body.matchAll(lineRe)) {
+		const login = m[1];
+		const pr = Number(m[2]);
+		if (excluded.has(login.toLowerCase()) || login.endsWith("[bot]")) continue;
+		const list = byAuthor.get(login) || [];
+		if (!list.includes(pr)) list.push(pr);
+		byAuthor.set(login, list);
+	}
+
+	const state = loadState(statePath);
+	if (!state.contributors || typeof state.contributors !== "object") state.contributors = {};
+	let stateDirty = false;
+
+	const contributors = [];
+	const unresolved = [];
+	for (const [login, prNumbers] of byAuthor.entries()) {
+		let cached = state.contributors[login];
+		if (!cached) {
+			let xHandle = null;
+			let linkedin = null;
+			let name = null;
+			try {
+				const u = JSON.parse(execFileSync("gh", ["api", `/users/${login}`], { encoding: "utf8" }));
+				if (u.name && u.name !== "—") name = u.name;
+				if (u.twitter_username) xHandle = `@${String(u.twitter_username).replace(/^@/, "")}`;
+				if (typeof u.blog === "string" && /linkedin\.com\/in\//i.test(u.blog)) linkedin = u.blog;
+			} catch {
+				// Non-blocking: ignore GitHub lookup failure
+			}
+			try {
+				const socials = JSON.parse(
+					execFileSync("gh", ["api", `/users/${login}/social_accounts`], { encoding: "utf8" }),
+				);
+				if (Array.isArray(socials)) {
+					for (const s of socials) {
+						if (!xHandle && s.provider === "twitter" && s.url) {
+							const handle = String(s.url).replace(/\/+$/, "").split("/").pop();
+							if (handle) xHandle = `@${handle.replace(/^@/, "")}`;
+						}
+						if (!linkedin && s.provider === "linkedin" && s.url) {
+							linkedin = String(s.url);
+						}
+					}
+				}
+			} catch {
+				// Non-blocking
+			}
+			cached = { x: xHandle, linkedin, name };
+			state.contributors[login] = cached;
+			stateDirty = true;
+		}
+		const entry = {
+			github: login,
+			prNumbers,
+			prCount: prNumbers.length,
+			mentionIn: prNumbers.length > 1 ? "first-post" : "pr-reply",
+			x: cached.x || null,
+			linkedin: cached.linkedin || null,
+			name: cached.name || null,
+		};
+		contributors.push(entry);
+		if (!entry.x || !entry.linkedin) {
+			unresolved.push({ github: login, missingX: !entry.x, missingLinkedin: !entry.linkedin });
+		}
+	}
+
+	if (stateDirty && statePath) saveState(statePath, state);
+	return { releaseTag: rel.tagName, releaseUrl: rel.url, contributors, unresolved };
+}
+
 function argValue(args, flag) {
 	const idx = args.indexOf(flag);
 	return idx >= 0 && idx + 1 < args.length ? args[idx + 1] : null;
@@ -786,6 +962,18 @@ async function main() {
 		if (!tag) throw new Error("--extract requires --tag <vX.Y.Z>");
 		const repo = argValue(args, "--repo") || undefined;
 		const info = extractReleaseReels(tag, { repo });
+		console.log(JSON.stringify(info, null, 2));
+		return;
+	}
+
+	if (args.includes("--contributors")) {
+		const tag = argValue(args, "--tag");
+		if (!tag) throw new Error("--contributors requires --tag <vX.Y.Z>");
+		const repo = argValue(args, "--repo") || undefined;
+		const statePath = argValue(args, "--state");
+		const excludeArg = argValue(args, "--exclude");
+		const exclude = excludeArg ? excludeArg.split(",").map((s) => s.trim()).filter(Boolean) : ["abernier"];
+		const info = resolveReleaseContributors(tag, { repo, statePath, exclude });
 		console.log(JSON.stringify(info, null, 2));
 		return;
 	}
@@ -804,13 +992,45 @@ async function main() {
 		return;
 	}
 
+	const commentLiUrn = argValue(args, "--comment-linkedin");
+	if (commentLiUrn) {
+		const textArg = argValue(args, "--text");
+		const textFile = argValue(args, "--text-file");
+		const text = textFile ? fs.readFileSync(textFile, "utf8").trim() : textArg;
+		if (!text) throw new Error("--comment-linkedin requires --text <text> or --text-file <path>");
+		const authorUrn = argValue(args, "--author");
+		const dryRun = args.includes("--dry-run");
+		const env = loadSocialEnv();
+		const res = await commentOnLinkedinPost(commentLiUrn, text, { env, authorUrn, dryRun });
+		console.log(JSON.stringify(res, null, 2));
+		if (res.ok === false) process.exitCode = 1;
+		return;
+	}
+
+	const replyXTweetId = argValue(args, "--reply-x");
+	if (replyXTweetId) {
+		const textArg = argValue(args, "--text");
+		const textFile = argValue(args, "--text-file");
+		const text = textFile ? fs.readFileSync(textFile, "utf8").trim() : textArg;
+		if (!text) throw new Error("--reply-x requires --text <text> or --text-file <path>");
+		const dryRun = args.includes("--dry-run");
+		const env = loadSocialEnv();
+		const res = await replyOnX(replyXTweetId, text, { env, dryRun });
+		console.log(JSON.stringify(res, null, 2));
+		if (res.ok === false) process.exitCode = 1;
+		return;
+	}
+
 	const planPath = argValue(args, "--plan");
 	if (!planPath) {
 		console.error(
 			"Usage:\n" +
 				"  node scripts/social-post.mjs --extract --tag v0.87.0 [--repo pmndre/pine]\n" +
+				"  node scripts/social-post.mjs --contributors --tag v0.87.0 [--repo pmndre/pine] [--state state.json]\n" +
 				"  node scripts/social-post.mjs --plan plan.json [--platform x|linkedin|all] [--state state.json] [--dry-run] [--keep-compiled out.mp4]\n" +
-				"  node scripts/social-post.mjs --edit-linkedin <postUrn> (--text <text> | --text-file <path>) [--dry-run]",
+				"  node scripts/social-post.mjs --edit-linkedin <postUrn> (--text <text> | --text-file <path>) [--dry-run]\n" +
+				"  node scripts/social-post.mjs --comment-linkedin <postUrn> (--text <text> | --text-file <path>) [--author <urn>] [--dry-run]\n" +
+				"  node scripts/social-post.mjs --reply-x <tweetId> (--text <text> | --text-file <path>) [--dry-run]",
 		);
 		process.exit(2);
 	}

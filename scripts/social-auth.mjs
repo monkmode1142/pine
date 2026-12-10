@@ -6,7 +6,8 @@
 //
 // Usage:
 //   node scripts/social-auth.mjs check
-//   node scripts/social-auth.mjs linkedin [--no-open] [--port 8789]
+//   node scripts/social-auth.mjs linkedin [--org <id>] [--personal] [--scope "..."] [--no-open] [--port 8789]
+//   node scripts/social-auth.mjs refresh
 import { execFile } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
@@ -191,13 +192,32 @@ function openBrowser(url) {
 	execFile(cmd, args, () => {});
 }
 
-async function runLinkedinAuth({ port = 8789, noOpen = false } = {}) {
+/**
+ * Resolves the LinkedIn author URN for posting/uploading/commenting.
+ * Prefers explicit override, then LINKEDIN_AUTHOR_URN, then LINKEDIN_ORG_ID, then LINKEDIN_PERSON_URN.
+ * @param {Record<string, string>} env
+ * @param {string | null} [overrideUrn]
+ * @returns {string | null}
+ */
+export function resolveLinkedinAuthorUrn(env, overrideUrn = null) {
+	if (overrideUrn) return overrideUrn;
+	if (env.LINKEDIN_AUTHOR_URN) return env.LINKEDIN_AUTHOR_URN;
+	if (env.LINKEDIN_ORG_ID) return `urn:li:organization:${env.LINKEDIN_ORG_ID}`;
+	return env.LINKEDIN_PERSON_URN || null;
+}
+
+async function runLinkedinAuth({ port = 8789, noOpen = false, orgId = null, personal = false, scopeOverride = null } = {}) {
 	const env = loadSocialEnv();
 	const clientId = env.LINKEDIN_CLIENT_ID;
 	const clientSecret = env.LINKEDIN_CLIENT_SECRET;
 	if (!clientId || !clientSecret) {
 		throw new Error(`Missing LINKEDIN_CLIENT_ID or LINKEDIN_CLIENT_SECRET in ${socialEnvPath()}`);
 	}
+
+	const effectiveOrgId = personal ? null : (orgId || env.LINKEDIN_ORG_ID || null);
+	const scope =
+		scopeOverride ||
+		(effectiveOrgId ? "openid profile w_member_social w_organization_social" : "openid profile w_member_social");
 
 	const redirectUri = `http://127.0.0.1:${port}/callback`;
 	const state = crypto.randomBytes(16).toString("hex");
@@ -206,7 +226,7 @@ async function runLinkedinAuth({ port = 8789, noOpen = false } = {}) {
 	authUrl.searchParams.set("client_id", clientId);
 	authUrl.searchParams.set("redirect_uri", redirectUri);
 	authUrl.searchParams.set("state", state);
-	authUrl.searchParams.set("scope", "openid profile w_member_social");
+	authUrl.searchParams.set("scope", scope);
 
 	const code = await new Promise((resolve, reject) => {
 		const server = http.createServer((req, res) => {
@@ -280,22 +300,104 @@ async function runLinkedinAuth({ port = 8789, noOpen = false } = {}) {
 	}
 
 	const personUrn = `urn:li:person:${userJson.sub}`;
+	const authorUrn = effectiveOrgId ? `urn:li:organization:${effectiveOrgId}` : personUrn;
 	const expiresInSec = Number(tokenJson.expires_in || 5184000);
 	const expiresAt = new Date(Date.now() + expiresInSec * 1000).toISOString();
 
-	saveSocialEnv({
+	/** @type {Record<string, string>} */
+	const updates = {
 		LINKEDIN_ACCESS_TOKEN: tokenJson.access_token,
 		LINKEDIN_PERSON_URN: personUrn,
+		LINKEDIN_AUTHOR_URN: authorUrn,
 		LINKEDIN_EXPIRES_AT: expiresAt,
-	});
+		LINKEDIN_SCOPE: String(tokenJson.scope || scope),
+	};
+	if (effectiveOrgId) updates.LINKEDIN_ORG_ID = String(effectiveOrgId);
+	if (tokenJson.refresh_token) {
+		updates.LINKEDIN_REFRESH_TOKEN = tokenJson.refresh_token;
+		if (tokenJson.refresh_token_expires_in) {
+			updates.LINKEDIN_REFRESH_EXPIRES_AT = new Date(
+				Date.now() + Number(tokenJson.refresh_token_expires_in) * 1000,
+			).toISOString();
+		}
+	}
+	saveSocialEnv(updates);
 
 	console.log(JSON.stringify({
 		ok: true,
 		name: userJson.name,
 		personUrn,
+		authorUrn,
+		orgId: effectiveOrgId,
+		scope: updates.LINKEDIN_SCOPE,
+		hasRefreshToken: Boolean(tokenJson.refresh_token),
 		expiresAt,
 		daysRemaining: Math.floor(expiresInSec / 86400),
 		envPath: socialEnvPath(),
+	}, null, 2));
+}
+
+async function runLinkedinRefresh() {
+	const env = loadSocialEnv();
+	const clientId = env.LINKEDIN_CLIENT_ID;
+	const clientSecret = env.LINKEDIN_CLIENT_SECRET;
+	const refreshToken = env.LINKEDIN_REFRESH_TOKEN;
+	if (!clientId || !clientSecret) {
+		throw new Error(`Missing LINKEDIN_CLIENT_ID or LINKEDIN_CLIENT_SECRET in ${socialEnvPath()}`);
+	}
+	if (!refreshToken) {
+		console.log(JSON.stringify({
+			ok: false,
+			needsOAuth: true,
+			reason: "No LINKEDIN_REFRESH_TOKEN stored; LinkedIn only issues refresh tokens on apps with Community Management / Marketing API. Re-run browser OAuth renewal.",
+		}, null, 2));
+		process.exitCode = 2;
+		return;
+	}
+	const body = new URLSearchParams({
+		grant_type: "refresh_token",
+		refresh_token: refreshToken,
+		client_id: clientId,
+		client_secret: clientSecret,
+	});
+	const res = await fetch("https://www.linkedin.com/oauth/v2/accessToken", {
+		method: "POST",
+		headers: { "Content-Type": "application/x-www-form-urlencoded" },
+		body,
+	});
+	const json = await res.json().catch(() => ({}));
+	if (!res.ok || !json.access_token) {
+		console.log(JSON.stringify({
+			ok: false,
+			needsOAuth: true,
+			status: res.status,
+			error: json.error_description || json.error || JSON.stringify(json),
+		}, null, 2));
+		process.exitCode = 1;
+		return;
+	}
+	const expiresInSec = Number(json.expires_in || 5184000);
+	const expiresAt = new Date(Date.now() + expiresInSec * 1000).toISOString();
+	/** @type {Record<string, string>} */
+	const updates = {
+		LINKEDIN_ACCESS_TOKEN: json.access_token,
+		LINKEDIN_EXPIRES_AT: expiresAt,
+	};
+	if (json.refresh_token) {
+		updates.LINKEDIN_REFRESH_TOKEN = json.refresh_token;
+		if (json.refresh_token_expires_in) {
+			updates.LINKEDIN_REFRESH_EXPIRES_AT = new Date(
+				Date.now() + Number(json.refresh_token_expires_in) * 1000,
+			).toISOString();
+		}
+	}
+	saveSocialEnv(updates);
+	console.log(JSON.stringify({
+		ok: true,
+		refreshed: true,
+		expiresAt,
+		daysRemaining: Math.floor(expiresInSec / 86400),
+		authorUrn: resolveLinkedinAuthorUrn(env),
 	}, null, 2));
 }
 
@@ -340,6 +442,10 @@ async function runCheck() {
 				report.linkedin.ok = true;
 				report.linkedin.name = json.name;
 				report.linkedin.personUrn = `urn:li:person:${json.sub}`;
+				report.linkedin.authorUrn = resolveLinkedinAuthorUrn(env);
+				report.linkedin.orgId = env.LINKEDIN_ORG_ID || null;
+				report.linkedin.scope = env.LINKEDIN_SCOPE || null;
+				report.linkedin.hasRefreshToken = Boolean(env.LINKEDIN_REFRESH_TOKEN);
 			} else {
 				report.linkedin.error = json.message || JSON.stringify(json);
 			}
@@ -363,12 +469,21 @@ async function main() {
 	}
 	if (cmd === "linkedin") {
 		const noOpen = args.includes("--no-open");
+		const personal = args.includes("--personal");
 		const portIdx = args.indexOf("--port");
 		const port = portIdx >= 0 ? Number(args[portIdx + 1]) : 8789;
-		await runLinkedinAuth({ port, noOpen });
+		const orgIdx = args.indexOf("--org");
+		const orgId = orgIdx >= 0 ? args[orgIdx + 1] : null;
+		const scopeIdx = args.indexOf("--scope");
+		const scopeOverride = scopeIdx >= 0 ? args[scopeIdx + 1] : null;
+		await runLinkedinAuth({ port, noOpen, orgId, personal, scopeOverride });
 		return;
 	}
-	console.error("Usage: node scripts/social-auth.mjs <check|linkedin> [--no-open] [--port 8789]");
+	if (cmd === "refresh") {
+		await runLinkedinRefresh();
+		return;
+	}
+	console.error("Usage: node scripts/social-auth.mjs <check|linkedin|refresh> [--org <id>] [--personal] [--no-open] [--port 8789]");
 	process.exit(2);
 }
 
