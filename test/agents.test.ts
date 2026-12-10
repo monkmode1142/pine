@@ -326,6 +326,38 @@ test("a message for a busy session can be queued or steered into the running tas
 	await h.close();
 });
 
+test("agent/<id>/message publishes stopReason and steered messages persist pre-steer replies in meta.before", async () => {
+	const h = await harness({ agents: { main: {} } });
+	let go1 = false;
+	h.mock.state.scripts.pre = [
+		{ tools: [{ name: "bash", args: { command: "echo ok" } }] },
+		{ text: "PRE-STEER-SUMMARY", until: () => go1 },
+	];
+	h.mock.state.scripts.post = [{ text: "POST-STEER-DONE" }];
+	const messages: Array<Record<string, unknown>> = [];
+	const unsub = h.pine.bus.subscribe("agent/main/message", (ev) => {
+		if (ev.payload && typeof ev.payload === "object") messages.push(ev.payload as Record<string, unknown>);
+	});
+	const first = h.pine.agents.submit({ agent: "main", prompt: "@@REF:pre@@ work", ...owner });
+	await until(() => h.mock.state.requests.length >= 2, 5000, "second step reached model");
+	const steered = h.pine.agents.submit({ agent: "main", prompt: "@@REF:post@@ follow up", kind: "prompt", whenBusy: "steer", ...owner });
+	assert.equal(steered.meta.steered, first.id);
+	go1 = true;
+	const res = await h.pine.agents.wait(first.id);
+	unsub();
+	assert.equal(res.status, "done");
+	assert.equal(res.text, "POST-STEER-DONE");
+	assert.deepEqual(
+		messages.map((m) => m.stopReason),
+		["toolUse", "stop", "stop"],
+		"message events carry stopReason for toolUse and completed replies",
+	);
+	const savedSteer = h.pine.tasks.get(steered.id)!;
+	assert.equal(typeof savedSteer.meta.read, "number");
+	assert.equal(savedSteer.meta.before, "PRE-STEER-SUMMARY", "completed reply before steered message was read is persisted");
+	await h.close();
+});
+
 /** A path for the shell, quoted: on Windows it is Git's bash, where a backslash in a path given as it is is no separator. */
 const shPath = (p: string) => `'${p.replace(/\\/g, "/")}'`;
 

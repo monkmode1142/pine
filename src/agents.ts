@@ -2092,7 +2092,7 @@ export class AgentManager {
 	}
 
 	/** A steered message is in the conversation now: noted on its task, and told to the UIs (`agent/<id>/read`). */
-	private steerRead(entry: Steering): void {
+	private steerRead(entry: Steering, before?: string): void {
 		entry.read = true;
 		const t = this.tasks.get(entry.id);
 		if (!t) return;
@@ -2104,7 +2104,8 @@ export class AgentManager {
 			}
 		}
 		const at = Date.now();
-		this.tasks.update(t.id, { meta: { ...t.meta, read: at } });
+		const keptBefore = before && before.trim() && !silent(before) ? (this.bus.redact ? this.bus.redact(before) : before) : undefined;
+		this.tasks.update(t.id, { meta: { ...t.meta, read: at, ...(keptBefore ? { before: keptBefore } : {}) } });
 		const ev = this.bus.publish(`agent/${t.agent}/read`, { task: t.meta.steered, by: t.id, agent: t.agent, session: t.session, at }, { persist: false, source: `agent:${t.agent}` });
 		if (t.meta.steered !== undefined) this.appendLive(t.meta.steered, ev);
 	}
@@ -5981,6 +5982,8 @@ export class AgentManager {
 				}, ms);
 				streamTimer.unref();
 			};
+			let replyBeforeSteer: string | undefined;
+			const assistantTextOf = (m: any): string => (Array.isArray(m?.content) ? m.content : typeof m?.content === "string" ? [{ type: "text", text: m.content }] : []).filter((c: any) => c?.type === "text" && typeof c.text === "string").map((c: any) => c.text).join("");
 			const unsubscribe = live.session.subscribe((e: any) => {
 				if (e.type === "turn_start") {
 					callAt = Date.now();
@@ -6017,7 +6020,9 @@ export class AgentManager {
 					const read = (Array.isArray(e.message.content) ? e.message.content : [{ type: "text", text: e.message.content }]).filter((c: any) => c.type === "text").map((c: any) => String(c.text)).join("");
 					const waiting = live!.steering.find((x) => !x.read && x.said === read);
 					if (waiting) {
-						this.steerRead(waiting);
+						const before = replyBeforeSteer;
+						replyBeforeSteer = undefined;
+						this.steerRead(waiting, before);
 						if (isBgEvent(waiting.kind, waiting.reply, waiting.answers)) ctx.bgSteerReads = (ctx.bgSteerReads ?? 0) + 1;
 					}
 				} else if (e.type === "message_end" && e.message?.role === "assistant") {
@@ -6025,6 +6030,10 @@ export class AgentManager {
 					if (e.message.stopReason !== "aborted" && e.message.stopReason !== "error") {
 						ctx.errored = false;
 						live!.steering = live!.steering.filter((x) => !x.read);
+						if (e.message.stopReason !== "toolUse") {
+							const said = assistantTextOf(e.message);
+							if (said.trim() && !silent(said)) replyBeforeSteer = replyBeforeSteer ? `${replyBeforeSteer}\n\n${said}` : said;
+						}
 					} else if (e.message.stopReason === "error") {
 						// Stop pi's _handlePostAgentRun from looping forever draining queued steered events
 						// (background or reply-bearing talk bursts) into a failing model/provider (e.g. expired OAuth 401).
@@ -6060,7 +6069,7 @@ export class AgentManager {
 					const sum = (stats.timing ??= { readTokens: 0, readMs: 0, writeTokens: 0, writeMs: 0 });
 					for (const k of ["readTokens", "readMs", "writeTokens", "writeMs"] as const) sum[k] += took[k];
 					stats.context = contextAfter(live!.session, e.message, this.acp);
-					this.publishLive(task, `agent/${agent.id}/message`, { ...ids, input: stats.input, output: stats.output, cached: stats.cached, ...(stats.reasoning ? { reasoning: stats.reasoning } : {}), context: stats.context, ...(stats.cost ? { cost: stats.cost } : {}), speed: speedOf(took), quota: this.quotas.get(live!.session?.model?.provider) }, live_);
+					this.publishLive(task, `agent/${agent.id}/message`, { ...ids, ...(e.message.stopReason ? { stopReason: e.message.stopReason } : {}), input: stats.input, output: stats.output, cached: stats.cached, ...(stats.reasoning ? { reasoning: stats.reasoning } : {}), context: stats.context, ...(stats.cost ? { cost: stats.cost } : {}), speed: speedOf(took), quota: this.quotas.get(live!.session?.model?.provider) }, live_);
 				} else if (e.type === "tool_execution_start" && live!.routers?.has(e.toolName)) {
 					// A tool that only hands the call on: what the owner is shown, and what is counted, is the call it leads to.
 					flush();
@@ -6166,7 +6175,11 @@ export class AgentManager {
 					while (ctx.interrupted && !ctx.cancelled && !ctx.timedOut && !streamStalled) {
 						ctx.interrupted = false;
 						const now = live.steering.filter((x) => !x.read);
-						for (const x of now) this.steerRead(x);
+						for (const x of now) {
+							const before = replyBeforeSteer;
+							replyBeforeSteer = undefined;
+							this.steerRead(x, before);
+						}
 						const said = now.map((x) => x.text).join("\n\n");
 						const frame = `<pine-note>\nYour owner stopped your work for ${said ? "the message below" : "their message above"}. A step you were taking was cut off: take it again if it is still needed. Answer the message first. Then go on with your work, unless the message says otherwise.\n</pine-note>`;
 						await live.session.prompt(said ? `${frame}\n\n${said}` : frame, { expandPromptTemplates: false, images: loadImages(now.flatMap((x) => x.images ?? [])) }).catch(stoppedForNow);

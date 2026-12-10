@@ -2518,7 +2518,14 @@ export class PineTui {
 	 * into that turn came after (one steered in before a question does not answer it).
 	 */
 	private renderHistory(tab: Tab, history: Task[]): void {
-		for (const t of history) this.renderPast(tab, t);
+		const byId = new Map<number, Task>();
+		for (const t of history) byId.set(t.id, t);
+		const lastReadSteer = new Map<number, number>();
+		for (const t of history) {
+			const into = t.meta?.steered;
+			if (into !== undefined && t.meta?.read !== undefined && byId.has(into) && byId.get(into)!.status !== "running") lastReadSteer.set(into, t.id);
+		}
+		for (const t of history) this.renderPast(tab, t, byId, lastReadSteer);
 		const last = history.filter((t) => t.meta?.steered === undefined).at(-1);
 		const steered = history.filter((t) => last && t.meta?.steered === last.id).map((t) => t.created);
 		const told = steered.length ? Math.max(...steered) : undefined;
@@ -2534,20 +2541,7 @@ export class PineTui {
 		else this.say(tab, c.gray(`⟲ ${text}`));
 	}
 
-	private renderPast(tab: Tab, t: Task): void {
-		if (t.meta?.compact) {
-			const text = t.status === "done" ? (t.result || "The earlier part of the conversation was summarised.") : `shortening the conversation: ${t.status}${t.error ? ` (${t.error})` : ""}`;
-			const hasSummary = t.status === "done" && (Boolean(t.meta.compaction?.summary) || /about\s+\d+\s+tokens before/i.test(t.result ?? ""));
-			return this.renderCompact(tab, t.id, text, hasSummary);
-		}
-		if (t.kind === "event" && t.meta?.label) this.eventLine(tab, t.meta.label, t.prompt);
-		else if (isGoalRound(t.kind, t.meta?.label)) this.say(tab, c.gray(`↻ ${t.meta.label}`));
-		else if (t.kind === "notify") this.pineLine(tab, t.meta?.label, t.meta?.body);
-		else this.user(tab, ownerWords(t.prompt, t.meta), t.kind === "prompt" ? undefined : t.kind === "thread" ? threadFrom(t.meta?.from, t.agent) : t.kind);
-		(t.meta?.images ?? []).forEach((_, i) => this.picture(tab, `attached picture ${i + 1}`, () => this.client.taskImage(t.id, i)));
-		// It was read by work that was already running; the answer is that work's.
-		if (t.meta?.steered !== undefined) return;
-		this.pastAsked(tab, t);
+	private renderPastOutcome(tab: Tab, t: Task): void {
 		if (t.status === "done") {
 			// NO_REPLY: the agent had nothing to say, which is shown as nothing.
 			if (silent(t.result)) return;
@@ -2557,6 +2551,35 @@ export class PineTui {
 		}
 		else if (t.status === "failed" || t.status === "cancelled") this.say(tab, c.red(`✗ ${t.status}${t.error ? `: ${t.error}` : ""}`));
 		else this.say(tab, c.gray(`… ${t.status}`));
+	}
+
+	private renderPast(tab: Tab, t: Task, byId?: Map<number, Task>, lastReadSteer?: Map<number, number>): void {
+		if (t.meta?.compact) {
+			const text = t.status === "done" ? (t.result || "The earlier part of the conversation was summarised.") : `shortening the conversation: ${t.status}${t.error ? ` (${t.error})` : ""}`;
+			const hasSummary = t.status === "done" && (Boolean(t.meta.compaction?.summary) || /about\s+\d+\s+tokens before/i.test(t.result ?? ""));
+			return this.renderCompact(tab, t.id, text, hasSummary);
+		}
+		const steeredInto = t.meta?.steered;
+		if (steeredInto !== undefined && t.meta?.read !== undefined && t.meta.before && !silent(t.meta.before)) {
+			tab.lastAnswer = t.meta.before;
+			this.add(tab, new Answer(t.meta.before));
+			this.answerPictures(tab, t.agent, t.meta.before, false);
+		}
+		if (t.kind === "event" && t.meta?.label) this.eventLine(tab, t.meta.label, t.prompt);
+		else if (isGoalRound(t.kind, t.meta?.label)) this.say(tab, c.gray(`↻ ${t.meta.label}`));
+		else if (t.kind === "notify") this.pineLine(tab, t.meta?.label, t.meta?.body);
+		else this.user(tab, ownerWords(t.prompt, t.meta), t.kind === "prompt" ? undefined : t.kind === "thread" ? threadFrom(t.meta?.from, t.agent) : t.kind);
+		(t.meta?.images ?? []).forEach((_, i) => this.picture(tab, `attached picture ${i + 1}`, () => this.client.taskImage(t.id, i)));
+		// It was read by work that was already running; the answer is that work's (placed below its last read steered message).
+		if (steeredInto !== undefined) {
+			if (lastReadSteer?.get(steeredInto) === t.id) {
+				const parent = byId?.get(steeredInto);
+				if (parent) this.renderPastOutcome(tab, parent);
+			}
+			return;
+		}
+		this.pastAsked(tab, t);
+		if (!lastReadSteer?.has(t.id)) this.renderPastOutcome(tab, t);
 	}
 
 	private flash(text: string, ms = 4000): void {
@@ -4131,6 +4154,7 @@ export class PineTui {
 					this.answerPictures(tab, p.agent, tab.blocks.get(p.task)!.text);
 				}
 				this.endBlock(tab, p.task);
+				if (typeof p.stopReason === "string" && p.stopReason !== "toolUse") this.endWork(tab);
 				tab.tokens = { input: p.input ?? 0, output: p.output ?? 0, cached: p.cached ?? 0 };
 				if (p.context?.percent !== undefined) tab.context = p.context.percent;
 				if (p.cost) tab.cost = p.cost;

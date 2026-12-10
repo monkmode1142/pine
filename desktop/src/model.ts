@@ -4605,7 +4605,20 @@ export class Store extends Model {
 			if (t.status === "running") tab.running.add(t.id);
 			if (t.status !== "running" && t.status !== "pending") done.add(t.id);
 		}
-		for (const t of history) this.past(tab, t);
+		const replayedReads = new Set<number>();
+		if (liveSnap) {
+			for (const e of liveSnap.events) {
+				if (e.topic.split("/")[2] === "read") {
+					const by = Number((e.payload as { by?: unknown } | undefined)?.by);
+					if (Number.isFinite(by)) replayedReads.add(by);
+				}
+			}
+		}
+		const beforeBySteer = new Map<number, string>();
+		for (const t of history) {
+			if (t.meta?.steered !== undefined && typeof t.meta.before === "string" && t.meta.before.trim()) beforeBySteer.set(t.id, t.meta.before);
+		}
+		this.pastHistory(tab, history, replayedReads);
 		const knownQueued = this.queued.get(`${agent}:${session}`);
 		if (knownQueued) {
 			for (const [id, q] of knownQueued) {
@@ -4634,7 +4647,7 @@ export class Store extends Model {
 			for (const id of liveSnap.running) replayed.add(id);
 			for (const e of liveSnap.events) {
 				if (typeof e.seq === "number" && e.seq > replayedSeq) replayedSeq = e.seq;
-				this.replayLive(tab, e);
+				this.replayLive(tab, e, beforeBySteer);
 			}
 		}
 		if (opts.refill) {
@@ -4738,15 +4751,17 @@ export class Store extends Model {
 				// Fast append-only path: nothing was running or awaiting start before disconnect and nothing is running now.
 				// Append only turns whose id is not yet in `tab.roots`, preserving existing items,
 				// expand state, scroll position, and conversations longer than the history window.
-				let added = false;
+				const fresh: Task[] = [];
 				for (const t of history) {
 					if (t.status !== "running" && t.status !== "pending") sync.done.add(t.id);
 					if (tab.roots.has(t.id)) continue;
 					tab.roots.add(t.id);
-					this.past(tab, t);
-					added = true;
+					fresh.push(t);
 				}
-				if (added) this.takeStats(tab, history.findLast((t) => t.meta?.stats)?.meta?.stats);
+				if (fresh.length) {
+					this.pastHistory(tab, fresh);
+					this.takeStats(tab, history.findLast((t) => t.meta?.stats)?.meta?.stats);
+				}
 			} else {
 				const applied = await this.applyHistory(tab, raw, { epoch, refill: true });
 				if (applied) {
@@ -4888,9 +4903,36 @@ export class Store extends Model {
 		tab.add({ t: "model", agent: tab.agent });
 	}
 
-	private past(tab: Tab, t: Task): void {
-		// One that has not started, or was steered into running work and not read yet, waits below that work (`waits`).
-		const waits = t.status === "pending" || (t.meta?.steered !== undefined && !t.meta.read && tab.running.has(t.meta.steered)) ? { waits: t.id } : {};
+	private pastHistory(tab: Tab, history: Task[], replayedReads?: Set<number>): void {
+		const byId = new Map<number, Task>();
+		for (const t of history) byId.set(t.id, t);
+		// For a finished turn that read steered messages, its final outcome belongs below its last read steered message
+		// (pre-steer replies are restored from each steered message's `meta.before`).
+		const lastReadSteer = new Map<number, number>();
+		for (const t of history) {
+			const into = t.meta?.steered;
+			if (into !== undefined && t.meta?.read !== undefined && byId.has(into) && !tab.running.has(into)) lastReadSteer.set(into, t.id);
+		}
+		for (const t of history) this.past(tab, t, { byId, lastReadSteer, replayedReads });
+	}
+
+	private pastOutcome(tab: Tab, t: Task): void {
+		if (t.status === "done") {
+			// NO_REPLY: the agent had nothing to say, which is shown as nothing.
+			if (silent(t.result)) return;
+			if (t.result) tab.lastAnswer = t.result;
+			tab.add({ t: "answer", task: t.id, agent: t.agent, text: t.result || "(no answer)", live: false, at: t.finished ?? t.created });
+		} else if (t.status === "cancelled") tab.note("Stopped", "muted");
+		else if (t.status === "failed") this.failed(tab, t.error);
+	}
+
+	private past(tab: Tab, t: Task, ctx?: { byId: Map<number, Task>; lastReadSteer: Map<number, number>; replayedReads?: Set<number> }): void {
+		const steeredInto = t.meta?.steered;
+		const isUserSteer = steeredInto !== undefined && t.kind !== "event" && t.kind !== "notify" && !isGoalRound(t.kind, t.meta?.label);
+		const replayedRead = isUserSteer && ctx?.replayedReads?.has(t.id) === true;
+		// One that has not started, or was steered into running work and not read yet (or whose `read` event is about to be replayed),
+		// waits below that work (`waits`) so pre-steer work lands above it.
+		const waits = t.status === "pending" || (steeredInto !== undefined && (!t.meta?.read || replayedRead) && tab.running.has(steeredInto)) ? { waits: t.id } : {};
 		if (t.meta?.compact) {
 			const status = t.status === "done" ? "done" : t.status === "cancelled" ? "cancelled" : t.status === "failed" ? "failed" : "running";
 			const c = t.meta.compaction;
@@ -4913,6 +4955,10 @@ export class Store extends Model {
 				...waits,
 			});
 		}
+		if (steeredInto !== undefined && t.meta?.read !== undefined && !replayedRead && t.meta.before && !silent(t.meta.before)) {
+			tab.lastAnswer = t.meta.before;
+			tab.add({ t: "answer", task: steeredInto, agent: t.agent, text: t.meta.before, live: false, at: t.meta.read });
+		}
 		const images = (t.meta?.images ?? []).map((img, i) => ({ name: imageName(img, `attached picture ${i + 1}`), url: media.task(t.id, i) }));
 		if (t.kind === "event") {
 			tab.add({ t: "event", label: eventLabel(t.meta?.label, t.prompt), body: eventBody(t.prompt), steered: t.meta?.steered !== undefined || undefined, at: t.created, ...waits });
@@ -4924,18 +4970,18 @@ export class Store extends Model {
 			tab.add({ ...pineNote(t.meta?.label, t.meta?.body), steered: t.meta?.steered !== undefined || undefined, at: t.created, ...waits });
 			for (const img of images) tab.add({ t: "media", kind: "image", ...img, ...waits });
 		} else {
-			tab.add({ t: "user", ...ownerText({ prompt: t.prompt, quotes: t.meta?.quotes, references: t.meta?.references, body: t.meta?.body }), ...(images.length ? { images } : {}), from: t.kind === "prompt" ? undefined : t.kind === "thread" ? threadFrom(t.meta?.from, t.agent) : t.kind, task: t.kind === "prompt" && t.meta?.trust === "owner" && t.meta?.steered === undefined ? t.id : undefined, at: t.created, steer: t.meta?.steered === undefined ? undefined : { task: t.id, into: t.meta.steered, read: t.meta.read, at: t.created }, ...waits });
+			tab.add({ t: "user", ...ownerText({ prompt: t.prompt, quotes: t.meta?.quotes, references: t.meta?.references, body: t.meta?.body }), ...(images.length ? { images } : {}), from: t.kind === "prompt" ? undefined : t.kind === "thread" ? threadFrom(t.meta?.from, t.agent) : t.kind, task: t.kind === "prompt" && t.meta?.trust === "owner" && steeredInto === undefined ? t.id : undefined, at: t.created, steer: steeredInto === undefined ? undefined : { task: t.id, into: steeredInto, read: replayedRead ? undefined : t.meta?.read, at: t.created }, ...waits });
 		}
-		// It was read by work that was already running; the answer is that work's.
-		if (t.meta?.steered !== undefined) return;
+		// It was read by work that was already running; the final outcome of that work lands below its last read steered message.
+		if (steeredInto !== undefined) {
+			if (ctx?.lastReadSteer.get(steeredInto) === t.id) {
+				const parent = ctx.byId.get(steeredInto);
+				if (parent) this.pastOutcome(tab, parent);
+			}
+			return;
+		}
 		if (t.meta?.asked?.length) tab.add({ t: "questions", task: t.id, agent: t.agent, asked: [...t.meta.asked] });
-		if (t.status === "done") {
-			// NO_REPLY: the agent had nothing to say, which is shown as nothing.
-			if (silent(t.result)) return;
-			if (t.result) tab.lastAnswer = t.result;
-			tab.add({ t: "answer", task: t.id, agent: t.agent, text: t.result || "(no answer)", live: false, at: t.finished ?? t.created });
-		} else if (t.status === "cancelled") tab.note("Stopped", "muted");
-		else if (t.status === "failed") this.failed(tab, t.error);
+		if (!ctx?.lastReadSteer.has(t.id)) this.pastOutcome(tab, t);
 	}
 
 	/** A tab on one task, typically a sub-agent: what it was given, thought and wrote, and every tool call. */
@@ -6803,6 +6849,8 @@ export class Store extends Model {
 		const otherFiles = files.filter((f) => !f.preview).map((f) => f.name);
 		const images = files.filter((f): f is Attachment & { preview: string } => Boolean(f.preview)).map((f) => ({ name: f.name, url: f.preview }));
 		const mine = tab.add({ t: "user", text: typed, ...(otherFiles.length ? { files: otherFiles } : {}), ...(images.length ? { images } : {}), quotes: sent, ...(sentRefs ? { references: sentRefs } : {}), at: Date.now(), ...waits });
+		// Whatever response was already shown when the owner replied stays as a response and is never folded into tool calls.
+		if (tab.said) tab.said = undefined;
 		if (files.length) this.sentFiles.set(mine, files);
 		tab.awaiting.push(text);
 		const titleKey = `${tab.agent}:${tab.session}`;
@@ -6946,7 +6994,8 @@ export class Store extends Model {
 		if (!r) return;
 		tab.clear();
 		const history = (await api.history(tab.agent, tab.session).catch(() => [] as Task[])).filter((t) => isConversationTurn(t)).reverse();
-		for (const t of history) (this.past(tab, t), tab.roots.add(t.id));
+		for (const t of history) tab.roots.add(t.id);
+		this.pastHistory(tab, history);
 		const said = undoLines(r, redo);
 		// A redo puts the conversation back as it was, which says it by itself: only what it could not do is said
 		// (a warning). An undo says that it went back, with the way forward again beside it.
@@ -8414,6 +8463,7 @@ export class Store extends Model {
 				this.endThought(tab, into);
 				this.endAnswer(tab, into, readAt);
 				this.endWork(tab);
+				tab.streamed.delete(into);
 				it.steer.read = readAt;
 				if (it.waits) this.unwait(tab, it);
 				else it.v++;
@@ -8443,6 +8493,7 @@ export class Store extends Model {
 			// A message that went into running work: ours is on screen already, somebody else's is shown.
 			const tab = this.tabs.find((t) => t.kind === "chat" && t.agent === p.agent && t.session === p.session);
 			if (!tab) return;
+			if (tab.said) tab.said = undefined;
 			// When it came, on the daemon's clock as a question's `when` is: what the turn asked before it, it answers.
 			const at = Number(e.ts) || Date.now();
 			if (tab.roots.has(p.by)) {
@@ -8768,19 +8819,27 @@ export class Store extends Model {
 	}
 
 	/** Replay one buffered event from `GET /agents/<id>/live` into a tab catching up mid-turn. */
-	private replayLive(tab: Tab, e: PineEvent): void {
+	private replayLive(tab: Tab, e: PineEvent, beforeBySteer?: Map<number, string>): void {
 		const p = (e.payload ?? {}) as any;
 		const kind = e.topic.split("/")[2];
 		if (!kind) return;
 		const ts = typeof e.ts === "number" && e.ts > 0 ? e.ts : Date.now();
 		if (kind === "read") {
-			const it = tab.items.findLast((x): x is Of<"user"> => x.t === "user" && x.steer?.task === Number(p.by));
+			const by = Number(p.by);
+			const it = tab.items.findLast((x): x is Of<"user"> => x.t === "user" && x.steer?.task === by);
 			if (!it?.steer) return;
 			const into = Number(p.task);
+			const readAt = Number(p.at) || ts;
 			this.endThought(tab, into, undefined, ts);
-			this.endAnswer(tab, into, ts);
+			this.endAnswer(tab, into, readAt);
 			this.endWork(tab, ts);
-			it.steer.read = Number(p.at) || ts;
+			tab.streamed.delete(into);
+			const before = beforeBySteer?.get(by);
+			if (before && !silent(before) && !(tab.tail?.t === "answer" && tab.tail.text.trim() === before.trim())) {
+				tab.lastAnswer = before;
+				tab.add({ t: "answer", task: into, agent: tab.agent, text: before, live: false, at: readAt });
+			}
+			it.steer.read = readAt;
 			if (it.waits) this.unwait(tab, it);
 			else it.v++;
 			return;
@@ -8894,6 +8953,8 @@ export class Store extends Model {
 					if (!replay && tab === this.active) item.arrived = { heard: false };
 				}
 				this.endAnswer(tab, p.task, at);
+				// A finished reply (not accompanied by tool calls) closes prior work and stays an answer even if steered work continues.
+				if (typeof p.stopReason === "string" && p.stopReason !== "toolUse") this.endWork(tab, at);
 				tab.tokens = { input: p.input ?? 0, output: p.output ?? 0, cached: p.cached ?? 0, reasoning: p.reasoning ?? 0 };
 				if (p.context?.percent !== undefined) tab.context = p.context.percent;
 				if (p.context?.tokens !== undefined) tab.contextTokens = p.context.tokens;

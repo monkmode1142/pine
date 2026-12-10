@@ -114,6 +114,8 @@ export interface TaskMeta {
 	steered?: number;
 	/** When the work a steered message was given to read it (ms). */
 	read?: number;
+	/** Completed assistant reply produced before this steered message was read, kept so history preserves pre-steer answers in order. */
+	before?: string;
 	/** Not a message for the model: the conversation is to be shortened (its earlier part summarised). */
 	compact?: boolean;
 	/** Summary produced when `compact` shortened the conversation. */
