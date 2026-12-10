@@ -253,14 +253,24 @@ function signInHint(id: string, e: unknown): string {
 	return auth ? `${text}. Sign in to it in Settings > Models > Agent Client Protocol, or in a terminal: pine acp login ${id}` : text;
 }
 
-/**
- * How a program takes pine's prompt for a session: in place of its own (`override`), else after it
- * (`append`), as its capabilities list them. Nothing where it takes none: pine's prompt is then the
- * first words of the first prompt.
- */
-function promptMode(proc: Proc): "override" | "append" | undefined {
+/** The mode of a system prompt the program takes for a session, as ACP's capabilities list it. */
+function acpPromptMode(proc: Proc): "override" | "append" | undefined {
 	const modes = proc.caps?.agentCapabilities?.sessionCapabilities?.systemPrompt?.mode;
 	return modes?.override ? "override" : modes?.append ? "append" : undefined;
+}
+
+/** Whether the program takes pine's prompt after its own in `_meta.antigravity.systemPrompt.append` (Antigravity's, not ACP's). */
+function antigravityPromptAppend(proc: Proc): boolean {
+	return proc.caps?.agentCapabilities?._meta?.antigravity?.systemPrompt?.append === true;
+}
+
+/**
+ * How a program takes pine's prompt for a session: in place of its own (`override`), else after it
+ * (`append`), as its capabilities list them (Antigravity's `_meta` too). Nothing where it takes none:
+ * pine's prompt is then the first words of the first prompt.
+ */
+function promptMode(proc: Proc): "override" | "append" | undefined {
+	return acpPromptMode(proc) ?? (antigravityPromptAppend(proc) ? "append" : undefined);
 }
 
 /** What a program's command is put behind: its sandbox (`harnessRoots`), with the network. Its sign-in runs behind it too. */
@@ -769,7 +779,7 @@ export class AcpHost {
 	/** A request without a conversation (a summary, the judge of a goal): a session of its own, no tools, one prompt, closed after. */
 	private async once(id: string, model: Model<any>, context: TranscriptContext, options: SimpleStreamOptions | undefined, msg: AssistantMessage, out: AssistantMessageEventStream): Promise<void> {
 		const proc = await this.proc(id);
-		const created: any = await proc.rpc.request("session/new", { cwd: realish(harnessHome(this.cfg.home, id)), mcpServers: [], ...this.systemPrompt(proc, context), ...PLAIN });
+		const created: any = await proc.rpc.request("session/new", { cwd: realish(harnessHome(this.cfg.home, id)), mcpServers: [], ...this.openParams(proc, context) });
 		const sess = this.newSess(id, proc, created, "", { agent: "", key: "", cwd: "", taint: () => {} });
 		await this.choose(sess, model, options);
 		const blocks = this.blocks(proc, [...this.systemFallback(proc, context, true), { type: "text", text: transcript(nonSystem(context.messages)) }]);
@@ -832,7 +842,7 @@ export class AcpHost {
 			// refuses one it cannot read. pine's tools work in the conversation's folder, and the note before each message names it.
 			let created: any;
 			try {
-				const open = { cwd: this.sessionCwd(id, pi), mcpServers: [await this.bridgeFor(proc, word)], ...this.systemPrompt(proc, context), ...PLAIN };
+				const open = { cwd: this.sessionCwd(id, pi), mcpServers: [await this.bridgeFor(proc, word)], ...this.openParams(proc, context) };
 				// The session it had before a restart (or before the program was stopped when idle, or reopened for a tool-list change),
 				// where the conversation is still what that session heard: the program keeps what its tools returned, which a retelling leaves out.
 				const note = resumeNote ?? readNotes(this.cfg.home, id)[pi];
@@ -941,11 +951,14 @@ export class AcpHost {
 		}
 	}
 
-	/** pine's prompt, where the program takes one for a session. */
-	private systemPrompt(proc: Proc, context: TranscriptContext): { systemPrompt?: { mode: string; content: Array<{ type: "text"; text: string }> } } {
-		const mode = promptMode(proc);
+	/** What opens a session: `PLAIN`, and pine's prompt where the program takes one (ACP's `systemPrompt` first, else Antigravity's `_meta`). */
+	private openParams(proc: Proc, context: TranscriptContext): { systemPrompt?: { mode: string; content: Array<{ type: "text"; text: string }> }; _meta: Record<string, unknown> } {
 		const text = systemText(context.messages);
-		return mode && text ? { systemPrompt: { mode, content: [{ type: "text", text }] } } : {};
+		const mode = promptMode(proc);
+		if (!text || !mode) return { ...PLAIN };
+		if (acpPromptMode(proc)) return { systemPrompt: { mode, content: [{ type: "text", text }] }, ...PLAIN };
+		// A deep merge: a plain spread would drop PLAIN's own-tools lockdown beside the prompt.
+		return { _meta: { ...PLAIN._meta, antigravity: { ...PLAIN._meta.antigravity, systemPrompt: { append: text } } } };
 	}
 
 	/** pine's prompt as the first words of the first prompt, where the program takes none for a session. */

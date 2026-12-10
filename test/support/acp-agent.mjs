@@ -213,7 +213,8 @@ async function handle(msg) {
 			return {
 				protocolVersion: 1,
 				// As Claude Agent says it: the modes of a system prompt it takes. Its sign-in in a terminal only for a client that runs one.
-				agentCapabilities: { loadSession: false, promptCapabilities: { image: true }, mcpCapabilities: { http }, sessionCapabilities: { ...(process.env.ACP_STANDIN_NO_SYSTEM === "1" ? {} : { systemPrompt: { mode: { override: {} } } }), ...(process.env.ACP_STANDIN_NO_RESUME === "1" ? {} : { resume: {} }), close: {} } },
+				// With ACP_STANDIN_AGY_SYSTEM=1 as Antigravity says it too: it takes a prompt after its own in `_meta`.
+				agentCapabilities: { loadSession: false, promptCapabilities: { image: true }, mcpCapabilities: { http }, sessionCapabilities: { ...(process.env.ACP_STANDIN_NO_SYSTEM === "1" ? {} : { systemPrompt: { mode: { override: {} } } }), ...(process.env.ACP_STANDIN_NO_RESUME === "1" ? {} : { resume: {} }), close: {} }, ...(process.env.ACP_STANDIN_AGY_SYSTEM === "1" ? { _meta: { antigravity: { systemPrompt: { append: true } } } } : {}) },
 				authMethods: [{ id: "standin", name: "Sign in", type: "agent" }, ...(p.clientCapabilities?.auth?.terminal ? [{ id: "standin-terminal", name: "Sign in in a terminal", type: "terminal", args: ["--login"] }] : [])],
 			};
 		case "session/new": {

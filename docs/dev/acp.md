@@ -118,6 +118,10 @@ Found on Google Antigravity 1.5.2 (`agy_acp_server.par`):
   `_meta.antigravity.enabledTools: []` on `session/new` and `session/resume` (an allowlist; empty is none), and
   `eagerMcpServers: ["pine"]` declares pine's tools to the model rather than behind its `call_mcp_tool`. Both are
   in `PLAIN`.
+- It lists no `sessionCapabilities.systemPrompt`. The native CLI (1.5.26) lists
+  `agentCapabilities._meta.antigravity.systemPrompt.append` instead: pine then hands its prompt in
+  `_meta.antigravity.systemPrompt.append` (beside `PLAIN`) on `session/new` and `session/resume`, where the model
+  takes it after Antigravity's own, rather than as the first words of the first prompt. A resume replaces it.
 - It asks `session/request_permission` before it calls a tool of an MCP server, titled `<server>_<tool>`
   (`pine_manual`). pine says yes to a title that names one of pine's tools (`pineTool`): the call then comes to
   the bridge, where pine's gate decides it. Every other permission is refused. The native CLI (1.5.25, `agy acp`)
