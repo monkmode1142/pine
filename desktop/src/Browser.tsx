@@ -103,6 +103,13 @@ export function BrowserView({ tab }: { tab: Tab }) {
 
 	const hostedRef = useRef(hosted);
 	hostedRef.current = hosted;
+	const opening = busy || Boolean(tab.browserOpening);
+	const openingRef = useRef(opening);
+	openingRef.current = opening;
+	const inAppRef = useRef(Boolean(inApp));
+	inAppRef.current = Boolean(inApp);
+	const drawnRef = useRef(drawn);
+	drawnRef.current = drawn;
 
 	// Where the browser is: asked while this view is open, one request at a time, and nudged after tool calls.
 	useEffect(() => {
@@ -114,8 +121,9 @@ export function BrowserView({ tab }: { tab: Tab }) {
 		setLookError(undefined);
 		const schedule = () => {
 			window.clearTimeout(timer);
-			// (The page in the app's own browser goes elsewhere without a word to this view: its address is asked for more often.)
-			if (!over) timer = window.setTimeout(look, hostedRef.current ? 700 : 1500);
+			// Poll quickly while a link is opening and the native view is not attached yet; once hosted, poll at 700ms.
+			const wait = openingRef.current && !inAppRef.current ? 120 : hostedRef.current ? 700 : 1500;
+			if (!over) timer = window.setTimeout(look, wait);
 		};
 		const look = () => {
 			if (over) return;
@@ -146,8 +154,19 @@ export function BrowserView({ tab }: { tab: Tab }) {
 		};
 	}, [tab.agent, tab.session]);
 
-	// Nudge the poll when the agent finishes a tool call, without cancelling or discarding an in-flight poll.
+	// Wake the poll right away when a link starts opening while the view is idle.
 	useEffect(() => {
+		if (opening && !inAppRef.current) lookNow.current?.();
+	}, [opening, tab.browserOpening]);
+
+	// Apply BrowserState directly from showInBrowser when present, otherwise nudge the poll after agent tool calls.
+	useEffect(() => {
+		if (tab.browserState) {
+			setState(tab.browserState);
+			setLookError(undefined);
+			tab.browserState = undefined;
+			return;
+		}
 		if (tab.codeTick) lookNow.current?.();
 	}, [tab.codeTick]);
 
@@ -178,8 +197,8 @@ export function BrowserView({ tab }: { tab: Tab }) {
 				// Right after the owner's hand, one picture after another, so that the page is seen answering it.
 				next(performance.now() - lastAct.current < 2000 ? 0 : 120);
 			};
-			// No picture this time (the page is busy, or it was closed): the last one stays, and it is asked again.
-			picture.onerror = () => next(700);
+			// No picture this time (the page is busy, or it was closed): retry quickly until the first frame draws.
+			picture.onerror = () => next(drawnRef.current ? 700 : 250);
 			picture.src = media.browser(tab.agent, tab.session, ++n);
 		};
 		load();
@@ -372,7 +391,7 @@ export function BrowserView({ tab }: { tab: Tab }) {
 						spellCheck={false}
 						placeholder="Enter an address, like example.com or localhost:3000"
 						ref={line}
-						value={address ?? (front?.url === "about:blank" ? "" : (front?.url ?? ""))}
+						value={address ?? tab.browserOpening ?? (front?.url === "about:blank" ? "" : (front?.url ?? ""))}
 						onChange={(e) => setAddress(e.target.value)}
 						onFocus={(e) => e.target.select()}
 						onBlur={() => setAddress(undefined)}
@@ -381,7 +400,7 @@ export function BrowserView({ tab }: { tab: Tab }) {
 							if (e.key === "Escape") (setAddress(undefined), e.currentTarget.blur());
 						}}
 					/>
-					{busy ? <InputGroupAddon align="inline-end"><Pulse label="Loading" /></InputGroupAddon> : null}
+					{opening || state?.loading ? <InputGroupAddon align="inline-end"><Pulse label="Loading" /></InputGroupAddon> : null}
 				</InputGroup>
 				<HoverTooltip>
 					<TooltipTrigger
@@ -501,8 +520,8 @@ export function BrowserView({ tab }: { tab: Tab }) {
 						{drawn ? null : <BrowserSkeleton className="absolute inset-0" />}
 					</ScrollContent>
 				</ScrollArea>
-			) : !state ? (
-				lookError ? <Empty><EmptyHeader><EmptyMedia variant="icon"><EyeIcon /></EmptyMedia><EmptyTitle>Could not reach the browser</EmptyTitle><EmptyDescription>{lookError}</EmptyDescription></EmptyHeader></Empty> : <BrowserSkeleton className="min-h-0 flex-1" />
+			) : !state || opening ? (
+				lookError && !opening ? <Empty><EmptyHeader><EmptyMedia variant="icon"><EyeIcon /></EmptyMedia><EmptyTitle>Could not reach the browser</EmptyTitle><EmptyDescription>{lookError}</EmptyDescription></EmptyHeader></Empty> : <BrowserSkeleton className="min-h-0 flex-1" />
 			) : own ? (
 				<Empty data-state="own-browser">
 					<EmptyHeader>
@@ -587,6 +606,7 @@ function covered(el: HTMLElement, r: DOMRect): boolean {
 function HostedPage({ room, index, title, refused }: { room: string; index: number; title?: string; refused: () => void }) {
 	const place = useRef<HTMLDivElement>(null);
 	const [still, setStill] = useState<string>();
+	const [attached, setAttached] = useState(false);
 	useEffect(() => {
 		const show = bridge!.browserShow!;
 		let over = false;
@@ -595,6 +615,7 @@ function HostedPage({ room, index, title, refused }: { room: string; index: numb
 		let misses = 0;
 		let frame = 0;
 		let timer: number | undefined;
+		setAttached(false);
 		const hide = () => void show(undefined, 0, undefined).catch(() => {});
 		const unsubPreempted = bridge?.onBrowserPreempted?.(() => {
 			if (over) return;
@@ -634,12 +655,12 @@ function HostedPage({ room, index, title, refused }: { room: string; index: numb
 					} else {
 						const shown = await show(room, index, box).catch(() => false);
 						if (over) return preempted ? undefined : hide();
-						if (shown) (setStill(undefined), (misses = 0));
+						if (shown) (setStill(undefined), setAttached(true), (misses = 0));
 						else {
 							// The tab is not there yet (the browser is being moved into the app), or another focused window holds it.
 							last = "";
-							wait = 300;
-							if (++misses > 20) return refused();
+							wait = 80;
+							if (++misses > 75) return refused();
 						}
 					}
 				}
@@ -659,7 +680,7 @@ function HostedPage({ room, index, title, refused }: { room: string; index: numb
 	}, [room, index]);
 	return (
 		<div ref={place} data-slot="browser-page" title={title} className="relative min-h-0 flex-1 bg-white">
-			{still ? <img src={still} alt="" className="absolute inset-0 size-full object-cover object-left-top" /> : null}
+			{still ? <img src={still} alt="" className="absolute inset-0 size-full object-cover object-left-top" /> : !attached ? <BrowserSkeleton className="absolute inset-0" /> : null}
 		</div>
 	);
 }

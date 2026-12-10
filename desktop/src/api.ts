@@ -1373,6 +1373,8 @@ export interface BrowserState {
 	room?: string;
 	/** The browser is the owner's own (Chrome, Brave, Edge with pine's extension): its pages are tabs there, and none is drawn here. */
 	own?: boolean;
+	/** A navigation the owner started is still waiting for the page to commit. */
+	loading?: boolean;
 	/** Why the last thing asked for was not done. */
 	error?: string;
 	/** The addresses the agent opened in this conversation, newest first. */

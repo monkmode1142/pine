@@ -389,6 +389,8 @@ export interface ViewState {
 	 * the owner sees and uses them. No picture is taken of them and nothing is done in them from a UI of pine's.
 	 */
 	own?: boolean;
+	/** A navigation the owner started is still waiting for the page to commit. */
+	loading?: boolean;
 	/** Why the last thing the owner asked for was not done. */
 	error?: string;
 }
@@ -678,6 +680,12 @@ export interface BrowserServer {
 	host?(): Promise<string | undefined>;
 	/** Where the owner's own browser is now, if it runs with pine's extension (chromeFile, and its host answers). */
 	chrome?(): Promise<string | undefined>;
+	/** Initial host already known at startup, so the first Playwright server starts directly against it without a restart. */
+	initialHost?: string;
+	/** Whether `initialHost` is the owner's own browser (`chrome`) rather than the Pine app's browser. */
+	initialChrome?: boolean;
+	/** Fast owner-initiated navigation directly on a tab of the Pine app's browser host (returns false to fall back to browser_navigate). */
+	openInHost?(host: string, index: number, url: string): Promise<boolean>;
 	/** Tells the owner's own browser at `host` that the agent is done there: the tabs pine opened are closed, the owner's stay. */
 	bye?(host: string): Promise<void>;
 }
@@ -700,9 +708,11 @@ const KEYS = /^[\x20-\x7e]{1,40}$/;
 export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string): void; close(): void; child(): ChildProcess; view: BrowserView } {
 	let headed = !!o.headed;
 	/** The Pine app's own browser this one is now (io.host), while the app runs: a page in its window, which the owner uses too. */
-	let hosted: string | undefined;
+	let hosted: string | undefined = io.initialHost;
 	/** `hosted` is the owner's own browser (io.chrome), not the app's: a tab group there, with the owner's logins. */
-	let inChrome = false;
+	let inChrome = Boolean(io.initialHost && io.initialChrome);
+	/** Pending owner navigation waiting for the page to commit, so polls keep showing the target URL and loading indicator. */
+	let navigating: { tab: number; url: string; from?: string; until: number } | undefined;
 	/** The browser is to be the owner's own whenever that one is there (the owner's setting, browser_to_chrome). */
 	let wantChrome = o.chrome === true;
 	/** The owner's own window shows this browser (the Pine app): browser_show opens no other. */
@@ -877,6 +887,7 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 		hosted = host;
 		glowShown = false;
 		maskedGlow = false;
+		navigating = undefined;
 		child = start();
 		if (hello) {
 			await ask("initialize", hello.params);
@@ -963,7 +974,8 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 			return void write({ jsonrpc: current.jsonrpc, id: current.id, method: current.method, params: current.params });
 		}
 		const closed = current?.params?.name === "browser_close" && !msg.result?.isError;
-		if (closed) ((page = undefined), (lastTabs = undefined), (glowShown = false), (maskedGlow = false));
+		if (closed) ((page = undefined), (lastTabs = undefined), (glowShown = false), (maskedGlow = false), (navigating = undefined));
+		else if (current) navigating = undefined;
 		if (closed && inChrome && hosted) void io.bye?.(hosted).catch(() => {});
 		for (const part of msg.result?.content ?? []) if (part.type === "text" && typeof part.text === "string") part.text = inlineFiles(part.text, io.scratch);
 		if (msg.result?.content && io.refused.length && msg.result.isError) msg.result.content.push({ type: "text", text: `pine: the browser was refused ${io.refused.at(-1)}` });
@@ -1004,6 +1016,7 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 		scale: headed || hosted ? 1 : (io.scale ?? 1),
 		...(hosted && !inChrome ? { hosted: true } : {}),
 		...(inChrome ? { own: true } : {}),
+		...(navigating && Date.now() < navigating.until ? { loading: true } : {}),
 		...(error ? { error: shown(error, 300) } : {}),
 	});
 	/** Where the browser is, without waking one that has no page: asking a closed browser would open it. */
@@ -1015,6 +1028,16 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 		if (followNew && prev && tabs && tabs.tabs.length > prev.tabs.length && tabs.current === prev.current) {
 			await call("browser_tabs", { action: "select", index: tabs.tabs.length - 1 }, 10_000);
 			tabs = (await tabsNow(10_000)) ?? tabs;
+		}
+		if (navigating) {
+			const cur = tabs?.tabs[navigating.tab];
+			const still = Date.now() < navigating.until && tabs?.current === navigating.tab && cur !== undefined && (cur.url === "about:blank" || (navigating.from !== undefined && cur.url === navigating.from));
+			if (still && tabs) {
+				tabs = { current: tabs.current, tabs: tabs.tabs.map((t, i) => (i === navigating!.tab ? { title: "", url: navigating!.url } : t)) };
+				lastTabs = tabs;
+			} else {
+				navigating = undefined;
+			}
 		}
 		if (page === undefined) lastTabs = undefined;
 		const front = tabs?.tabs[tabs.current];
@@ -1099,14 +1122,15 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 					else if (op.do === "text") for (const c of op.text) await tool("browser_press_key", { key: c });
 					else if (op.do === "wheel") await tool("browser_mouse_wheel", { deltaX: op.dx, deltaY: op.dy });
 					else if (op.do === "move") await tool("browser_mouse_move_xy", { x: op.x, y: op.y });
-					else if (op.do === "newtab") await tool("browser_tabs", { action: "new" });
+					else if (op.do === "newtab") ((navigating = undefined), await tool("browser_tabs", { action: "new" }));
 					else if (op.do === "closetab" && ((await tabsNow())?.tabs.length ?? 0) <= 1) {
 						// The last tab is emptied and not closed: a browser without a tab would open one again by
 						// itself. The browser stays up with its logins, and there is no page any more.
 						const before = error;
+						navigating = undefined;
 						await tool("browser_navigate", { url: "about:blank" }, 20_000);
 						if (error === before) ((page = undefined), (lastTabs = undefined));
-					} else await tool("browser_tabs", { action: op.do === "tab" ? "select" : "close", index: op.index });
+					} else ((navigating = undefined), await tool("browser_tabs", { action: op.do === "tab" ? "select" : "close", index: op.index }));
 				}
 				await done();
 				return where(error, !ops.some((op) => op.do === "tab" || op.do === "newtab" || op.do === "closetab"));
@@ -1116,8 +1140,35 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 				const url = webAddress(address);
 				if (!url) return where("That is no web address.");
 				await touch();
+				// In the Pine app's hosted browser, start loading directly on the tab's WebContentsView once
+				// Playwright has ensured the tab exists — skipping Playwright's 5s load wait and full ARIA snapshot.
+				if (hosted && !inChrome && io.openInHost) {
+					const tabs = await tabsNow(10_000);
+					const index = tabs?.current ?? 0;
+					const prevUrl = tabs?.tabs[index]?.url;
+					if (tabs?.tabs.length && (await io.openInHost(hosted, index, url).catch(() => false))) {
+						page = url;
+						navigating = { tab: index, url, from: prevUrl && prevUrl !== url ? prevUrl : undefined, until: Date.now() + 15_000 };
+						lastTabs = { current: index, tabs: tabs.tabs.map((t, i) => (i === index ? { title: "", url } : t)) };
+						return pack(lastTabs);
+					}
+				}
+				// Expose the pending page right away so the panel mounts the live browser view (or starts taking
+				// frames) while Playwright navigates, instead of staying on the empty view until load settles.
+				const had = page;
+				const prevTabs = lastTabs;
+				page = url;
+				lastTabs = prevTabs?.tabs.length
+					? { current: prevTabs.current, tabs: prevTabs.tabs.map((t, i) => (i === prevTabs.current ? { title: "", url } : t)) }
+					: { tabs: [{ title: "", url }], current: 0 };
+				navigating = { tab: lastTabs.current, url, until: Date.now() + 60_000 };
 				const msg = await ask("tools/call", { name: "browser_navigate", arguments: { url } }, 60_000);
+				navigating = undefined;
 				const error = failure(msg);
+				if (error) {
+					page = had;
+					lastTabs = prevTabs;
+				}
 				return where(error && io.refused.length ? `the browser was refused ${io.refused.at(-1)}` : error);
 			}),
 		inspect: (rawX, rawY) =>
@@ -1220,7 +1271,7 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 			await move(want, chrome !== undefined).catch(() => {});
 			moving = false;
 		};
-		void look();
+		if (io.initialHost === undefined) void look();
 		setInterval(() => void look(), 2000).unref();
 	}
 
@@ -1339,6 +1390,10 @@ if (import.meta.main) {
 		fs.rmSync(scratch, { recursive: true, force: true });
 		process.exit(0);
 	};
+	const hostFn = o.hostFile && o.room && o.window && o.viewFile ? () => appBrowser(o.hostFile!) : undefined;
+	const chromeFn = o.chromeFile && o.room && o.window && o.viewFile ? () => appBrowser(o.chromeFile!) : undefined;
+	const initialChrome = o.chrome === true && chromeFn ? await chromeFn() : undefined;
+	const initialHost = initialChrome ?? (hostFn ? await hostFn() : undefined);
 	const server = relay(o, {
 		launch: (headed, host) => spawn(process.execPath, args(headed, host), { cwd: scratch, stdio: ["pipe", "pipe", "inherit"] }),
 		send: (msg) => process.stdout.write(`${JSON.stringify(msg)}\n`),
@@ -1346,8 +1401,22 @@ if (import.meta.main) {
 		refused: proxy.refused,
 		ended: () => stop(),
 		scale,
-		host: o.hostFile && o.room && o.window && o.viewFile ? () => appBrowser(o.hostFile!) : undefined,
-		chrome: o.chromeFile && o.room && o.window && o.viewFile ? () => appBrowser(o.chromeFile!) : undefined,
+		host: hostFn,
+		chrome: chromeFn,
+		initialHost,
+		initialChrome: initialChrome !== undefined,
+		openInHost: o.room
+			? async (host, index, url) => {
+					const res = await fetch(`${host.replace(/^ws:/, "http:")}/${encodeURIComponent(o.room!)}/open`, {
+						method: "POST",
+						headers: { "content-type": "application/json" },
+						body: JSON.stringify({ index, url }),
+						redirect: "error",
+						signal: AbortSignal.timeout(5_000),
+					});
+					return res.ok;
+				}
+			: undefined,
 		bye: async (host) => void (await fetch(`${host.replace(/^ws:/, "http:")}/${encodeURIComponent(o.room!)}/bye`, { method: "POST", redirect: "error", signal: AbortSignal.timeout(10_000) })),
 	});
 	process.on("SIGTERM", stop);

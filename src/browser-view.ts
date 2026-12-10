@@ -25,6 +25,8 @@ export interface BrowserState {
 	own?: boolean;
 	/** How many pixels of the picture make one point of the page (2 for a picture as sharp as a Retina display draws). */
 	scale: number;
+	/** A navigation the owner started is still waiting for the page to commit. */
+	loading?: boolean;
 	error?: string;
 	/** The addresses the agent opened in this conversation, newest first: what a browser with no page open offers again. The daemon's own note, not the door's. */
 	visited?: string[];
@@ -59,7 +61,7 @@ function stateOf(raw: any, perm?: string): BrowserState {
 	const tabs = Array.isArray(raw?.tabs) ? raw.tabs.slice(0, 100).map((t: any) => ({ title: line(t?.title, 200), url: line(t?.url, 2000) })) : [];
 	const error = line(raw?.error, 300);
 	const scale = Number.isInteger(raw?.scale) && raw.scale >= 1 && raw.scale <= 4 ? raw.scale : 1;
-	return { open: raw?.open === true, tabs, current: Number.isInteger(raw?.current) && raw.current >= 0 && raw.current < Math.max(1, tabs.length) ? raw.current : 0, window: raw?.window === true, scale, ...(raw?.hosted === true && perm ? { room: perm } : {}), ...(raw?.own === true ? { own: true } : {}), ...(error ? { error } : {}) };
+	return { open: raw?.open === true, tabs, current: Number.isInteger(raw?.current) && raw.current >= 0 && raw.current < Math.max(1, tabs.length) ? raw.current : 0, window: raw?.window === true, scale, ...(raw?.hosted === true && perm ? { room: perm } : {}), ...(raw?.own === true ? { own: true } : {}), ...(raw?.loading === true ? { loading: true } : {}), ...(error ? { error } : {}) };
 }
 
 export class BrowserViews {

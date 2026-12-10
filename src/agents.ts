@@ -1071,7 +1071,7 @@ export class AgentManager {
 			this.log.warn(`the browser of ${perm} could not be started for the owner`, errText(e));
 			return false;
 		}
-		for (let i = 0; i < 80 && !this.views.has(perm); i++) await sleep(100);
+		for (let i = 0; i < 320 && !this.views.has(perm); i++) await sleep(25);
 		return this.views.has(perm);
 	}
 

@@ -316,6 +316,8 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
 	switch (m.params.name) {
 		case "browser_navigate":
 			if (mode === "headed" && flags.includes("no-screen")) return reply("### Error\\nError: browserType.launch: Missing X server or $DISPLAY", true);
+			if (a.url.includes("fail.example")) return reply("### Error\\nError: page.goto: net::ERR_NAME_NOT_RESOLVED", true);
+			if (a.url.includes("slow-nav.")) return setTimeout(() => ((tabs[at] = a.url), reply(page())), 150);
 			tabs[at] = a.url;
 			return reply(page());
 		case "browser_tabs":
@@ -355,6 +357,7 @@ async function fakeBrowser(t: { after(fn: () => void | Promise<void>): void }, o
 	let lastApp: string | undefined;
 	let lastChrome: string | undefined;
 	const refused: string[] = [];
+	if (typeof o.initialHost === "string" && o.app) fs.writeFileSync(path.join(scratch, "app"), o.initialHost);
 	const server = relay(o as any, {
 		launch: (headed, host) => {
 			const child = spawn(process.execPath, [script, host ? (host.includes("chrome") ? "chrome" : "hosted") : headed ? "headed" : "hidden", log, ...flags], { stdio: ["pipe", "pipe", "inherit"] });
@@ -377,6 +380,8 @@ async function fakeBrowser(t: { after(fn: () => void | Promise<void>): void }, o
 		chrome: o.chromeFile
 			? async () => (disposed ? lastChrome : (lastChrome = fs.existsSync(path.join(scratch, "chrome")) ? fs.readFileSync(path.join(scratch, "chrome"), "utf8") : undefined))
 			: undefined,
+		...(typeof o.initialHost === "string" ? { initialHost: o.initialHost } : {}),
+		...(typeof o.openInHost === "function" ? { openInHost: o.openInHost as any } : {}),
 		bye: async (host) => {
 			if (!disposed) fs.appendFileSync(path.join(scratch, "bye"), `${host}\n`);
 		},
@@ -745,6 +750,69 @@ test("browser view: while the Pine app runs, the browser is the app's own, and w
 	await until(() => b.log().filter((l) => l.startsWith("start")).at(-1) === "start hidden", 5000, "the move out of the app").catch((e) => assert.fail(`${e.message}\n${b.log().join("\n")}`));
 	await until(() => b.log().at(-1) === "browser_navigate https://shop.example/cart", 5000, "the page opened again");
 	assert.equal((await b.view.state()).hosted, undefined);
+});
+
+test("browser view: initialHost starts directly against the app without restarting, and openInHost navigates without waiting for browser_navigate", async (t) => {
+	const direct: Array<{ host: string; index: number; url: string }> = [];
+	let allowDirect = true;
+	const hostUrl = "ws://127.0.0.1:9/word";
+	const b = await fakeBrowser(t, {
+		window: true,
+		app: true,
+		initialHost: hostUrl,
+		openInHost: async (host: string, index: number, url: string) => {
+			direct.push({ host, index, url });
+			return allowDirect;
+		},
+	});
+	b.app(hostUrl);
+	// Started once directly on the host, never launched hidden then restarted.
+	assert.deepEqual(b.log().filter((l) => l.startsWith("start")), ["start hosted"]);
+	// Fast open via host: returns open+loading immediately without calling browser_navigate.
+	const opened = await b.view.open("https://fast.example/page");
+	assert.deepEqual(direct, [{ host: hostUrl, index: 0, url: "https://fast.example/page" }]);
+	assert.equal(opened.open, true);
+	assert.equal(opened.hosted, true);
+	assert.equal(opened.loading, true);
+	assert.equal(opened.tabs[0]?.url, "https://fast.example/page");
+	assert.ok(!b.log().some((l) => l.startsWith("browser_navigate")), "fast host navigation skips browser_navigate");
+	// Before the tab commits (still on about:blank), state polls keep the target URL and loading indicator.
+	const pending = await b.view.state();
+	assert.equal(pending.loading, true);
+	assert.equal(pending.tabs[0]?.url, "https://fast.example/page");
+	// Once the tab commits in the host, loading clears and the committed page shows.
+	b.owner("goto https://fast.example/page");
+	const settled = await b.view.state();
+	assert.equal(settled.loading, undefined);
+	assert.equal(settled.tabs[0]?.url, "https://fast.example/page");
+	// If the host declines fast navigation, view.open cleanly falls back to browser_navigate.
+	allowDirect = false;
+	const fallback = await b.view.open("https://fallback.example/");
+	assert.equal(fallback.open, true);
+	assert.equal(fallback.loading, undefined);
+	assert.equal(fallback.tabs[0]?.url, "https://fallback.example/");
+	assert.ok(b.log().includes("browser_navigate https://fallback.example/"));
+});
+
+test("browser view: non-hosted open exposes pending state while navigating and restores empty state on failure", async (t) => {
+	const b = await fakeBrowser(t, { window: true });
+	const pendingOpen = b.view.open("https://slow-nav.example/docs");
+	await until(async () => (await b.view.state()).open, 2000, "pending navigation exposes open state immediately");
+	const during = await b.view.state();
+	assert.equal(during.open, true);
+	assert.equal(during.loading, true);
+	assert.equal(during.tabs[0]?.url, "https://slow-nav.example/docs");
+	const done = await pendingOpen;
+	assert.equal(done.open, true);
+	assert.equal(done.loading, undefined);
+	assert.equal(done.tabs[0]?.url, "https://slow-nav.example/docs");
+
+	// Failure on an empty browser restores open: false and returns the error.
+	const b2 = await fakeBrowser(t, { window: true });
+	const failed = await b2.view.open("https://fail.example/");
+	assert.equal(failed.open, false);
+	assert.match(failed.error ?? "", /ERR_NAME_NOT_RESOLVED/);
+	assert.equal((await b2.view.state()).open, false);
 });
 
 test("browser: the agent moves into the owner's own browser and back; no login is carried either way, and the tabs it opened there are closed when it leaves", async (t) => {

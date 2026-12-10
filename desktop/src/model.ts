@@ -8,7 +8,7 @@
 import type { ToolCallsMode } from "./work-runs.ts";
 import { useEffect, useRef, useSyncExternalStore } from "react";
 import { toast } from "@/components/ui/toast";
-import { type AgentDetail, type AgentInfo, api, type BackgroundJob, type CompactionMeta, type Notice, type Approval, type AskedQuestion, type Conversation, type CostUse, type GitBrief, type GitPrBrief, type GitStackBrief, type GoalInfo, type RepoBranches, type SwarmInfo, type GroupList, media, type WorktreeInfo, type WorktreeMade, type WorktreeNudge, type BoardBrief, type PineEvent, type Program, type QueuedTask, type Quota, type Skill, type Stats, type Task, type Todo, type TranscriptEntry } from "./api.ts";
+import { type AgentDetail, type AgentInfo, api, type BackgroundJob, type BrowserState, type CompactionMeta, type Notice, type Approval, type AskedQuestion, type Conversation, type CostUse, type GitBrief, type GitPrBrief, type GitStackBrief, type GoalInfo, type RepoBranches, type SwarmInfo, type GroupList, media, type WorktreeInfo, type WorktreeMade, type WorktreeNudge, type BoardBrief, type PineEvent, type Program, type QueuedTask, type Quota, type Skill, type Stats, type Task, type Todo, type TranscriptEntry } from "./api.ts";
 import { bridge, type AppState, type ChromeLayout, type NotifyOptions, type Prefs, type ServiceState, type SidebarLayout, type Update, type WindowAppearance, type WindowAppearanceSupport, type WindowDraft, type WindowLayout, type WindowTabRef, type WindowWidths } from "./bridge.ts";
 import { formatApprovalNotification, formatDoneNotification, formatQuestionNotification } from "../electron/notifications.ts";
 import { cleanAppearance, isTranslucentMaterial } from "../electron/window-appearance.ts";
@@ -491,6 +491,12 @@ export class Tab extends Model {
 
 	// the panel beside it
 	codeTick = 0;
+	/** URL currently being opened by showInBrowser so BrowserView shows loading state and polls immediately. */
+	browserOpening?: string;
+	/** Monotonic counter guarding overlapping showInBrowser calls. */
+	browserOpenSeq = 0;
+	/** Latest BrowserState returned by showInBrowser so BrowserView applies it without an extra GET roundtrip. */
+	browserState?: BrowserState;
 	/** Code blocks the owner ran from an answer, waiting for the terminal to type them (Terminal.tsx). */
 	runs: string[] = [];
 
@@ -1255,20 +1261,29 @@ export class Store extends Model {
 	 */
 	async showInBrowser(tab: Tab, url: string): Promise<void> {
 		const before = { open: this.isOpen("code"), view: this.codeView };
+		const seq = ++tab.browserOpenSeq;
+		tab.browserOpening = url;
 		this.setCodeView("browser");
 		this.open("code");
+		tab.touch();
 		this.touch();
 		const state = await api.browserOpen(tab.agent, tab.session, url).catch(() => undefined);
+		if (tab.browserOpenSeq === seq) tab.browserOpening = undefined;
 		if (state?.open) {
 			if (state.error) this.flash(state.error, "warn", 6000);
+			tab.browserState = state;
 			tab.codeTick++;
 			this.saveTabs();
+			tab.touch();
 			return this.touch();
 		}
 		// Put back as it was: the side panel closed if it was, and on the part it showed.
-		this.setCodeView(before.view);
-		if (!before.open) this.close("code");
+		if (tab.browserOpenSeq === seq) {
+			this.setCodeView(before.view);
+			if (!before.open) this.close("code");
+		}
 		this.flash("This conversation has no browser, so the address opened in your own browser.", "muted", 6000);
+		tab.touch();
 		this.touch();
 		void bridge.open(url);
 	}

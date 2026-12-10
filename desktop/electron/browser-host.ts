@@ -15,7 +15,7 @@
 // port comes with the connection), loopback included, and what goes around a proxy is switched off
 // (BROWSER_SWITCHES, the WebRTC policy of each tab), as for the browser pine starts itself.
 import crypto from "node:crypto";
-import type { IncomingMessage } from "node:http";
+import http, { type IncomingMessage, type ServerResponse } from "node:http";
 import { session as sessions, type BrowserWindow, type Session, WebContentsView } from "electron";
 import { type WebSocket, WebSocketServer } from "ws";
 
@@ -122,6 +122,7 @@ export interface BrowserHostOptions {
 export class BrowserHost {
 	private readonly token = crypto.randomBytes(32).toString("hex");
 	private readonly rooms = new Map<string, Room>();
+	private httpServer?: http.Server;
 	private server?: WebSocketServer;
 	private port = 0;
 	private readonly shownByWindow = new Map<BrowserWindow, { view: WebContentsView; key: string }>();
@@ -144,11 +145,17 @@ export class BrowserHost {
 
 	async start(): Promise<void> {
 		if (this.server) return;
-		const server = new WebSocketServer({ host: "127.0.0.1", port: 0, maxPayload: 64 * 1024 * 1024 });
+		const httpServer = http.createServer((req, res) => void this.request(req, res));
+		const server = new WebSocketServer({ server: httpServer, maxPayload: 64 * 1024 * 1024 });
+		this.httpServer = httpServer;
 		this.server = server;
 		server.on("connection", (ws, req) => void this.connect(ws, req).catch(() => ws.close(1011)));
-		await new Promise<void>((resolve, reject) => (server.once("listening", resolve), server.once("error", reject)));
-		this.port = (server.address() as { port: number }).port;
+		await new Promise<void>((resolve, reject) => {
+			httpServer.once("listening", resolve);
+			httpServer.once("error", reject);
+			httpServer.listen(0, "127.0.0.1");
+		});
+		this.port = (httpServer.address() as { port: number }).port;
 	}
 
 	/** Whether a conversation's browser is here, with a page: the panel shows it instead of pictures. */
@@ -223,6 +230,54 @@ export class BrowserHost {
 		for (const room of this.rooms.values()) this.drop(room);
 		this.shownByWindow.clear();
 		this.server?.close();
+		this.httpServer?.closeAllConnections();
+		this.httpServer?.close();
+	}
+
+	/**
+	 * Fast owner-initiated navigation on an existing tab of a room: starts loading directly on the
+	 * sandboxed WebContentsView (already behind the room's guard proxy) so the panel shows the page
+	 * immediately instead of waiting for Playwright's load event and accessibility snapshot.
+	 */
+	private async request(req: IncomingMessage, res: ServerResponse): Promise<void> {
+		const json = (status: number, value: unknown) => res.writeHead(status, { "content-type": "application/json", "cache-control": "no-store" }).end(JSON.stringify(value));
+		if (req.headers.origin !== undefined || req.method !== "POST") return void json(403, { error: "not for you" });
+		const url = new URL(req.url ?? "/", "http://host");
+		const parts = url.pathname.slice(1).split("/");
+		if (parts.length !== 3 || parts[2] !== "open") return void json(404, { error: "not found" });
+		let word: string;
+		let key: string;
+		try {
+			word = decodeURIComponent(parts[0]);
+			key = decodeURIComponent(parts[1]);
+		} catch {
+			return void json(403, { error: "not for you" });
+		}
+		const said = Buffer.from(word);
+		const ok = said.length === this.token.length && crypto.timingSafeEqual(said, Buffer.from(this.token));
+		if (!ok || !key || key.length > 300) return void json(403, { error: "not for you" });
+		let text = "";
+		try {
+			for await (const chunk of req) {
+				text += chunk;
+				if (text.length > 8192) return void json(413, { error: "too long" });
+			}
+		} catch {
+			return void json(400, { error: "bad request" });
+		}
+		let parsed: { index?: unknown; url?: unknown };
+		try {
+			parsed = JSON.parse(text || "{}");
+		} catch {
+			return void json(400, { error: "bad json" });
+		}
+		const target = typeof parsed.url === "string" ? parsed.url.trim() : "";
+		if (!target || target.length > 2000 || !/^https?:\/\//i.test(target)) return void json(400, { error: "bad url" });
+		const index = Number.isInteger(parsed.index) && (parsed.index as number) >= 0 ? (parsed.index as number) : 0;
+		const tab = this.rooms.get(key)?.tabs[index];
+		if (!tab || tab.view.webContents.isDestroyed()) return void json(404, { error: "no tab" });
+		void tab.view.webContents.loadURL(target).catch(() => {});
+		json(200, { ok: true });
 	}
 
 	// ---- one conversation's browser --------------------------------------------------------------
