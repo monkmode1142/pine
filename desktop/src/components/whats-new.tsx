@@ -1,0 +1,344 @@
+import { cn } from "cn";
+import { ArrowUpRightIcon, ChevronRightIcon, FilmIcon, SparklesIcon, XIcon } from "lucide-react";
+import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
+import { api, bytesOf, type ReleaseHighlight, type ReleaseSummary } from "@/api";
+import { bridge } from "@/bridge";
+import { store, useModel } from "@/model";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Card, CardAction, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Item, ItemActions, ItemContent, ItemGroup, ItemTitle } from "@/components/ui/item";
+import { Skeleton } from "@/components/ui/skeleton";
+
+const DISMISSED_KEY = "pine.whatsNew.dismissed";
+const CARD_HOVER = "h-full transition-colors group-hover/tile:bg-accent/40";
+
+interface ResolvedMedia { src: string; isVideo: boolean }
+type MediaResolver = (url: string) => string | Promise<ResolvedMedia | null>;
+
+let cachedRelease: ReleaseSummary | undefined;
+let releaseRequest: Promise<ReleaseSummary | null> | undefined;
+const mediaCache = new Map<string, ResolvedMedia>();
+const mediaRequests = new Map<string, Promise<ResolvedMedia | null>>();
+
+const readDismissed = () => { try { return localStorage.getItem(DISMISSED_KEY); } catch { return null; } };
+const writeDismissed = (tag: string | null) => { try { tag ? localStorage.setItem(DISMISSED_KEY, tag) : localStorage.removeItem(DISMISSED_KEY); } catch { /* ignore */ } };
+
+async function defaultResolveMedia(url: string): Promise<ResolvedMedia | null> {
+	const cached = mediaCache.get(url);
+	if (cached) return cached;
+	const running = mediaRequests.get(url);
+	if (running) return running;
+	const task = api.releaseMedia(url)
+		.then((pic) => {
+			if (!pic?.base64 || !pic?.mime) return null;
+			const entry: ResolvedMedia = {
+				src: URL.createObjectURL(new Blob([bytesOf(pic.base64)], { type: pic.mime })),
+				isVideo: pic.mime.startsWith("video/"),
+			};
+			mediaCache.set(url, entry);
+			return entry;
+		})
+		.catch(() => null)
+		.finally(() => void mediaRequests.delete(url));
+	mediaRequests.set(url, task);
+	return task;
+}
+
+function formatReleaseDate(iso: string): string | undefined {
+	const ts = Date.parse(iso);
+	if (!Number.isFinite(ts)) return undefined;
+	const days = Math.floor((Date.now() - ts) / 86_400_000);
+	if (days <= 0) return "Today";
+	if (days === 1) return "Yesterday";
+	return days < 14 ? `${days}d ago` : new Date(ts).toLocaleDateString(undefined, { month: "short", day: "numeric" });
+}
+
+function HighlightMedia({ url, alt, playing, resolveImage, className }: { url: string; alt: string; playing: boolean; resolveImage: MediaResolver; className?: string }) {
+	const videoRef = useRef<HTMLVideoElement | null>(null);
+	const [state, setState] = useState<{ url: string; media: ResolvedMedia | null; loading: boolean }>(() => {
+		const hit = mediaCache.get(url) ?? null;
+		return { url, media: hit, loading: !hit };
+	});
+
+	useEffect(() => {
+		let cancelled = false;
+		const res = resolveImage(url);
+		if (typeof res === "string") return setState({ url, media: { src: res, isVideo: false }, loading: false });
+		setState((prev) => (prev.url === url && prev.media ? prev : { url, media: null, loading: true }));
+		void res.then((media) => !cancelled && setState({ url, media, loading: false }));
+		return () => { cancelled = true; };
+	}, [url, resolveImage]);
+
+	const media = state.url === url ? state.media : null;
+	const loading = state.url === url ? state.loading : true;
+
+	useEffect(() => {
+		const v = videoRef.current;
+		if (!v || !media?.isVideo) return;
+		if (playing) void v.play().catch(() => {});
+		else v.pause();
+	}, [playing, media?.src, media?.isVideo]);
+
+	if (loading) return <Skeleton className={cn("aspect-video w-full rounded-none", className)} />;
+	if (!media) return <div className={cn("flex aspect-video w-full items-center justify-center bg-muted/60 text-muted-foreground", className)}><FilmIcon className="size-5 shrink-0 opacity-60" /></div>;
+	if (media.isVideo) {
+		return <video ref={videoRef} src={media.src} muted loop playsInline preload="auto" aria-label={alt} className={cn("aspect-video w-full bg-muted/40 object-cover", className)} />;
+	}
+	return <img src={media.src} alt={alt} loading="lazy" className={cn("aspect-video w-full bg-muted/40 object-cover", className)} />;
+}
+
+function TileButton({ onClick, className, children }: { onClick: () => void; className?: string; children: (playing: boolean) => ReactNode }) {
+	const [playing, setPlaying] = useState(false);
+	return (
+		<button
+			type="button"
+			onClick={onClick}
+			onMouseEnter={() => setPlaying(true)}
+			onMouseLeave={() => setPlaying(false)}
+			onFocus={() => setPlaying(true)}
+			onBlur={() => setPlaying(false)}
+			className={cn("group/tile min-w-0 cursor-pointer rounded-xl text-left outline-none focus-visible:ring-1 focus-visible:ring-ring", className)}
+		>
+			{children(playing)}
+		</button>
+	);
+}
+
+function CompactTile({ item, onClick, resolveImage, className }: { item: ReleaseHighlight; onClick: () => void; resolveImage: MediaResolver; className?: string }) {
+	return (
+		<TileButton onClick={onClick} className={className}>
+			{(playing) => (
+				<Card size="sm" className={cn(CARD_HOVER, "flex-row items-center gap-2.5 p-2")}>
+					<div className="w-20 shrink-0 overflow-hidden rounded-md border border-border/60">
+						<HighlightMedia url={item.videoUrl ?? item.imageUrl} alt={item.title} playing={playing} resolveImage={resolveImage} />
+					</div>
+					<div className="flex min-w-0 flex-1 flex-col gap-0.5">
+						<div className="flex items-center justify-between gap-1.5">
+							<span className="truncate text-xs font-medium text-foreground">{item.title}</span>
+							{item.prNumber ? <code className="shrink-0 font-mono text-xs text-muted-foreground">#{item.prNumber}</code> : null}
+						</div>
+						{item.description ? <span className="truncate text-xs text-muted-foreground">{item.description}</span> : null}
+					</div>
+				</Card>
+			)}
+		</TileButton>
+	);
+}
+
+export interface WhatsNewViewProps {
+	release: ReleaseSummary | null;
+	loading?: boolean;
+	dismissed?: boolean;
+	onDismiss?: () => void;
+	onRestore?: () => void;
+	onOpenUrl?: (url: string) => void;
+	resolveImage?: MediaResolver;
+}
+
+/** Responsive Bento What's new section: borderless on background, hover-only video playback, stock shadcn primitives. */
+export function WhatsNewView({ release, loading = false, dismissed = false, onDismiss, onRestore, onOpenUrl, resolveImage = defaultResolveMedia }: WhatsNewViewProps) {
+	const openUrl = useCallback((url: string) => (onOpenUrl ? onOpenUrl(url) : void bridge.open(url)), [onOpenUrl]);
+
+	if (loading) {
+		return (
+			<div data-slot="whats-new-skeleton" className="flex w-full max-w-4xl flex-col gap-3" aria-busy="true" aria-label="Loading release highlights">
+				<div className="flex items-center justify-between gap-2">
+					<div className="flex items-center gap-2"><Skeleton className="h-4 w-20" /><Skeleton className="h-5 w-14 rounded-full" /></div>
+					<Skeleton className="h-6 w-20" />
+				</div>
+				<div className="grid grid-cols-2 gap-2 @lg/notab:gap-3 @3xl/notab:grid-cols-3">
+					<Card size="sm" className="col-span-2 gap-0 py-0 @3xl/notab:row-span-2">
+						<Skeleton className="aspect-video w-full rounded-none" />
+						<div className="flex flex-col gap-1.5 p-3"><Skeleton className="h-4 w-48" /><Skeleton className="h-3 w-72 max-w-full" /></div>
+					</Card>
+					{[0, 1].map((i) => (
+						<Card key={i} size="sm" className="gap-0 py-0">
+							<Skeleton className="aspect-video w-full rounded-none" />
+							<div className="p-2.5"><Skeleton className="h-3.5 w-3/4" /></div>
+						</Card>
+					))}
+				</div>
+			</div>
+		);
+	}
+	if (!release) return null;
+	if (dismissed) {
+		return (
+			<div data-slot="whats-new-dismissed" className="flex w-full max-w-4xl justify-center">
+				<Button variant="ghost" size="sm" className="text-muted-foreground" onClick={onRestore}>
+					<SparklesIcon data-icon="inline-start" />What&apos;s new in {release.tag}
+				</Button>
+			</div>
+		);
+	}
+
+	const highlights = release.highlights;
+	if (!highlights.length && !release.changes.length) return null;
+
+	const meta = [
+		formatReleaseDate(release.publishedAt),
+		release.totalChanges ? `${release.totalChanges} ${release.totalChanges === 1 ? "change" : "changes"}` : undefined,
+	].filter(Boolean).join(" · ");
+
+	const [hero, ...rest] = highlights;
+	const medium = rest.slice(0, 2);
+	const compact = highlights.slice(3, 5);
+	const hasBottomRow = compact.length > 0;
+	const remaining = Math.max(0, release.totalChanges - Math.min(highlights.length, 5));
+
+	return (
+		<section data-slot="whats-new" aria-label={`What's new in Pine ${release.tag}`} className="flex w-full max-w-4xl flex-col gap-3">
+			<div className="flex items-center justify-between gap-3">
+				<div className="flex min-w-0 flex-wrap items-center gap-2">
+					<span className="font-medium text-foreground">What&apos;s new</span>
+					<Badge variant="secondary"><code className="font-mono text-primary">{release.tag}</code></Badge>
+					{meta ? <span className="hidden text-xs text-muted-foreground @sm/notab:inline">{meta}</span> : null}
+				</div>
+				{!hasBottomRow || onDismiss ? (
+					<div className="flex shrink-0 items-center gap-1">
+						{!hasBottomRow ? (
+							<Button variant="ghost" size="sm" className="hidden text-muted-foreground @sm/notab:inline-flex" onClick={() => openUrl(release.url)}>
+								Changelog<ArrowUpRightIcon data-icon="inline-end" />
+							</Button>
+						) : null}
+						{onDismiss ? (
+							<Button variant="ghost" size="icon-xs" className="text-muted-foreground" aria-label={`Dismiss What's new for ${release.tag}`} onClick={onDismiss}>
+								<XIcon />
+							</Button>
+						) : null}
+					</div>
+				) : null}
+			</div>
+
+			{hero ? (
+				<div className="flex flex-col gap-2.5 @lg/notab:gap-3">
+					<div className={cn("grid gap-2 @lg/notab:gap-3", highlights.length === 1 ? "grid-cols-1" : highlights.length === 2 ? "grid-cols-1 @sm/notab:grid-cols-2" : "grid-cols-2 @3xl/notab:grid-cols-3")}>
+						<TileButton onClick={() => openUrl(hero.prUrl)} className={cn(highlights.length >= 3 && "col-span-2 @3xl/notab:row-span-2")}>
+							{(playing) => (
+								<Card size="sm" className={cn(CARD_HOVER, "gap-0 py-0", highlights.length === 1 ? "@lg/notab:flex-row @lg/notab:items-stretch" : highlights.length >= 3 && "@lg/notab:flex-row @lg/notab:items-stretch @3xl/notab:flex-col")}>
+									<div className={cn("shrink-0 overflow-hidden border-b border-border/60", highlights.length === 1 && "@lg/notab:w-1/2 @lg/notab:border-r @lg/notab:border-b-0", highlights.length >= 3 && "@lg/notab:w-1/2 @lg/notab:border-r @lg/notab:border-b-0 @3xl/notab:w-full @3xl/notab:border-r-0 @3xl/notab:border-b")}>
+										<HighlightMedia url={hero.videoUrl ?? hero.imageUrl} alt={hero.title} playing={playing} resolveImage={resolveImage} />
+									</div>
+									<div className={cn("flex min-w-0 flex-1 flex-col justify-between gap-2 p-3", highlights.length >= 3 && "@lg/notab:p-4 @3xl/notab:p-3.5")}>
+										<CardHeader className="p-0">
+											<CardTitle className="truncate text-sm">{hero.title}</CardTitle>
+											{hero.description ? <CardDescription className="line-clamp-2 text-xs @3xl/notab:line-clamp-1">{hero.description}</CardDescription> : null}
+											<CardAction className="flex items-center gap-1.5">
+												{highlights.length >= 3 ? <Badge variant="secondary" className="hidden @lg/notab:inline-flex"><span className="text-primary">Featured</span></Badge> : null}
+												{hero.prNumber ? <Badge variant="secondary"><code className="font-mono text-muted-foreground">#{hero.prNumber}</code></Badge> : null}
+											</CardAction>
+										</CardHeader>
+									</div>
+								</Card>
+							)}
+						</TileButton>
+
+						{medium.map((item) => (
+							<TileButton key={item.imageUrl} onClick={() => openUrl(item.prUrl)}>
+								{(playing) => (
+									<Card size="sm" className={cn(CARD_HOVER, "gap-0 py-0")}>
+										<div className="overflow-hidden border-b border-border/60">
+											<HighlightMedia url={item.videoUrl ?? item.imageUrl} alt={item.title} playing={playing} resolveImage={resolveImage} />
+										</div>
+										<div className="flex items-center justify-between gap-2 px-2.5 py-2 @lg/notab:px-3 @lg/notab:py-2.5">
+											<span className="truncate text-xs font-medium text-foreground">{item.title}</span>
+											{item.prNumber ? <Badge variant="secondary" className="hidden @sm/notab:inline-flex"><code className="font-mono text-muted-foreground">#{item.prNumber}</code></Badge> : null}
+										</div>
+									</Card>
+								)}
+							</TileButton>
+						))}
+					</div>
+
+					{hasBottomRow ? (
+						<div className={cn("hidden gap-3 @lg/notab:grid", compact.length === 1 ? "grid-cols-2" : "@lg/notab:grid-cols-2 @3xl/notab:grid-cols-3")}>
+							{compact.map((item, idx) => (
+								<CompactTile
+									key={item.imageUrl}
+									item={item}
+									onClick={() => openUrl(item.prUrl)}
+									resolveImage={resolveImage}
+									className={cn(compact.length === 2 && idx === 1 && "@lg/notab:hidden @3xl/notab:block")}
+								/>
+							))}
+							<button
+								type="button"
+								onClick={() => openUrl(release.url)}
+								className="group/tile min-w-0 cursor-pointer rounded-xl text-left outline-none focus-visible:ring-1 focus-visible:ring-ring"
+							>
+								<Card size="sm" className={cn(CARD_HOVER, "flex-row items-center justify-between gap-2.5 px-3 py-2")}>
+									<div className="flex min-w-0 flex-col gap-0.5">
+										<span className="truncate text-xs font-medium text-foreground">Full changelog</span>
+										<span className="truncate text-xs text-muted-foreground">
+											{remaining > 0 ? `+ ${remaining} more ${remaining === 1 ? "change" : "changes"}` : `Release ${release.tag}`}
+										</span>
+									</div>
+									<ArrowUpRightIcon className="size-4 shrink-0 text-primary" />
+								</Card>
+							</button>
+						</div>
+					) : null}
+
+					<ItemGroup className="gap-1.5 @lg/notab:hidden">
+						<Item variant="outline" size="xs" className="bg-card" render={<button type="button" onClick={() => openUrl(release.url)} />}>
+							<ItemContent>
+								<ItemTitle className="text-xs">
+									Full changelog{release.totalChanges ? ` · ${release.totalChanges} changes` : ""}
+								</ItemTitle>
+							</ItemContent>
+							<ItemActions><ArrowUpRightIcon className="size-3.5 shrink-0 text-primary" /></ItemActions>
+						</Item>
+					</ItemGroup>
+				</div>
+			) : (
+				<ItemGroup className="gap-1.5">
+					{release.changes.slice(0, 5).map((c, idx) => (
+						<Item key={c.prNumber ? `pr-${c.prNumber}` : `${idx}-${c.text}`} variant="outline" size="xs" className="bg-card" render={<button type="button" onClick={() => openUrl(c.prUrl ?? release.url)} />}>
+							<ItemContent>
+								<ItemTitle className="w-full text-xs">
+									{c.kind ? <Badge variant="secondary"><code className="font-mono text-muted-foreground">{c.kind}</code></Badge> : null}
+									<span className="truncate">{c.text}</span>
+								</ItemTitle>
+							</ItemContent>
+							<ItemActions>
+								{c.prNumber ? <code className="font-mono text-xs text-muted-foreground">#{c.prNumber}</code> : null}
+								<ChevronRightIcon className="size-3.5 shrink-0 text-muted-foreground" />
+							</ItemActions>
+						</Item>
+					))}
+					<Item variant="outline" size="xs" className="bg-card" render={<button type="button" onClick={() => openUrl(release.url)} />}>
+						<ItemContent><ItemTitle className="text-xs">Full changelog</ItemTitle></ItemContent>
+						<ItemActions><ArrowUpRightIcon className="size-3.5 shrink-0 text-primary" /></ItemActions>
+					</Item>
+				</ItemGroup>
+			)}
+		</section>
+	);
+}
+
+/** Connected What's new section for <NoTab />: fetches once per session from the daemon and persists per-version dismissal. */
+export function WhatsNew() {
+	const ready = useModel(store).service.status === "ready";
+	const [release, setRelease] = useState<ReleaseSummary | null | undefined>(() => cachedRelease);
+	const [dismissedTag, setDismissedTag] = useState<string | null>(() => readDismissed());
+
+	useEffect(() => {
+		if (!ready) return;
+		if (cachedRelease) { setRelease(cachedRelease); return; }
+		let cancelled = false;
+		releaseRequest ??= api.latestRelease().then((res) => { if (res) cachedRelease = res; releaseRequest = undefined; return res; });
+		void releaseRequest.then((res) => !cancelled && setRelease(res));
+		return () => { cancelled = true; };
+	}, [ready]);
+
+	return (
+		<WhatsNewView
+			release={release ?? null}
+			loading={release === undefined}
+			dismissed={Boolean(release && dismissedTag === release.tag)}
+			onDismiss={() => release && (writeDismissed(release.tag), setDismissedTag(release.tag))}
+			onRestore={() => (writeDismissed(null), setDismissedTag(null))}
+		/>
+	);
+}

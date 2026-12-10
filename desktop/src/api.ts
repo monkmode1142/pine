@@ -5,6 +5,33 @@ import type { SentQuote } from "../../src/quotes.ts";
 import type { SentReference } from "../../src/references.ts";
 import type { DesignFrameLayout, DesignPreset, DesignSelection, DesignState, DesignWorkspaceInfo } from "../../src/design.ts";
 import type { Bookmark, NewBookmark } from "../../src/bookmarks.ts";
+
+export interface ReleaseHighlight {
+	prNumber?: number;
+	title: string;
+	description?: string;
+	imageUrl: string;
+	videoUrl?: string;
+	prUrl: string;
+}
+
+export interface ReleaseChange {
+	text: string;
+	kind?: string;
+	prNumber?: number;
+	prUrl?: string;
+}
+
+export interface ReleaseSummary {
+	version: string;
+	tag: string;
+	name: string;
+	publishedAt: string;
+	url: string;
+	highlights: ReleaseHighlight[];
+	changes: ReleaseChange[];
+	totalChanges: number;
+}
 export interface GitPrBrief {
 	/** Pull request number on GitHub. */
 	number: number;
@@ -1201,6 +1228,17 @@ export const api = {
 	turn: (agent: string, session: string) => get<{ task?: number; prompt?: string; root?: string; files: Change[]; more: boolean; note?: string }>(`${a(agent)}/view/turn${s(session)}`),
 	turnDiff: (agent: string, session: string, file: string) => get<{ diff: string; truncated: boolean }>(`${a(agent)}/view/turndiff${s(session)}&path=${e(file)}`),
 	fetchImage: (url: string) => post<{ mime: string; base64: string }>("/images/fetch", { url }),
+	/** Latest stable GitHub release summary (cached on the daemon), or null when unavailable/unsupported. */
+	latestRelease: async (fresh = false): Promise<ReleaseSummary | null> => {
+		try {
+			const res = await get<{ release: ReleaseSummary | null }>(`/releases/latest${fresh ? "?fresh=1" : ""}`);
+			return res?.release ?? null;
+		} catch {
+			return null;
+		}
+	},
+	/** Cached release highlight media bytes from an allowlisted GitHub media host. */
+	releaseMedia: (url: string) => get<{ mime: string; base64: string }>(`/releases/media?url=${e(url)}`),
 	/** A daemon media endpoint's bytes and MIME type (the paths `media.*` builds). */
 	mediaBytes: (path: string) => get<{ mime: string; base64: string }>(path),
 	/** The file on disk behind a daemon media path (for "Show in Finder / Explorer / Files"), or undefined when none exists. */

@@ -7,6 +7,7 @@ import { type AcpProgress, AcpSignIns, available as acpAvailable, install as acp
 import { checkAgentId } from "./admin.ts";
 import { checkNewAgent, instructionsWith } from "./agent-admin.ts";
 import { chromeState, connectChrome, disconnectChrome } from "./chrome.ts";
+import { latestRelease, releaseMedia } from "./releases.ts";
 import type { Notices } from "./notices.ts";
 import type { AgentManager } from "./agents.ts";
 import { mainAgentId, type PineConfig, purposeOf, RESERVED_TOPICS } from "./config.ts";
@@ -289,6 +290,12 @@ export class HttpServer {
 				if (url.pathname === "/chrome") return send(200, chromeState(this.cfg));
 				// What pine has to tell or ask at a start, for every UI the same list (src/notices.ts).
 				if (url.pathname === "/notices") return send(200, { notices: (await this.notices?.open()) ?? [] });
+				// Latest GitHub release highlights & cached reel thumbnails for the 0-tab What's new section.
+				if (url.pathname === "/releases/latest") return send(200, { release: await latestRelease(this.cfg.home, { fresh: q.get("fresh") === "1" }) });
+				if (url.pathname === "/releases/media") {
+					const target = q.get("url") ?? "";
+					return sendPicture(await releaseMedia(this.cfg.home, target));
+				}
 				if (url.pathname === "/agents") {
 					// (`modelProblem` only where there is one: why that agent's model cannot answer.)
 					const problems = await this.manager.modelProblems();

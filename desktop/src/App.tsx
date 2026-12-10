@@ -42,6 +42,7 @@ import { HoverTooltip, useCanHover } from "@/components/hover-tooltip";
 import { TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { AgentAvatar } from "@/components/agent-avatar";
 import { ActivityRow } from "@/components/activity-row";
+import { WhatsNew } from "@/components/whats-new";
 import { LensHeader, SidebarActivity } from "./sidebar/header.tsx";
 import { LENS_VIEW, Title } from "./sidebar/index.tsx";
 import { WorkItems } from "./sidebar/work.tsx";
@@ -1281,10 +1282,10 @@ function NoTab() {
 	const [drop, setDrop] = useState(false);
 	// A window with no tab has no row to drop a tab on: the whole of it takes a tab of another window.
 	return (
-		<Empty
+		<div
 			data-slot="no-tab"
 			data-drop={drop || undefined}
-			className="data-[drop]:bg-accent"
+			className="@container/notab flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto rounded-xl px-4 py-6 @lg/notab:px-8 data-[drop]:bg-accent"
 			onDragOver={(e) => {
 				if (tabDragKind(e) !== "other") return;
 				e.preventDefault();
@@ -1299,34 +1300,39 @@ function NoTab() {
 				void s.dropTab({ group: dock.groupsOf(s.dock)[0].id });
 			}}
 		>
-			<EmptyHeader>
-				<EmptyMedia variant="icon"><MessageSquareIcon /></EmptyMedia>
-				<EmptyTitle>No tab is open</EmptyTitle>
-				<EmptyDescription>Open something from the sidebar, or start something new.</EmptyDescription>
-			</EmptyHeader>
-			<EmptyContent className="flex-row justify-center">
-				<ButtonGroup>
-					<Button onClick={() => void s.newConversation()}>New conversation<Kbd>{shortcut("⌘T")}</Kbd></Button>
-					<DropdownMenu>
-						<DropdownMenuTrigger render={<Button size="icon" data-action="new-more" aria-label="Start work or an automation" />}>
-							<ChevronDownIcon />
-						</DropdownMenuTrigger>
-						<DropdownMenuContent align="end" className="w-fit min-w-48">
-							<DropdownMenuGroup>
-								<DropdownMenuLabel>Work</DropdownMenuLabel>
-								<WorkItems />
-							</DropdownMenuGroup>
-							<DropdownMenuSeparator />
-							<DropdownMenuGroup>
-								<DropdownMenuLabel>Automations</DropdownMenuLabel>
-								<AutomationItems />
-							</DropdownMenuGroup>
-						</DropdownMenuContent>
-					</DropdownMenu>
-				</ButtonGroup>
-				{main ? <Button variant="outline" data-action="open-main" onClick={() => void s.openTab(main.id, "main")}>Open {main.id}</Button> : null}
-			</EmptyContent>
-		</Empty>
+			<div className="my-auto flex w-full flex-col items-center gap-6">
+				<Empty className="flex-none p-0">
+					<EmptyHeader>
+						<EmptyMedia variant="icon"><MessageSquareIcon /></EmptyMedia>
+						<EmptyTitle>No tab is open</EmptyTitle>
+						<EmptyDescription>Open something from the sidebar, or start something new.</EmptyDescription>
+					</EmptyHeader>
+					<EmptyContent className="flex-row justify-center">
+						<ButtonGroup>
+							<Button onClick={() => void s.newConversation()}>New conversation<Kbd>{shortcut("⌘T")}</Kbd></Button>
+							<DropdownMenu>
+								<DropdownMenuTrigger render={<Button size="icon" data-action="new-more" aria-label="Start work or an automation" />}>
+									<ChevronDownIcon />
+								</DropdownMenuTrigger>
+								<DropdownMenuContent align="end" className="w-fit min-w-48">
+									<DropdownMenuGroup>
+										<DropdownMenuLabel>Work</DropdownMenuLabel>
+										<WorkItems />
+									</DropdownMenuGroup>
+									<DropdownMenuSeparator />
+									<DropdownMenuGroup>
+										<DropdownMenuLabel>Automations</DropdownMenuLabel>
+										<AutomationItems />
+									</DropdownMenuGroup>
+								</DropdownMenuContent>
+							</DropdownMenu>
+						</ButtonGroup>
+						{main ? <Button variant="outline" data-action="open-main" onClick={() => void s.openTab(main.id, "main")}>Open {main.id}</Button> : null}
+					</EmptyContent>
+				</Empty>
+				<WhatsNew />
+			</div>
+		</div>
 	);
 }
 

@@ -30,6 +30,7 @@ import { parseArgs } from "node:util";
 import { createServer, type Plugin } from "vite";
 import { startMock } from "../../baseline/tests/mock.mjs";
 import { callDaemon, followEvents, mediaFromDaemon, pageCsp } from "../electron/daemon.ts";
+import { handleReleaseFallback } from "../../src/releases.ts";
 import { connect, type Service } from "../electron/service.ts";
 import { ports, writeLaunchJson } from "./launch-json.mjs";
 import { whenParentGone } from "./leash.mjs";
@@ -352,7 +353,14 @@ function previewServer(service: Service, nonce: string): Plugin {
 					}
 					if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return notACall();
 					const asked = parsed as { method?: unknown; url?: unknown; body?: unknown };
-					return json(res, 200, await callDaemon(service, String(asked.method), String(asked.url), asked.body));
+					const method = String(asked.method);
+					const target = String(asked.url);
+					const out = await callDaemon(service, method, target, asked.body);
+					if (out.status === 404 && method === "GET" && target.startsWith("/releases/")) {
+						const fb = await handleReleaseFallback(path.join(os.tmpdir(), "pine-releases"), target);
+						if (fb) return json(res, 200, fb);
+					}
+					return json(res, 200, out);
 				}
 				if (!fromPage(req, "get")) return json(res, 403, { error: "not from the page" });
 				if (route === "/state") return json(res, 200, { state: { status: "ready", mode: service.mode, started: service.started, home: service.home, version: service.version, from: "the preview" }, platform: process.platform });

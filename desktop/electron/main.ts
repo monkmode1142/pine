@@ -9,6 +9,7 @@ import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { fileURLToPath } from "node:url";
 import { csc } from "../../src/csharp.ts";
+import { handleReleaseFallback } from "../../src/releases.ts";
 import { buildVoice, buildVoiceWindows, Listening, NO_CSC, NOT_HERE, voiceTools } from "../../src/tui/voice.ts";
 import { BROWSER_SWITCHES, type Bounds, BrowserHost } from "./browser-host.ts";
 import { type AccessChange, type AccessControl, type AccessPrefs, type AccessState, createAccessControl, readAccessPrefs } from "./access/control.ts";
@@ -1695,6 +1696,10 @@ function wire(): void {
 			}
 		}
 		const res = await callDaemon(w.service, method, url, body);
+		if (res.status === 404 && method === "GET" && url.startsWith("/releases/")) {
+			const fallback = await handleReleaseFallback(app.getPath("userData"), url);
+			if (fallback) return fallback;
+		}
 		if (method === "GET" && url === "/approvals" && res.ok && Array.isArray(res.data)) {
 			const entry = streams.get(w.host ?? "");
 			if (entry) {
