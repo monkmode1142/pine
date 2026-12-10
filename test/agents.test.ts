@@ -413,6 +413,28 @@ test("a pending queued message can be withdrawn before it starts", async () => {
 	await h.close();
 });
 
+test("the next turn after a time-out is told once that the previous turn hit the time limit, and a reset forgets it", async () => {
+	const h = await harness({ agents: { main: { agent: { taskTimeoutSec: 0.25 } } } });
+	const lastUser = (req: any) => JSON.stringify((req?.body?.messages ?? []).at(-1));
+	const slow = () => mockMsg([{ tools: [{ name: "bash", args: { command: "sleep 0.6" } }] }]);
+	assert.equal((await h.pine.agents.run({ agent: "main", prompt: slow(), ...owner })).status, "failed");
+	h.pine.cfg.agents.main.taskTimeoutSec = 30;
+	let before = h.mock.state.requests.length;
+	assert.equal((await h.pine.agents.run({ agent: "main", prompt: "continue", ...owner })).status, "done");
+	assert.match(lastUser(h.mock.state.requests[before]), /0\.25 s/, "the next turn is told");
+	before = h.mock.state.requests.length;
+	assert.equal((await h.pine.agents.run({ agent: "main", prompt: "one more", ...owner })).status, "done");
+	assert.doesNotMatch(lastUser(h.mock.state.requests[before]), /0\.25 s/, "only once");
+	h.pine.cfg.agents.main.taskTimeoutSec = 0.25;
+	assert.equal((await h.pine.agents.run({ agent: "main", session: "reset-me", prompt: slow(), ...owner })).status, "failed");
+	h.pine.cfg.agents.main.taskTimeoutSec = 30;
+	await h.pine.agents.resetSession("main", "reset-me");
+	before = h.mock.state.requests.length;
+	assert.equal((await h.pine.agents.run({ agent: "main", session: "reset-me", prompt: "fresh start", ...owner })).status, "done");
+	assert.doesNotMatch(lastUser(h.mock.state.requests[before]), /0\.25 s/, "a reset conversation does not inherit it");
+	await h.close();
+});
+
 test("edits to instruction files reach a live session; pending tasks survive a restart", async () => {
 	const h = await harness({ agents: { main: { files: { "AGENTS.md": "RULES-V1\n" } } } });
 	await h.pine.agents.run({ agent: "main", prompt: "one", ...owner });

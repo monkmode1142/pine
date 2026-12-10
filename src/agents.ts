@@ -2545,7 +2545,7 @@ export class AgentManager {
 				fs.renameSync(dir, `${dir}.reset-${Date.now()}`);
 				found = true;
 			}
-			this.clearSessionState(agentId, key, ["taint", "keep", "allowed", "prefix", "note", "branch", "visited", "chrome", "bookmarks", "refgrant"]);
+			this.clearSessionState(agentId, key, ["taint", "keep", "allowed", "prefix", "note", "timedOut", "branch", "visited", "chrome", "bookmarks", "refgrant"]);
 		}
 		const detached = this.detachedOf(agentId, [sessionKey(session), `${sessionKey(session)}~u`]);
 		// What was said in it is not its history any more: a UI reads a conversation from its tasks.
@@ -2568,8 +2568,10 @@ export class AgentManager {
 	/** `to`: the owner's message to go back to before, taken back with every later one; else the last one alone. */
 	async undo(agentId: string, session = "main", to?: number): Promise<UndoResult> {
 		if (!this.cfg.agents[agentId]) throw new Error(`unknown agent "${agentId}"`);
-		if (to !== undefined) return undoTo(this.undoHost(), agentId, sessionKey(session), to);
-		return undoMessage(this.undoHost(), agentId, sessionKey(session));
+		const key = sessionKey(session);
+		const res = to !== undefined ? await undoTo(this.undoHost(), agentId, key, to) : await undoMessage(this.undoHost(), agentId, key);
+		this.kv.set(`timedOut:${agentId}:${key}`, null);
+		return res;
 	}
 
 	/** Bring back what the last undo took, as long as nothing new was said in the conversation. */
@@ -4158,7 +4160,7 @@ export class AgentManager {
 				fs.rmSync(path.join(root, name), { recursive: true, force: true });
 				removed = true;
 			}
-			if (this.clearSessionState(agentId, key, ["taint", "keep", "allowed", "prefix", "note", "branch", "visited", "chrome", "bookmarks", "todos", "design", "folder", "model", "thinking", "mode", "group", "name", "refgrant", "nudge", "nudge-dismiss"])) removed = true;
+			if (this.clearSessionState(agentId, key, ["taint", "keep", "allowed", "prefix", "note", "timedOut", "branch", "visited", "chrome", "bookmarks", "todos", "design", "folder", "model", "thinking", "mode", "group", "name", "refgrant", "nudge", "nudge-dismiss"])) removed = true;
 			if (this.sessionEphemeralMode.delete(`${agentId}:${key}`)) removed = true;
 		}
 		// Revoke reference grants pointing to the removed conversation so a later session with the same key never inherits access.
@@ -4447,7 +4449,7 @@ export class AgentManager {
 				map.delete(was);
 				if (had !== undefined) map.set(now, had);
 			}
-			for (const mark of ["taint", "keep", "allowed", "prefix", "note", "visited", "bookmarks", "todos", "design", "name", "refgrant"]) {
+			for (const mark of ["taint", "keep", "allowed", "prefix", "note", "timedOut", "visited", "bookmarks", "todos", "design", "name", "refgrant"]) {
 				const had = this.kv.get(`${mark}:${agentId}:${a}${end}`);
 				this.kv.set(`${mark}:${agentId}:${a}${end}`, null);
 				if (had !== undefined && had !== null) this.kv.set(`${mark}:${agentId}:${b}${end}`, had);
@@ -5903,6 +5905,7 @@ export class AgentManager {
 		// Whether the agent meets its owner in this turn (src/hatch.ts).
 		let introducing = false;
 		let stepsBefore: string | undefined;
+		const timeoutSec = isBg ? Math.min(agent.taskTimeoutSec, this.cfg.limits.backgroundTimeoutSec) : agent.taskTimeoutSec;
 		try {
 			await this.ensureModelsFresh();
 			live = await this.live(agent, task);
@@ -6097,7 +6100,6 @@ export class AgentManager {
 					this.publishLive(task, `agent/${agent.id}/tool`, { ...ids, call: e.toolCallId, phase: "end", tool: e.toolName, ok: !e.isError, ms: e.durationMs, preview: truncate(out, 400), ...(images.length ? { images } : {}) }, live_);
 				}
 			});
-			const timeoutSec = isBg ? Math.min(agent.taskTimeoutSec, this.cfg.limits.backgroundTimeoutSec) : agent.taskTimeoutSec;
 			const timer = setTimeout(() => {
 				ctx.timedOut = true;
 				void live!.session.abort().catch(() => {});
@@ -6140,8 +6142,13 @@ export class AgentManager {
 					// What was added to the instruction files since the conversation was last told: said once, in the
 					// note that is due anyway, or in a short one of its own.
 					const news = short(live.trust) ? this.changedFiles(agent, live) : [];
+					// The time limit aborts mid-step and the model cannot see that: said once in the next note.
+					const timedOutName = `timedOut:${agent.id}:${live.key}`;
+					const timedOutSec = !live.ephemeral ? (this.kv.get<number>(timedOutName) ?? undefined) : undefined;
+					if (timedOutSec !== undefined) this.kv.set(timedOutName, null);
+					const timedOutNote = timedOutSec !== undefined ? [`Your previous turn was stopped after ${timedOutSec} s (the task time limit). A step you were taking was cut off: take it again if it is still needed.`] : [];
 					// The owner's first message to this agent: it introduces itself in its answer, once (src/hatch.ts). Said in the same note.
-					const said = introducing ? [...news, INTRODUCE] : news;
+					const said = [...news, ...timedOutNote, ...(introducing ? [INTRODUCE] : [])];
 					if (note.key !== live.noteKey) {
 						prompt = `${said.length ? note.text.replace(/\n<\/pine-note>$/, `\n${said.join("\n")}\n</pine-note>`) : note.text}\n\n${prompt}`;
 						if (short(live.trust) && !live.ephemeral) this.kv.set(noteName, note.key);
@@ -6190,12 +6197,13 @@ export class AgentManager {
 			}
 		} catch (e) {
 			status = ctx.cancelled ? "cancelled" : "failed";
-			error = ctx.cancelled ? "cancelled" : ctx.timedOut ? `timed out after ${isBg ? Math.min(agent.taskTimeoutSec, this.cfg.limits.backgroundTimeoutSec) : agent.taskTimeoutSec} s` : (streamStalled ?? errText(e));
+			error = ctx.cancelled ? "cancelled" : ctx.timedOut ? `timed out after ${timeoutSec} s` : (streamStalled ?? errText(e));
 		} finally {
 			slot.release();
 			releaseBg();
 			stats.ms = Date.now() - started;
 			if (live) {
+				if (ctx.timedOut && !live.ephemeral && !task.meta.compact) this.kv.set(`timedOut:${agent.id}:${live.key}`, timeoutSec);
 				// A message that was steered in just as the work ended, or before it was stopped, was not
 				// read: it is answered next, as work of its own. (Here, because a stop leaves by the catch.)
 				try {
