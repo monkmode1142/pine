@@ -1,8 +1,9 @@
 import { Listbox, ListboxItem } from "@ui-sdk/react/listbox";
 import { EllipsisIcon, GitBranchIcon, type LucideIcon, MessageSquareIcon, StarIcon } from "lucide-react";
-import { createContext, type CSSProperties, memo, type ReactNode, useContext } from "react";
+import { createContext, type CSSProperties, memo, type ReactNode, useContext, useEffect, useRef, useState } from "react";
 import { cn } from "cn";
 import { Badge } from "@/components/ui/badge";
+import { Input } from "@/components/ui/input";
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import { SidebarMenu, SidebarMenuAction, SidebarMenuBadge, SidebarMenuButton, SidebarMenuItem, useSidebar } from "@/components/ui/sidebar";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -317,6 +318,45 @@ function useElapsed(started: number | undefined): string | undefined {
 	return started === undefined ? undefined : shortElapsed(started, Date.now());
 }
 
+let focusAfterRename: { agent: string; session: string } | undefined;
+
+function focusRow(list: Element | null | undefined, agent: string, session: string): void {
+	const rows = [...(list ?? document).querySelectorAll<HTMLElement>("[data-slot=sidebar-menu-item][data-agent][data-session]")];
+	const option = rows.find((r) => r.dataset.agent === agent && r.dataset.session === session)?.querySelector<HTMLElement>("[role=option]");
+	if (!option) return void (focusAfterRename = { agent, session });
+	focusAfterRename = undefined;
+	option.focus();
+}
+
+function ConversationNameInput({ title, onDone }: { title: string; onDone: (to: string | undefined, byKey: boolean) => void }) {
+	const [value, setValue] = useState(title);
+	const ended = useRef(false);
+	const finish = (keep: boolean, byKey: boolean) => {
+		if (ended.current) return;
+		ended.current = true;
+		const to = value.trim();
+		onDone(keep && to && to !== title ? to : undefined, byKey);
+	};
+	return (
+		<Input
+			autoFocus
+			data-field="rename-conversation"
+			aria-label={`New name for ${title}`}
+			className="-ml-[7px] h-7 min-w-0 flex-1 px-1.5"
+			value={value}
+			onFocus={(e) => e.currentTarget.select()}
+			onChange={(e) => setValue(e.target.value)}
+			onKeyDown={(e) => {
+				e.stopPropagation();
+				if (e.nativeEvent.isComposing) return;
+				if (e.key === "Enter") (e.preventDefault(), finish(true, true));
+				if (e.key === "Escape") (e.preventDefault(), finish(false, true));
+			}}
+			onBlur={() => finish(true, false)}
+		/>
+	);
+}
+
 const Row = memo(function Row({ agent, c, depth = 0, last = false, hasChild = false, showAgent = false, layout }: { agent: string; c: Conv; depth?: number; last?: boolean; hasChild?: boolean; showAgent?: boolean; layout: SidebarLayout }) {
 	const s = store;
 	const wide = useContext(WideSlot);
@@ -327,6 +367,14 @@ const Row = memo(function Row({ agent, c, depth = 0, last = false, hasChild = fa
 	const key = conversationKey(agent, c.session);
 	const title = s.titleOf(agent, c.session);
 	const picked = s.selected.has(key);
+	const [renaming, setRenaming] = useState(false);
+	const item = useRef<HTMLLIElement>(null);
+	useEffect(() => {
+		const wanted = focusAfterRename;
+		if (renaming || !wanted || wanted.agent !== agent || wanted.session !== c.session) return;
+		focusAfterRename = undefined;
+		item.current?.querySelector<HTMLElement>("[role=option]")?.focus();
+	}, [renaming, agent, c.session]);
 	// The menu of a row among several selected is the selection's. A row that is not selected has its own, and takes the selection's place.
 	const menu = async (where?: { x: number; y: number }) => {
 		const seq = ++menuSeq;
@@ -365,11 +413,32 @@ const Row = memo(function Row({ agent, c, depth = 0, last = false, hasChild = fa
 				? "pr-8"
 				: undefined;
 	const subs = s.subtasksOf(agent, c.session);
+	const mark = <span data-slot="row-slot" className={rowSlot(wide && depth === 0)}>{standing ? <StatusMark standing={standing} /> : c.pinned ? <StarIcon className={iconTone} /> : depth || c.worktree ? <GitBranchIcon className={iconTone} /> : <MessageSquareIcon className={iconTone} />}</span>;
+	const subRows = subs.map((sub, i) => <SubtaskRow key={sub.task} sub={sub} depth={depth + 1} last={i === subs.length - 1 && !hasChild} layout={layout} />);
+	if (renaming)
+		return (
+			<>
+				<SidebarMenuItem ref={item} role="none" className={nest(depth, layout, last, false, wide)} data-agent={agent} data-session={c.session} data-renaming="">
+					<div className="flex h-8 items-center gap-2 px-2 text-sm [&_svg]:size-4 [&_svg]:shrink-0">
+						{mark}
+						<ConversationNameInput title={title} onDone={(to, byKey) => {
+							const from = c.session;
+							const list = item.current?.closest("[role=listbox]");
+							focusAfterRename = byKey && !to ? { agent, session: from } : undefined;
+							setRenaming(false);
+							if (to) void s.rename(agent, from, to).then((session) => byKey && focusRow(list, agent, session ?? from));
+						}} />
+					</div>
+				</SidebarMenuItem>
+				{subRows}
+			</>
+		);
 	return (
 		<>
 			{/* The row is the stock menu button drawn as the list's option, so the list keeps its one tab stop and its arrows. */}
 			<SidebarMenuItem
 				role="none"
+				ref={item}
 				className={cn("@container/row", nest(depth, layout, last, false, wide))}
 				data-agent={agent}
 				data-session={c.session}
@@ -386,6 +455,12 @@ const Row = memo(function Row({ agent, c, depth = 0, last = false, hasChild = fa
 					if (e.shiftKey) s.selectTo(agent, c.session, shownOrder(e.currentTarget));
 					else s.toggleSelected(agent, c.session);
 				}}
+				onDoubleClick={(e) => {
+					if (held(e) || e.shiftKey || !s.titleKnown(agent, c.session)) return;
+					if (e.target instanceof Element && e.target.closest("[data-action=more]")) return;
+					focusAfterRename = undefined;
+					setRenaming(true);
+				}}
 				draggable={movable}
 				// A drag takes the row, or the whole selection when the row is part of it.
 				onDragStart={movable ? (e) => startDrag(e, s.dragged(agent, c.session), title) : undefined}
@@ -393,7 +468,7 @@ const Row = memo(function Row({ agent, c, depth = 0, last = false, hasChild = fa
 			>
 				{/* The badge is drawn over the button, so the button keeps its room (stock pr-8 fits an action or avatar alone; the same selector as stock, so a wider pad takes the place of its pr-8). */}
 				<SidebarMenuButton isActive={on} data-agent={agent} data-session={c.session} data-ephemeral={ephemeral || undefined} data-pinned={c.pinned || undefined} data-picked={picked || undefined} onClick={() => (setOpenMobile(false), s.clearSelection({ agent, session: c.session }))} className={cn("relative", pad, "data-[picked]:bg-select")} render={<ListboxItem value={conversationKey(agent, c.session)} label={title} title={`${agent} · ${title} · ${kept}${queued ? ` · queued (${queuePlace(queued)})` : ""}${c.branch ? ` · a branch of ${c.branch.from}` : ""}${c.worktree ? ` · in the worktree ${c.worktree.branch} of ${c.worktree.repo}${gitSummary ? ` (${gitSummary})` : ""}` : c.folder ? ` · works in ${c.folder}` : ""}`} />}>
-					<span data-slot="row-slot" className={rowSlot(wide && depth === 0)}>{standing ? <StatusMark standing={standing} /> : c.pinned ? <StarIcon className={iconTone} /> : depth || c.worktree ? <GitBranchIcon className={iconTone} /> : <MessageSquareIcon className={iconTone} />}</span>
+					{mark}
 					<span data-slot="row-title" className={cn("min-w-0 flex-1 truncate", ephemeral && !on && "text-faint/60 group-hover/menu-button:text-sidebar-accent-foreground")}><Title agent={agent} session={c.session} /></span>
 					{ephemeral ? (
 						<HoverTooltip onOpenChange={(open) => open && s.loadEphemeralOrigin(agent, c.session)}>
@@ -425,7 +500,7 @@ const Row = memo(function Row({ agent, c, depth = 0, last = false, hasChild = fa
 					<TooltipContent>Pin, rename, branch, remove and more</TooltipContent>
 				</HoverTooltip>
 			</SidebarMenuItem>
-			{subs.map((sub, i) => <SubtaskRow key={sub.task} sub={sub} depth={depth + 1} last={i === subs.length - 1 && !hasChild} layout={layout} />)}
+			{subRows}
 		</>
 	);
 });

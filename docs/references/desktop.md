@@ -137,6 +137,8 @@ filters persist per window separately for All agents and each single agent):
   Conversation, Open a Folder…, New Group…, Rename…, **Avatar…** (avatar color & 1–2 char initials),
   **Mute / Turn On Notifications**, Agent Settings…, and Remove… (non-main). On a **folder**: New Conversation, New Worktree, Rename…,
   **Color…** (tints the folder section), Pin/Unpin.
+- **Rename in place**: Double-click a conversation row to edit its name where it stands; `Enter`
+  or clicking away confirms, `Esc` keeps the old name.
 - **Active sub-agents**: Running sub-tasks (sub-agents and one-off delegated runs) nest directly
   under their parent conversation row with a pulsing dot and live elapsed timer; click to inspect
   in a tab; they disappear when finished.

@@ -214,3 +214,25 @@ export const WithSubtasks: Story = {
 		await expect(sub2.className).toContain("before:bottom-3.5");
 	},
 };
+
+export const RenamedInPlace: Story = {
+	play: async ({ canvasElement, userEvent }) => {
+		const row = await waitFor(() => {
+			const found = canvasElement.querySelector<HTMLElement>('[data-sidebar=menu-button][data-session="the okapi invoice"]');
+			if (!found) throw new Error("the row is not drawn yet");
+			return found;
+		});
+		await userEvent.dblClick(row);
+		const field = await waitFor(() => {
+			const found = canvasElement.querySelector<HTMLInputElement>("[data-field=rename-conversation]");
+			if (!found) throw new Error("the name is not editable yet");
+			return found;
+		});
+		await expect(field).toHaveFocus();
+		await expect(field.value).toBe("the okapi invoice");
+		await expect(field.selectionEnd).toBe(field.value.length);
+		await userEvent.keyboard("{Escape}");
+		await waitFor(() => expect(canvasElement.querySelector("[data-field=rename-conversation]")).toBeNull());
+		await expect(canvasElement.querySelector('[data-sidebar=menu-button][data-session="the okapi invoice"]')).not.toBeNull();
+	},
+};

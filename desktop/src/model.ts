@@ -7317,9 +7317,9 @@ export class Store extends Model {
 		void this.refreshConversations(tab.agent);
 	}
 
-	async rename(agent: string, session: string, to: string): Promise<void> {
+	async rename(agent: string, session: string, to: string): Promise<string | undefined> {
 		const done = await this.attempt(() => api.renameSession(agent, session, to));
-		if (!done) return;
+		if (!done) return undefined;
 		for (const t of this.tabs) if (t.kind === "chat" && t.agent === agent && t.session === session) ((t.session = done.session), t.touch());
 		const conv = this.conversations.get(agent)?.find((c) => c.session === session);
 		if (conv) {
@@ -7330,6 +7330,7 @@ export class Store extends Model {
 		this.touch();
 		void this.refreshConversations(agent);
 		void this.refreshTaints();
+		return done.session;
 	}
 
 	async askRename(tab: Tab): Promise<void> {
