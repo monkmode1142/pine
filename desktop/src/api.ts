@@ -777,6 +777,7 @@ export interface Provider {
 	via?: "oauth" | "api_key";
 	models: number;
 	oauth: boolean;
+	apiKey?: boolean;
 }
 
 /** A program of the Agent Client Protocol the owner installed (src/acp.ts): another company's agent, used as a model. */

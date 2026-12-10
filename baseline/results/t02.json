@@ -21,7 +21,7 @@
         "value": "ECHO[second prompt as followUp]"
       }
     ],
-    "ms": 490
+    "ms": 484
   },
   {
     "id": "Q2",
@@ -82,7 +82,7 @@
         "value": false
       }
     ],
-    "ms": 1031
+    "ms": 1036
   },
   {
     "id": "Q3",
@@ -163,7 +163,7 @@
         "value": "ECHO[FOLLOWUP-TWO]"
       }
     ],
-    "ms": 534
+    "ms": 531
   },
   {
     "id": "Q4",
@@ -172,7 +172,7 @@
     "findings": [
       {
         "label": "abort() took ms",
-        "value": 4
+        "value": 2
       },
       {
         "label": "prompt() outcome",
@@ -217,7 +217,7 @@
         ]
       }
     ],
-    "ms": 2435
+    "ms": 2431
   },
   {
     "id": "Q5",
@@ -233,7 +233,7 @@
       },
       {
         "label": "abort() took ms",
-        "value": 1
+        "value": 2
       },
       {
         "label": "after abort: shell alive / child alive",
@@ -243,7 +243,7 @@
         ]
       }
     ],
-    "ms": 455
+    "ms": 456
   },
   {
     "id": "Q6",

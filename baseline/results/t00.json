@@ -47,7 +47,7 @@
       },
       {
         "label": "system prompt chars",
-        "value": 3515
+        "value": 3607
       },
       {
         "label": "roles",
@@ -79,7 +79,7 @@
         ]
       }
     ],
-    "ms": 89
+    "ms": 57
   },
   {
     "id": "S2",
@@ -117,6 +117,6 @@
         }
       }
     ],
-    "ms": 13
+    "ms": 14
   }
 ]

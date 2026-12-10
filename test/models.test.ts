@@ -768,3 +768,17 @@ test("defaultLoginKind picks oauth for subscription and oauth-only providers", (
 	assert.equal(defaultLoginKind("google", { apiKey: {} }), "api_key");
 	assert.equal(defaultLoginKind("anthropic", { apiKey: {}, oauth: {} }), "oauth");
 });
+
+test("a sign-in to Google AI Ultra (google-ai-ultra) offers Gemini 4 models and is OAuth-only", async () => {
+	const h = await harness({ agents: { main: {} }, start: false });
+	const credential = { type: "oauth", access: "not-a-real-token", refresh: "not-a-real-token", expires: Date.now() + 86_400_000 };
+	fs.writeFileSync(path.join(h.home, "auth.json"), JSON.stringify({ "google-ai-ultra": credential }), { mode: 0o600 });
+	await h.restart();
+	const models = await h.pine.agents.availableModels();
+	for (const id of ["gemini-4-neon", "gemini-4-carbon", "gemini-4-hydrogen", "gemini-3.5-flash-lite"]) {
+		assert.ok(models.includes(`google-ai-ultra/${id}`), models.filter((m) => m.startsWith("google-ai-ultra/")).join(", "));
+	}
+	const provider: any = h.pine.agents.models.getProvider("google-ai-ultra");
+	assert.ok(provider?.auth?.oauth && !provider?.auth?.apiKey);
+	await h.close();
+});

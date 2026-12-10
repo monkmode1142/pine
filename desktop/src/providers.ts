@@ -30,7 +30,7 @@ export const KEY_PROVIDERS: Record<string, { title: string; about: string }> = {
 /** Providers that are better known by another name, and what to say about them on their row. */
 const KNOWN: Record<string, { title?: string; about?: string; words: string }> = {
 	google: { title: "Google Gemini", about: "Needs an API key from Google AI Studio. For a Google AI Ultra plan, sign in above; for Gemini CLI or Antigravity, install under Coding agents", words: "gemini antigravity gemini-cli ai studio" },
-	"google-ai-ultra": { words: "gemini google ultra" },
+	"google-ai-ultra": { words: "gemini google ultra neon carbon hydrogen" },
 	"google-vertex": { words: "gemini" },
 	anthropic: { words: "claude anthropic" },
 	"openai-codex": { words: "chatgpt codex gpt" },

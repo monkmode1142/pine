@@ -400,7 +400,7 @@ export class OwnerApi {
 			const via = (id: string) => (rt.hasConfiguredAuth(id) ? (rt.isUsingOAuth(id) ? "oauth" : "api_key") : undefined);
 			// An ACP program is a provider of pi's too, but it has its own list and its own sign-in (GET /acp).
 			const acp = (p: any) => safe(() => p.getModels().some((m: any) => m.api === ACP_API), false);
-			return rt.getProviders().filter((p: any) => !acp(p)).map((p: any) => ({ id: p.id, name: p.name, signedIn: rt.hasConfiguredAuth(p.id), via: via(p.id), models: safe(() => p.getModels().length, 0), oauth: Boolean(p.auth?.oauth) })).sort((a: any, b: any) => Number(b.signedIn) - Number(a.signedIn) || a.id.localeCompare(b.id));
+			return rt.getProviders().filter((p: any) => !acp(p)).map((p: any) => ({ id: p.id, name: p.name, signedIn: rt.hasConfiguredAuth(p.id), via: via(p.id), models: safe(() => p.getModels().length, 0), oauth: Boolean(p.auth?.oauth), apiKey: Boolean(p.auth?.apiKey) })).sort((a: any, b: any) => Number(b.signedIn) - Number(a.signedIn) || a.id.localeCompare(b.id));
 		}
 		if (at === "mcp/states") return serverStates(cfg);
 		if (at === "search") return searchState(cfg);

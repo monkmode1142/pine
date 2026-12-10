@@ -402,7 +402,8 @@ test("the owner adds a model server by its address, with its key when it wants o
 	const providers = (await a.get("/models/providers")).body as any[];
 	const studio = providers.find((p) => p.id === "studio");
 	assert.deepEqual({ signedIn: studio.signedIn, models: studio.models, oauth: studio.oauth }, { signedIn: true, models: 1, oauth: false });
-	assert.ok(providers.some((p) => p.id === "anthropic" && p.oauth === true), "a provider with a browser sign-in says so");
+	assert.ok(providers.some((p) => p.id === "anthropic" && p.oauth === true && p.apiKey === true), "a provider with a browser sign-in says so");
+	assert.ok(providers.some((p) => p.id === "google-ai-ultra" && p.oauth === true && p.apiKey === false), "an OAuth-only provider reports apiKey: false");
 
 	// One that is in use stays.
 	await a.post("/agents/main/model", { model: "studio/nemo" });

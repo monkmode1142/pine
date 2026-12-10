@@ -7,7 +7,7 @@
       {
         "label": "no response headers, httpIdleTimeoutMs=1500",
         "value": {
-          "ms": 1544,
+          "ms": 1550,
           "outcome": "resolved",
           "last": {
             "role": "assistant",
@@ -19,7 +19,7 @@
       {
         "label": "no response headers, retry.provider.timeoutMs=1500",
         "value": {
-          "ms": 1503,
+          "ms": 1506,
           "outcome": "resolved",
           "last": {
             "role": "assistant",
@@ -53,7 +53,7 @@
       {
         "label": "no response headers, host installs undici Agent{headersTimeout:1500}",
         "value": {
-          "ms": 2005,
+          "ms": 2006,
           "outcome": "resolved",
           "last": {
             "role": "assistant",
@@ -63,7 +63,7 @@
         }
       }
     ],
-    "ms": 13107
+    "ms": 13124
   },
   {
     "id": "C6b",
@@ -94,6 +94,6 @@
         }
       }
     ],
-    "ms": 116
+    "ms": 121
   }
 ]

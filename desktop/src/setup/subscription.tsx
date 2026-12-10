@@ -1,4 +1,4 @@
-// The way to a model with a subscription the owner has already (Claude, ChatGPT, Copilot): which
+// The way to a model with a subscription the owner has already (Claude, ChatGPT, Google AI Ultra, Copilot): which
 // one, then pi's sign-in for it in the browser, through the control API Settings > Models uses, so
 // that the daemon chooses the agents' model as it does there (`settleModel`).
 import { useEffect } from "react";
@@ -103,7 +103,7 @@ function Card({ ctx }: { ctx: SetupContext }) {
 export const subscription: SetupBranch = {
 	id: "subscription",
 	label: "A subscription",
-	description: "Claude, ChatGPT or GitHub Copilot, if you already pay for one. You sign in in your browser, with no key to copy.",
+	description: "Claude, ChatGPT, Google AI Ultra or GitHub Copilot, if you already pay for one. You sign in in your browser, with no key to copy.",
 	derive: (facts) => {
 		const provider = facts.main.model?.split("/")[0] ?? "";
 		const sub = SUBSCRIPTIONS[provider];

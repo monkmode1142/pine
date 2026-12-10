@@ -1811,7 +1811,7 @@ function SignIn({ provider, type, reload }: { provider: string; type?: "api_key"
 /** One provider: whether you are signed in, and the way in (a sign-in in the browser, or an API key). */
 function ProviderRow({ p, reload }: { p: Provider; reload: () => void }) {
 	const name = providerName(p);
-	const about = p.signedIn ? `Signed in · ${plural(p.models, "model")}` : providerAbout(p) ?? (p.oauth ? "Sign in with your account or paste an API key" : "Paste an API key to connect");
+	const about = p.signedIn ? `Signed in · ${plural(p.models, "model")}` : providerAbout(p) ?? (p.oauth ? (p.apiKey === false ? "Sign in with your account" : "Sign in with your account or paste an API key") : "Paste an API key to connect");
 	return (
 		<SettingsItem
 			variant="default"
@@ -1831,10 +1831,12 @@ function ProviderRow({ p, reload }: { p: Provider; reload: () => void }) {
 						<DialogContent showCloseButton={false} className="sm:max-w-xl"><SignIn provider={p.id} type="oauth" reload={reload} /></DialogContent>
 					</Dialog>
 				) : null}
-				<Dialog onOpenChange={(open) => open || reload()}>
-					<DialogTrigger render={<Button variant="outline" size="sm" data-action="api-key" />}>{p.signedIn ? "New API key" : "API key"}</DialogTrigger>
-					<DialogContent showCloseButton={false} className="sm:max-w-xl"><SignIn provider={p.id} type="api_key" reload={reload} /></DialogContent>
-				</Dialog>
+				{p.apiKey !== false ? (
+					<Dialog onOpenChange={(open) => open || reload()}>
+						<DialogTrigger render={<Button variant="outline" size="sm" data-action="api-key" />}>{p.signedIn ? "New API key" : "API key"}</DialogTrigger>
+						<DialogContent showCloseButton={false} className="sm:max-w-xl"><SignIn provider={p.id} type="api_key" reload={reload} /></DialogContent>
+					</Dialog>
+				) : null}
 			</>}
 		/>
 	);

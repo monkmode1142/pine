@@ -36,7 +36,7 @@
         "value": {
           "topic": "agent/kevin/said",
           "payload": "hi",
-          "cwd": "/private/var/folders/p_/7h2d2cr50rzbcy7cntnrpsyr0000gn/T/pi-baseline-a56fFF/tools/cwd",
+          "cwd": "/private/var/folders/p_/7h2d2cr50rzbcy7cntnrpsyr0000gn/T/pi-baseline-KZaaPt/tools/cwd",
           "hasUI": false,
           "ctxKeys": [
             "ui",
@@ -66,7 +66,7 @@
         "value": "FINAL:: published agent/kevin/said"
       }
     ],
-    "ms": 72
+    "ms": 66
   },
   {
     "id": "T2",
@@ -104,7 +104,7 @@
         "value": true
       }
     ],
-    "ms": 13
+    "ms": 11
   },
   {
     "id": "T3",
@@ -172,7 +172,7 @@
         }
       }
     ],
-    "ms": 36
+    "ms": 27
   },
   {
     "id": "T4",
@@ -181,7 +181,7 @@
     "findings": [
       {
         "label": "3 x sleep 1 took ms",
-        "value": 1016
+        "value": 1014
       },
       {
         "label": "tool results",
@@ -194,16 +194,16 @@
       {
         "label": "execution events",
         "value": [
-          "tool_execution_start@2",
-          "tool_execution_start@2",
-          "tool_execution_start@2",
-          "tool_execution_end@1013",
-          "tool_execution_end@1013",
-          "tool_execution_end@1013"
+          "tool_execution_start@1",
+          "tool_execution_start@1",
+          "tool_execution_start@1",
+          "tool_execution_end@1010",
+          "tool_execution_end@1011",
+          "tool_execution_end@1011"
         ]
       }
     ],
-    "ms": 1017
+    "ms": 1015
   },
   {
     "id": "T5",
@@ -233,10 +233,10 @@
       },
       {
         "label": "noTools reply (mock answers summary when no tools)",
-        "value": "SUMMARY-OK chars=1986"
+        "value": "SUMMARY-OK chars=2082"
       }
     ],
-    "ms": 8
+    "ms": 11
   },
   {
     "id": "T6",
@@ -253,10 +253,10 @@
       },
       {
         "label": "tail of what the model got",
-        "value": "23456789abcdef\n0123456789abcdef\n0123456789abcdef\n0123456789abcdef\n0123456789abcdef\n0123456789abcdef\n0123456789abcdef\n0123456789\n\n[Showing lines 174472-176471 of 176471. Full output: /var/folders/p_/7h2d2cr50rzbcy7cntnrpsyr0000gn/T/pi-bash-b269db063542334c.log]"
+        "value": "23456789abcdef\n0123456789abcdef\n0123456789abcdef\n0123456789abcdef\n0123456789abcdef\n0123456789abcdef\n0123456789abcdef\n0123456789\n\n[Showing lines 174472-176471 of 176471. Full output: /var/folders/p_/7h2d2cr50rzbcy7cntnrpsyr0000gn/T/pi-bash-90bb4b720cfe1153.log]"
       }
     ],
-    "ms": 23
+    "ms": 27
   },
   {
     "id": "T7",
@@ -284,7 +284,7 @@
       },
       {
         "label": "sleep 20 with timeout:1 took ms",
-        "value": 1005
+        "value": 1006
       },
       {
         "label": "tool result",
@@ -293,7 +293,7 @@
         ]
       }
     ],
-    "ms": 1008
+    "ms": 1009
   },
   {
     "id": "T8",
@@ -315,7 +315,7 @@
         "value": true
       }
     ],
-    "ms": 5
+    "ms": 6
   },
   {
     "id": "T9",
@@ -350,6 +350,6 @@
         ]
       }
     ],
-    "ms": 104
+    "ms": 94
   }
 ]

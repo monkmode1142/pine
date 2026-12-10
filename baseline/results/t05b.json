@@ -10,14 +10,14 @@
       },
       {
         "label": "runtime.dispose() ms",
-        "value": 3
+        "value": 2
       },
       {
         "label": "server pid alive after runtime.dispose()",
         "value": false
       }
     ],
-    "ms": 632
+    "ms": 630
   },
   {
     "id": "M4c",
@@ -29,6 +29,6 @@
         "value": false
       }
     ],
-    "ms": 1256
+    "ms": 1269
   }
 ]

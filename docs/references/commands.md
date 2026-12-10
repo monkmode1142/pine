@@ -19,7 +19,7 @@ Bare defaults: `pine` opens the terminal UI on a TTY (prints help otherwise); `p
 | Command | What it does |
 |---|---|
 | `pine init [dir] [--yes]` | Copies the example home to `[dir]` (default `--home`) without overwriting, downloads Chromium (~600 MB, once), and on Linux installs bubblewrap, the AppArmor rule (Ubuntu 24.04+), and apt browser libs (`--yes` skips the `sudo` prompt). Safe to re-run. |
-| `pine login <provider> [--api-key \| --oauth]` | Signs in to a model provider (`<home>/auth.json`, mode 600; OAuth default for `anthropic`, `openai-codex`, `github-copilot`, API key otherwise). Also accepts `typesafe` (decision models, [configuration.md](configuration.md)), `brave`, and `keenable` (web search keys, [mcp.md](mcp.md)). Unknown name lists all providers. |
+| `pine login <provider> [--api-key \| --oauth]` | Signs in to a model provider (`<home>/auth.json`, mode 600; OAuth default for `anthropic`, `openai-codex`, `github-copilot`, `google-ai-ultra`, API key otherwise). Also accepts `typesafe` (decision models, [configuration.md](configuration.md)), `brave`, and `keenable` (web search keys, [mcp.md](mcp.md)). Unknown name lists all providers. |
 | `pine logout <provider>` | Removes stored credentials for a provider, `typesafe`, `brave`, or `keenable`. |
 | `pine model [list]` | Lists custom model servers in `models.json` and their models. |
 | `pine model add <name> <address>` | Probes an OpenAI-compatible server, prompts for an API key if needed (saved in `.env`), and writes `models.json`. Flags: `--context <tokens>`, `--images \| --no-images`, `--reasoning \| --no-reasoning` ([operations.md](operations.md#with-a-model-server-of-your-own)). |

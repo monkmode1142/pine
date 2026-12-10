@@ -21,7 +21,7 @@
       },
       {
         "label": "what the parent model got back",
-        "value": "[gonzo] FINAL:: /private/var/folders/p_/7h2d2cr50rzbcy7cntnrpsyr0000gn/T/pi-baseline-NvfGYk/sub/repos/gonzo"
+        "value": "[gonzo] FINAL:: /private/var/folders/p_/7h2d2cr50rzbcy7cntnrpsyr0000gn/T/pi-baseline-kulk2T/sub/repos/gonzo"
       },
       {
         "label": "child tools offered",
@@ -33,7 +33,7 @@
         ]
       }
     ],
-    "ms": 74
+    "ms": 77
   },
   {
     "id": "SA2",
@@ -42,7 +42,7 @@
     "findings": [
       {
         "label": "3 children x 800 ms model delay took ms",
-        "value": 821
+        "value": 815
       },
       {
         "label": "results",
@@ -69,7 +69,7 @@
         "value": 0
       }
     ],
-    "ms": 1631
+    "ms": 1622
   },
   {
     "id": "SA3",
@@ -79,7 +79,7 @@
       {
         "label": "extension load errors",
         "value": [
-          "Extension path does not exist: /Users/dev/dev/_test/pine/.pine/worktrees/smxh8crtw/baseline/node_modules/@earendil-works/pi-coding-agent/examples/extensions/sub"
+          "Extension path does not exist: /Users/dev/dev/_test/pine/.pine/worktrees/smxi45eqo/baseline/node_modules/@earendil-works/pi-coding-agent/examples/extensions/sub"
         ]
       },
       {
@@ -104,7 +104,7 @@
         "value": false
       }
     ],
-    "ms": 8
+    "ms": 12
   },
   {
     "id": "SA4",
@@ -113,7 +113,7 @@
     "findings": [
       {
         "label": "stdin ignored: wall ms for a 2-request run",
-        "value": 36
+        "value": 50
       },
       {
         "label": "peak RSS MB",
@@ -132,10 +132,10 @@
       },
       {
         "label": "stdin left as an open pipe (default for child_process)",
-        "value": "completed in 36 ms"
+        "value": "completed in 39 ms"
       }
     ],
-    "ms": 72
+    "ms": 90
   },
   {
     "id": "SA5",
@@ -144,7 +144,7 @@
     "findings": [
       {
         "label": "threw",
-        "value": "Error: Agent process exited (code=1 signal=null). Stderr: node:internal/modules/cjs/loader:1573\n  throw err;\n  ^\n\nError: Cannot find module '/Users/dev/dev/_test/pine/.pine/worktrees/smxh8crtw/baseline/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js'\n    at Module._resolveFilename (node:internal/modules/cjs/loader:1569:15)"
+        "value": "Error: Agent process exited (code=1 signal=null). Stderr: node:internal/modules/cjs/loader:1573\n  throw err;\n  ^\n\nError: Cannot find module '/Users/dev/dev/_test/pine/.pine/worktrees/smxi45eqo/baseline/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js'\n    at Module._resolveFilename (node:internal/modules/cjs/loader:1569:15)"
       }
     ],
     "ms": 103
@@ -156,9 +156,9 @@
     "findings": [
       {
         "label": "threw",
-        "value": "Error: Agent process exited (code=1 signal=null). Stderr: node:internal/modules/cjs/loader:1573\n  throw err;\n  ^\n\nError: Cannot find module '/Users/dev/dev/_test/pine/.pine/worktrees/smxh8crtw/baseline/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js'\n    at Module._resolveFilename (node:internal/modules/cjs/loader:1569:15)"
+        "value": "Error: Agent process exited (code=1 signal=null). Stderr: node:internal/modules/cjs/loader:1573\n  throw err;\n  ^\n\nError: Cannot find module '/Users/dev/dev/_test/pine/.pine/worktrees/smxi45eqo/baseline/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js'\n    at Module._resolveFilename (node:internal/modules/cjs/loader:1569:15)"
       }
     ],
-    "ms": 103
+    "ms": 102
   }
 ]
