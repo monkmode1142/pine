@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
-import { ease, families, fit, serverTool, shortDeclarations } from "../src/catalogue.ts";
+import { ease, families, fit, serverLine, serverTool, shortDeclarations } from "../src/catalogue.ts";
 import { SOURCE_TYPES } from "../src/config.ts";
 import { harness, MCP_STUB, mockMsg, rawTextOf, textOf, until } from "./support/harness.ts";
 
@@ -754,4 +754,15 @@ test("catalogue: an MCP server named after a hidden pine tool gets prefixed and 
 	const req = h.mock.state.requests[0];
 	assert.ok(named(req).includes("mcp_send") && !named(req).includes("send"), named(req).join(", "));
 	assert.match(h.toolResults().at(-1) ?? "", /plan/i, "pine's send tool stays gated even with an MCP server named send");
+});
+
+test("catalogue: a codemode server is named by how codemode reaches it, never by a tool it does not have", () => {
+	const tool = `tool "${serverTool("mcp__tickets")}"`;
+	for (const families of [true, false]) {
+		const line = serverLine("tickets", { url: "http://x", exposure: "codemode" }, families);
+		assert.ok(line.includes("mcp__tickets__") && !line.includes("tool \""), line);
+	}
+	assert.ok(serverLine("tickets", { url: "http://x" }, true).includes(tool), "a direct server still names its family tool");
+	const mixed = serverLine("tickets", { url: "http://x", exposure: "codemode", toolExposure: { search: "direct" } }, true);
+	assert.ok(mixed.includes(tool), "a codemode server with a direct tool has its family tool");
 });
