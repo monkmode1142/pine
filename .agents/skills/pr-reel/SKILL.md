@@ -23,8 +23,8 @@ Read `.agents/skills/device-reel/SKILL.md` and run its workflow in `<repo>/reel/
 
 During `device-reel`'s brief step, choose mode, devices, look, and theme to fit the feature rather than repeating one template across PRs:
 
-- **2D vs 3D:** Propose **2D** (`reel-assemble --stage edit`, with `--size`, `--pad`, `--bg`) when a crisp direct screen capture reads better (small UI controls, toggles, text/diff details, or when Blender is absent), and **3D** (Blender) when a device frame, depth, or multi-device story adds value.
-- **Devices:** Match where the feature lives — Desktop, Mobile (`mobile/`), Web (`web/`), or TUI — not just a single laptop by default.
+- **3D first (default):** Default to **3D** (Blender with a curated device model from the catalog below) for PR reels — do **not** propose or pick 2D (`reel-assemble --stage edit`) unless the contributor explicitly asks for 2D, or as a last-resort fallback when Blender is absent or 3D rendering fails unrecoverably. Keep dense UI controls or text legible in 3D via closer camera framing and high-DPI (`2x`) capture rather than dropping to 2D.
+- **Devices & variety:** Match where the feature lives — Desktop, Mobile (`mobile/`), Web (`web/`), or TUI — and when several devices fit the feature, actively rotate across models, brands (Apple, Samsung, Google, Lenovo, Dell), and form factors (laptops, standalone/ultrawide displays, phones, foldables, tablets) rather than defaulting to the same MacBook across consecutive PRs.
 - **Looks:** Show available looks from `reel-looks list` (`~/.agents/looks/`, `device-reel/looks/`, and Pine's optional looks in `.agents/skills/pr-reel/looks/`), or author a fresh look for the film from `device-reel/looks/TEMPLATE.md`. To make Pine's own `looks/` folder discoverable by `reel-looks`, either register it once (`reel-config add looks <repo>/.agents/skills/pr-reel/looks`) or copy the chosen `.md` into `<film>/looks/`.
 - **Pine UI theme:** Pick a bundled theme that complements the feature and look (light or dark, e.g. `github-light`, `catppuccin-latte`, `tokyo-night`, `github-dark`, `catppuccin-mocha`, `dracula`, `pmndre`) and vary across consecutive PRs so release galleries stay visually distinct.
 
@@ -36,15 +36,16 @@ During `device-reel`'s brief step, choose mode, devices, look, and theme to fit 
   - Seed realistic repositories, sidebar groups, and formatted replies (never `Echo:` or placeholder stubs).
 - **Mobile / Web / TUI:** Capture from the real client on a throwaway daemon home using the same privacy and isolation rules.
 
-## 4. Optional 3D laptop model
+## 4. Optional 3D device models
 
-If a 3D brief calls for a laptop model and the contributor has not supplied a local `.glb`, fetch the SHA-256-verified CC-BY-4.0 MacBook Pro 16 silver model once into gitignored `.scratch/reel-assets/` (or override via `PINE_REEL_LAPTOP_GLB` / `--model`):
+If a 3D brief calls for a device model and the contributor has not supplied a local `.glb`, fetch any SHA-256-verified model from Pine's multi-brand catalog (14 devices: laptops, displays, phones, foldables, and tablets across Apple, Samsung, Google, Lenovo, and Dell) once into gitignored `.scratch/reel-assets/` (or override via `PINE_REEL_DEVICE_GLB` / `PINE_REEL_LAPTOP_GLB` / `--model`):
 
 ```bash
-node .agents/skills/pr-reel/scripts/ensure-model.mjs
+node .agents/skills/pr-reel/scripts/ensure-model.mjs --list
+node .agents/skills/pr-reel/scripts/ensure-model.mjs --device <id>   # defaults to macbook-pro-16
 ```
 
-Copy the printed `credit` object into `<film>/brief.json`'s `credits`. Build Blender scenes directly from the brief and the chosen look `.md` per `device-reel` steps 5–6.
+Copy the printed `credit` object into `<film>/brief.json`'s `credits`, and use the returned `screenMaterial` / `screenMesh` (and `outerScreenMaterial` for foldables) to bind the captured footage cleanly in Blender. Models flagged `nonCommercial: true` (`CC-BY-NC` / `CC-BY-NC-SA`) are suitable for open-source PR/release demos; stick to `nonCommercial: false` models for commercial promotional assets. Build Blender scenes directly from the brief and the chosen look `.md` per `device-reel` steps 5–6.
 
 ## 5. Attach to the PR (`## Screenshots`)
 
