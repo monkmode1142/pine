@@ -20,13 +20,12 @@ import { Bubble, BubbleContent } from "@/components/ui/bubble";
 import { Breadcrumb, BreadcrumbItem, BreadcrumbLink, BreadcrumbList, BreadcrumbPage, BreadcrumbSeparator } from "@/components/ui/breadcrumb";
 import { Button } from "@/components/ui/button";
 import { Printed } from "@/components/printed";
-import { ApprovalBody } from "./ApprovalDialog.tsx";
+import { ApprovalSections } from "./ApprovalDialog.tsx";
 import { approvalHeadline } from "./approval-view.ts";
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
-import { Card, CardContent } from "@/components/ui/card";
+import { Card, CardContent, CardFooter, CardHeader, CardTitle } from "@/components/ui/card";
 import { HoverCard, HoverCardContent, HoverCardTrigger } from "@/components/ui/hover-card";
 import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput, InputGroupText } from "@/components/ui/input-group";
-import { Item as ItemCard, ItemActions, ItemContent, ItemDescription, ItemMedia, ItemTitle } from "@/components/ui/item";
 import { AskedInFull, AskedLines, COMPOSER_QUESTION_CARD_SCROLL, ComposerCardSlot, FoldedQuestionBar, QuestionCard, QuestionCardHost, questionNumbers, QuestionsCard, QuestionTrace } from "@/components/question-card";
 import { WorktreeNudgeBar } from "@/components/worktree-nudge";
 import { Kbd } from "@/components/ui/kbd";
@@ -626,19 +625,25 @@ function ApprovalCard({ item }: { item: Extract<Item, { t: "approval" }> }) {
 	if (question) return null;
 	return (
 		<div data-item="approval" data-state={state}>
-			<ItemCard variant="outline" size="sm">
-				<ItemMedia variant="icon"><TriangleAlertIcon /></ItemMedia>
-				<ItemContent className="min-w-0 gap-2">
-					<ItemTitle>
-						Approval needed
+			<Card size="sm" className="min-w-0 gap-0 py-0 select-text">
+				<CardHeader className="py-3">
+					<CardTitle className="flex flex-wrap items-center gap-2">
+						<TriangleAlertIcon className="size-4 shrink-0 text-warn" />
+						<span>Approval needed</span>
 						<Badge variant="secondary">{req.tool}</Badge>
 						{req.critical ? <Badge variant="destructive" data-mark="critical">critical</Badge> : null}
 						{req.tainted ? <Badge variant="destructive" data-mark="tainted">after outside content</Badge> : null}
-					</ItemTitle>
-					<ApprovalBody req={req} />
-					{req.why ? <ItemDescription className="line-clamp-none select-text">{req.why}</ItemDescription> : null}
-				</ItemContent>
-				<ItemActions>
+					</CardTitle>
+				</CardHeader>
+				<Separator />
+				<ApprovalSections req={req} flushBottom={false} />
+				{req.why ? (
+					<>
+						<Separator />
+						<CardContent className="py-3 text-muted-foreground">{req.why}</CardContent>
+					</>
+				) : null}
+				<CardFooter className="justify-end gap-2">
 					{typed ? (
 						<>
 							<Button size="sm" variant="outline" data-action="deny" onClick={() => void store.decide(req.id, false)}>Deny</Button>
@@ -651,8 +656,8 @@ function ApprovalCard({ item }: { item: Extract<Item, { t: "approval" }> }) {
 							<Button size="sm" data-action="allow" onClick={() => void store.decide(req.id, true)}>{req.holds ? "Allow" : "Allow once"}</Button>
 						</>
 					)}
-				</ItemActions>
-			</ItemCard>
+				</CardFooter>
+			</Card>
 		</div>
 	);
 }
