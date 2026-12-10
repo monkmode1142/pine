@@ -1,0 +1,855 @@
+#!/usr/bin/env node
+// Automated X (threaded reels) and LinkedIn (single compiled HD video) publisher for Pine releases.
+//
+// Zero external dependencies (Node built-ins + gh + ffmpeg). Credentials are loaded from
+// ~/.config/pine-social/.env (or PINE_SOCIAL_ENV).
+//
+// Usage:
+//   node scripts/social-post.mjs --extract --tag v0.87.0 [--repo pmndre/pine]
+//   node scripts/social-post.mjs --plan plan.json [--platform x|linkedin|all] [--state state.json] [--dry-run] [--keep-compiled out.mp4]
+import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { pathToFileURL } from "node:url";
+import { fetchPrsMedia, repoSlugOf } from "./changelog.mjs";
+import { DEFAULT_LINKEDIN_VERSION, linkedinFetch, loadSocialEnv, xFetch } from "./social-auth.mjs";
+
+const X_CHUNK_BYTES = 4 * 1024 * 1024;
+const X_TCO_URL_LEN = 23;
+const X_MAX_CHARS = 280;
+const STABLE_TAG_RE = /^v\d+\.\d+\.\d+$/;
+
+function loadState(statePath) {
+	if (!statePath || !fs.existsSync(statePath)) return { version: 1, releases: {} };
+	const parsed = JSON.parse(fs.readFileSync(statePath, "utf8"));
+	if (!parsed.releases || typeof parsed.releases !== "object") parsed.releases = {};
+	return parsed;
+}
+
+function saveState(statePath, state) {
+	if (!statePath) return;
+	fs.mkdirSync(path.dirname(path.resolve(statePath)), { recursive: true });
+	const tmp = `${statePath}.tmp`;
+	fs.writeFileSync(tmp, `${JSON.stringify(state, null, 2)}\n`);
+	fs.renameSync(tmp, statePath);
+}
+
+function sleep(ms) {
+	return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function ghJsonWithRetry(args, { attempts = 4 } = {}) {
+	let lastErr;
+	for (let i = 0; i < attempts; i++) {
+		try {
+			const out = execFileSync("gh", args, {
+				encoding: "utf8",
+				stdio: ["ignore", "pipe", "pipe"],
+				timeout: 30_000,
+			});
+			return JSON.parse(out);
+		} catch (err) {
+			lastErr = err;
+			if (i + 1 < attempts) {
+				Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1200 * (i + 1));
+			}
+		}
+	}
+	throw lastErr;
+}
+
+/**
+ * Computes approximate X character count (URLs count as 23 chars via t.co).
+ * @param {string} text
+ */
+export function xWeightedLength(text) {
+	const withoutUrls = text.replace(/https?:\/\/\S+/g, "x".repeat(X_TCO_URL_LEN));
+	return [...withoutUrls].length;
+}
+
+/**
+ * Extracts ordered PR numbers from a GitHub Release body (Visual highlights first, then body refs).
+ * @param {string} body
+ * @returns {number[]}
+ */
+export function releasePrNumbers(body) {
+	const seen = new Set();
+	const out = [];
+	const push = (n) => {
+		const num = Number(n);
+		if (num > 0 && !seen.has(num)) {
+			seen.add(num);
+			out.push(num);
+		}
+	};
+	for (const m of body.matchAll(/\/pull\/(\d+)\b/g)) push(m[1]);
+	for (const m of body.matchAll(/\(#(\d+)\)/g)) push(m[1]);
+	return out;
+}
+
+/**
+ * Extracts release metadata and all `pr-reel` videos for a GitHub release tag.
+ * @param {string} tag
+ * @param {{ repo?: string; cwd?: string }} [opts]
+ */
+export function extractReleaseReels(tag, { repo, cwd = process.cwd() } = {}) {
+	const slug = repo || repoSlugOf(cwd) || "pmndre/pine";
+	const rel = ghJsonWithRetry([
+		"release",
+		"view",
+		tag,
+		"-R",
+		slug,
+		"--json",
+		"tagName,name,url,body,publishedAt,isPrerelease,isDraft",
+	]);
+	const prNumbers = releasePrNumbers(rel.body || "");
+	const prs = fetchPrsMedia(slug, prNumbers, { cwd, maxPrs: 100, attempts: 4 });
+
+	/** @type {Array<{ prNumber: number; prTitle: string; prUrl: string; videoUrl: string; thumbUrl: string; alt: string }>} */
+	const reels = [];
+	for (const pr of prs) {
+		for (const item of pr.media || []) {
+			reels.push({
+				prNumber: pr.number,
+				prTitle: pr.title,
+				prUrl: pr.url,
+				videoUrl: item.videoUrl,
+				thumbUrl: item.url,
+				alt: item.alt,
+			});
+		}
+	}
+
+	return {
+		repo: slug,
+		tag: rel.tagName,
+		name: rel.name,
+		url: rel.url,
+		publishedAt: rel.publishedAt,
+		isPrerelease: Boolean(rel.isPrerelease),
+		isDraft: Boolean(rel.isDraft),
+		prNumbers,
+		reels,
+	};
+}
+
+/**
+ * Downloads a remote file to disk with retry.
+ * @param {string} url
+ * @param {string} destPath
+ * @param {{ attempts?: number }} [opts]
+ */
+async function downloadFile(url, destPath, { attempts = 4 } = {}) {
+	let lastErr;
+	for (let i = 0; i < attempts; i++) {
+		try {
+			const res = await fetch(url, { redirect: "follow" });
+			if (!res.ok) throw new Error(`HTTP ${res.status} downloading ${url}`);
+			const buf = Buffer.from(await res.arrayBuffer());
+			if (buf.length < 1024) throw new Error(`Downloaded file too small (${buf.length} bytes): ${url}`);
+			fs.writeFileSync(destPath, buf);
+			return destPath;
+		} catch (err) {
+			lastErr = err;
+			if (i + 1 < attempts) await sleep(1500 * (i + 1));
+		}
+	}
+	throw lastErr;
+}
+
+/**
+ * Probes video duration in seconds via ffprobe.
+ * @param {string} videoPath
+ */
+function probeDurationSec(videoPath) {
+	try {
+		const out = execFileSync(
+			"ffprobe",
+			["-v", "error", "-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1", videoPath],
+			{ encoding: "utf8" },
+		).trim();
+		const n = Number(out);
+		return Number.isFinite(n) ? Number(n.toFixed(2)) : null;
+	} catch {
+		return null;
+	}
+}
+
+/**
+ * Compiles one or more MP4 reels into a single HD 1280x720 30fps H.264 MP4 for LinkedIn.
+ * @param {string[]} inputPaths
+ * @param {string} outputPath
+ */
+export function compileVideos(inputPaths, outputPath) {
+	if (inputPaths.length === 0) throw new Error("compileVideos: no inputs");
+	if (inputPaths.length === 1) {
+		fs.copyFileSync(inputPaths[0], outputPath);
+		return outputPath;
+	}
+	const args = ["-y"];
+	for (const p of inputPaths) args.push("-i", p);
+	const filters = inputPaths.map(
+		(_, i) =>
+			`[${i}:v]fps=30,scale=1280:720:force_original_aspect_ratio=decrease,pad=1280:720:(ow-iw)/2:(oh-ih)/2:color=#0b0c0f,setsar=1,format=yuv420p[v${i}]`,
+	);
+	const concatInputs = inputPaths.map((_, i) => `[v${i}]`).join("");
+	const filterComplex = `${filters.join(";")};${concatInputs}concat=n=${inputPaths.length}:v=1:a=0[vout]`;
+	args.push(
+		"-filter_complex",
+		filterComplex,
+		"-map",
+		"[vout]",
+		"-an",
+		"-c:v",
+		"libx264",
+		"-profile:v",
+		"high",
+		"-level",
+		"4.1",
+		"-pix_fmt",
+		"yuv420p",
+		"-crf",
+		"20",
+		"-preset",
+		"fast",
+		"-movflags",
+		"+faststart",
+		outputPath,
+	);
+	execFileSync("ffmpeg", args, { stdio: ["ignore", "pipe", "pipe"], timeout: 180_000 });
+	return outputPath;
+}
+
+/**
+ * Uploads an MP4 video to X using v2 chunked media upload, falling back to v1.1 if needed.
+ * @param {string} videoPath
+ * @param {Record<string, string>} env
+ * @returns {Promise<string>} media_id_string
+ */
+async function uploadVideoToX(videoPath, env) {
+	const data = fs.readFileSync(videoPath);
+	const totalBytes = data.length;
+
+	// Attempt 1: X API v2 chunked media upload
+	const initRes = await xFetch("https://api.x.com/2/media/upload/initialize", {
+		env,
+		method: "POST",
+		headers: { "Content-Type": "application/json" },
+		body: JSON.stringify({
+			media_type: "video/mp4",
+			total_bytes: totalBytes,
+			media_category: "tweet_video",
+		}),
+	});
+
+	if (initRes.ok) {
+		const initJson = await initRes.json();
+		const mediaId = String(initJson?.data?.id || initJson?.media_id_string || "");
+		if (!mediaId) throw new Error(`X v2 media initialize returned no id: ${JSON.stringify(initJson)}`);
+
+		let segmentIndex = 0;
+		for (let offset = 0; offset < totalBytes; offset += X_CHUNK_BYTES) {
+			const chunk = data.subarray(offset, Math.min(offset + X_CHUNK_BYTES, totalBytes));
+			const form = new FormData();
+			form.append("segment_index", String(segmentIndex));
+			form.append("media", new Blob([chunk], { type: "video/mp4" }), `chunk-${segmentIndex}.mp4`);
+			const appendRes = await xFetch(`https://api.x.com/2/media/upload/${encodeURIComponent(mediaId)}/append`, {
+				env,
+				method: "POST",
+				body: form,
+			});
+			if (!appendRes.ok) {
+				const errText = await appendRes.text();
+				throw new Error(`X v2 media append segment ${segmentIndex} failed (${appendRes.status}): ${errText}`);
+			}
+			segmentIndex++;
+		}
+
+		const finRes = await xFetch(`https://api.x.com/2/media/upload/${encodeURIComponent(mediaId)}/finalize`, {
+			env,
+			method: "POST",
+		});
+		const finJson = await finRes.json().catch(() => ({}));
+		if (!finRes.ok) {
+			throw new Error(`X v2 media finalize failed (${finRes.status}): ${JSON.stringify(finJson)}`);
+		}
+
+		let info = finJson?.data?.processing_info || finJson?.processing_info;
+		while (info && (info.state === "pending" || info.state === "in_progress")) {
+			const waitSec = Math.max(2, Math.min(20, Number(info.check_after_secs || 3)));
+			await sleep(waitSec * 1000);
+			const stRes = await xFetch(
+				`https://api.x.com/2/media/upload?command=STATUS&media_id=${encodeURIComponent(mediaId)}`,
+				{ env, method: "GET" },
+			);
+			const stJson = await stRes.json().catch(() => ({}));
+			if (!stRes.ok) {
+				throw new Error(`X v2 media status failed (${stRes.status}): ${JSON.stringify(stJson)}`);
+			}
+			info = stJson?.data?.processing_info || stJson?.processing_info;
+		}
+		if (info && info.state === "failed") {
+			throw new Error(`X v2 media processing failed: ${JSON.stringify(info)}`);
+		}
+		return mediaId;
+	}
+
+	// Only fall back to v1.1 on 404/405/410; surface auth/billing errors immediately.
+	if (![404, 405, 410].includes(initRes.status)) {
+		const errText = await initRes.text();
+		throw new Error(`X media initialize failed (${initRes.status}): ${errText}`);
+	}
+
+	// Attempt 2: legacy v1.1 chunked upload
+	const v1Url = "https://upload.twitter.com/1.1/media/upload.json";
+	const initParams = {
+		command: "INIT",
+		total_bytes: String(totalBytes),
+		media_type: "video/mp4",
+		media_category: "tweet_video",
+	};
+	const v1InitRes = await xFetch(v1Url, {
+		env,
+		method: "POST",
+		headers: { "Content-Type": "application/x-www-form-urlencoded" },
+		formParams: initParams,
+		body: new URLSearchParams(initParams),
+	});
+	const v1InitJson = await v1InitRes.json().catch(() => ({}));
+	if (!v1InitRes.ok || !v1InitJson.media_id_string) {
+		throw new Error(`X v1.1 INIT failed (${v1InitRes.status}): ${JSON.stringify(v1InitJson)}`);
+	}
+	const mediaId = String(v1InitJson.media_id_string);
+
+	let segmentIndex = 0;
+	for (let offset = 0; offset < totalBytes; offset += X_CHUNK_BYTES) {
+		const chunk = data.subarray(offset, Math.min(offset + X_CHUNK_BYTES, totalBytes));
+		const form = new FormData();
+		form.append("command", "APPEND");
+		form.append("media_id", mediaId);
+		form.append("segment_index", String(segmentIndex));
+		form.append("media", new Blob([chunk], { type: "video/mp4" }), `chunk-${segmentIndex}.mp4`);
+		const appendRes = await xFetch(v1Url, { env, method: "POST", body: form });
+		if (!appendRes.ok) {
+			const errText = await appendRes.text();
+			throw new Error(`X v1.1 APPEND segment ${segmentIndex} failed (${appendRes.status}): ${errText}`);
+		}
+		segmentIndex++;
+	}
+
+	const finParams = { command: "FINALIZE", media_id: mediaId };
+	const v1FinRes = await xFetch(v1Url, {
+		env,
+		method: "POST",
+		headers: { "Content-Type": "application/x-www-form-urlencoded" },
+		formParams: finParams,
+		body: new URLSearchParams(finParams),
+	});
+	const v1FinJson = await v1FinRes.json().catch(() => ({}));
+	if (!v1FinRes.ok) {
+		throw new Error(`X v1.1 FINALIZE failed (${v1FinRes.status}): ${JSON.stringify(v1FinJson)}`);
+	}
+
+	let info = v1FinJson.processing_info;
+	while (info && (info.state === "pending" || info.state === "in_progress")) {
+		const waitSec = Math.max(2, Math.min(20, Number(info.check_after_secs || 3)));
+		await sleep(waitSec * 1000);
+		const stRes = await xFetch(`${v1Url}?command=STATUS&media_id=${encodeURIComponent(mediaId)}`, {
+			env,
+			method: "GET",
+		});
+		const stJson = await stRes.json().catch(() => ({}));
+		if (!stRes.ok) throw new Error(`X v1.1 STATUS failed (${stRes.status}): ${JSON.stringify(stJson)}`);
+		info = stJson.processing_info;
+	}
+	if (info && info.state === "failed") {
+		throw new Error(`X v1.1 media processing failed: ${JSON.stringify(info)}`);
+	}
+	return mediaId;
+}
+
+/**
+ * Posts a thread (or appends to an existing thread via replyToId) on X.
+ * @param {{ replyToId?: string | null; posts: Array<{ text: string; videoUrl?: string; prNumber?: number }> }} xPlan
+ * @param {{ env: Record<string, string>; tmpDir: string; dryRun: boolean }} opts
+ */
+async function postToX(xPlan, { env, tmpDir, dryRun }) {
+	const posts = xPlan?.posts || [];
+	if (posts.length === 0) return { skipped: true, reason: "no x posts in plan" };
+
+	for (let i = 0; i < posts.length; i++) {
+		const len = xWeightedLength(posts[i].text);
+		if (len > X_MAX_CHARS) {
+			throw new Error(`X post #${i + 1} exceeds ${X_MAX_CHARS} weighted chars (${len}): ${posts[i].text}`);
+		}
+	}
+
+	/** @type {string[]} */
+	const downloadedPaths = [];
+	for (let i = 0; i < posts.length; i++) {
+		if (!posts[i].videoUrl) {
+			downloadedPaths.push("");
+			continue;
+		}
+		const dest = path.join(tmpDir, `x-clip-${i + 1}.mp4`);
+		await downloadFile(posts[i].videoUrl, dest);
+		downloadedPaths.push(dest);
+	}
+
+	if (dryRun) {
+		return {
+			dryRun: true,
+			replyToId: xPlan.replyToId || null,
+			posts: posts.map((p, i) => ({
+				index: i + 1,
+				prNumber: p.prNumber ?? null,
+				chars: xWeightedLength(p.text),
+				text: p.text,
+				videoBytes: downloadedPaths[i] ? fs.statSync(downloadedPaths[i]).size : 0,
+				durationSec: downloadedPaths[i] ? probeDurationSec(downloadedPaths[i]) : null,
+			})),
+		};
+	}
+
+	/** @type {string[]} */
+	const tweetIds = [];
+	/** @type {string[]} */
+	const urls = [];
+	/** @type {number[]} */
+	const postedPrs = [];
+	let prevId = xPlan.replyToId || null;
+
+	try {
+		for (let i = 0; i < posts.length; i++) {
+			const post = posts[i];
+			let mediaId = null;
+			if (downloadedPaths[i]) {
+				mediaId = await uploadVideoToX(downloadedPaths[i], env);
+			}
+			/** @type {Record<string, unknown>} */
+			const body = { text: post.text };
+			if (mediaId) body.media = { media_ids: [mediaId] };
+			if (prevId) body.reply = { in_reply_to_tweet_id: String(prevId) };
+
+			const res = await xFetch("https://api.x.com/2/tweets", {
+				env,
+				method: "POST",
+				headers: { "Content-Type": "application/json" },
+				body: JSON.stringify(body),
+			});
+			const json = await res.json().catch(() => ({}));
+			if (!res.ok || !json?.data?.id) {
+				throw new Error(`X POST /2/tweets failed on item ${i + 1} (${res.status}): ${JSON.stringify(json)}`);
+			}
+			const id = String(json.data.id);
+			tweetIds.push(id);
+			urls.push(`https://x.com/i/status/${id}`);
+			if (post.prNumber) postedPrs.push(post.prNumber);
+			prevId = id;
+			if (i + 1 < posts.length) await sleep(1500);
+		}
+		return {
+			ok: true,
+			rootTweetId: xPlan.replyToId || tweetIds[0] || null,
+			lastTweetId: tweetIds[tweetIds.length - 1] || null,
+			tweetIds,
+			urls,
+			postedPrs,
+		};
+	} catch (err) {
+		return {
+			ok: false,
+			rootTweetId: xPlan.replyToId || tweetIds[0] || null,
+			lastTweetId: tweetIds[tweetIds.length - 1] || null,
+			tweetIds,
+			urls,
+			postedPrs,
+			error: err instanceof Error ? err.message : String(err),
+		};
+	}
+}
+
+/**
+ * Generates candidate LinkedIn YYYYMM API versions (configured first, then recent active months).
+ * @param {Record<string, string>} env
+ */
+function candidateLinkedinVersions(env) {
+	const set = new Set();
+	if (env.LINKEDIN_API_VERSION) set.add(env.LINKEDIN_API_VERSION);
+	// Generate YYYYMM going back from current date in 1-month steps (up to 11 months)
+	const now = new Date();
+	for (let back = 1; back <= 11; back++) {
+		const d = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - back, 1));
+		const ym = `${d.getUTCFullYear()}${String(d.getUTCMonth() + 1).padStart(2, "0")}`;
+		set.add(ym);
+	}
+	set.add(DEFAULT_LINKEDIN_VERSION);
+	return [...set];
+}
+
+/**
+ * Calls a LinkedIn REST endpoint, auto-negotiating the active Linkedin-Version header if needed.
+ * @param {string} url
+ * @param {RequestInit} init
+ * @param {{ env: Record<string, string>; versionBox: { version?: string } }} ctx
+ */
+async function linkedinRest(url, init, ctx) {
+	const versions = ctx.versionBox.version ? [ctx.versionBox.version] : candidateLinkedinVersions(ctx.env);
+	let lastRes = null;
+	let lastText = "";
+	for (const ver of versions) {
+		const res = await linkedinFetch(url, { ...init, env: ctx.env, rest: true, linkedinVersion: ver });
+		if (res.status === 426 || res.status === 400) {
+			const txt = await res.clone().text();
+			if (txt.includes("NONEXISTENT_VERSION") || txt.includes("INVALID_VERSION") || txt.includes("Version")) {
+				lastRes = res;
+				lastText = txt;
+				continue;
+			}
+		}
+		ctx.versionBox.version = ver;
+		return res;
+	}
+	throw new Error(`LinkedIn REST version negotiation failed (${lastRes?.status}): ${lastText}`);
+}
+
+/**
+ * Uploads an MP4 video to LinkedIn via /rest/videos and waits until AVAILABLE.
+ * @param {string} videoPath
+ * @param {string} personUrn
+ * @param {{ env: Record<string, string>; versionBox: { version?: string } }} ctx
+ */
+async function uploadVideoToLinkedin(videoPath, personUrn, ctx) {
+	const data = fs.readFileSync(videoPath);
+	const initRes = await linkedinRest(
+		"https://api.linkedin.com/rest/videos?action=initializeUpload",
+		{
+			method: "POST",
+			headers: { "Content-Type": "application/json" },
+			body: JSON.stringify({
+				initializeUploadRequest: {
+					owner: personUrn,
+					fileSizeBytes: data.length,
+					uploadCaptions: false,
+					uploadThumbnail: false,
+				},
+			}),
+		},
+		ctx,
+	);
+	const initJson = await initRes.json().catch(() => ({}));
+	if (!initRes.ok || !initJson?.value?.video) {
+		throw new Error(`LinkedIn initializeUpload failed (${initRes.status}): ${JSON.stringify(initJson)}`);
+	}
+	const { video, uploadToken = "", uploadInstructions = [] } = initJson.value;
+	if (uploadInstructions.length === 0) {
+		throw new Error(`LinkedIn initializeUpload returned no uploadInstructions: ${JSON.stringify(initJson)}`);
+	}
+
+	/** @type {string[]} */
+	const uploadedPartIds = [];
+	for (const part of uploadInstructions) {
+		const slice = data.subarray(Number(part.firstByte), Number(part.lastByte) + 1);
+		const putRes = await fetch(part.uploadUrl, {
+			method: "PUT",
+			headers: { "Content-Type": "application/octet-stream" },
+			body: slice,
+		});
+		if (!putRes.ok) {
+			const errText = await putRes.text();
+			throw new Error(`LinkedIn video part PUT failed (${putRes.status}): ${errText}`);
+		}
+		const etag = putRes.headers.get("etag") || putRes.headers.get("ETag");
+		if (!etag) throw new Error("LinkedIn video part PUT returned no ETag header");
+		uploadedPartIds.push(etag);
+	}
+
+	const finRes = await linkedinRest(
+		"https://api.linkedin.com/rest/videos?action=finalizeUpload",
+		{
+			method: "POST",
+			headers: { "Content-Type": "application/json" },
+			body: JSON.stringify({
+				finalizeUploadRequest: {
+					video,
+					uploadToken,
+					uploadedPartIds,
+				},
+			}),
+		},
+		ctx,
+	);
+	if (!finRes.ok) {
+		const errText = await finRes.text();
+		throw new Error(`LinkedIn finalizeUpload failed (${finRes.status}): ${errText}`);
+	}
+
+	// Poll video status until AVAILABLE
+	for (let i = 0; i < 60; i++) {
+		await sleep(3000);
+		const stRes = await linkedinRest(
+			`https://api.linkedin.com/rest/videos/${encodeURIComponent(video)}`,
+			{ method: "GET" },
+			ctx,
+		);
+		const stJson = await stRes.json().catch(() => ({}));
+		if (!stRes.ok) {
+			throw new Error(`LinkedIn video status failed (${stRes.status}): ${JSON.stringify(stJson)}`);
+		}
+		if (stJson.status === "AVAILABLE") return video;
+		if (stJson.status === "PROCESSING_FAILED") {
+			throw new Error(`LinkedIn video processing failed: ${JSON.stringify(stJson)}`);
+		}
+	}
+	throw new Error(`Timed out waiting for LinkedIn video ${video} to become AVAILABLE`);
+}
+
+/**
+ * Posts a single compiled-video update on LinkedIn.
+ * @param {{ text: string; title?: string; videoUrls?: string[]; prNumbers?: number[] }} liPlan
+ * @param {{ env: Record<string, string>; tmpDir: string; dryRun: boolean; keepCompiled?: string | null }} opts
+ */
+async function postToLinkedin(liPlan, { env, tmpDir, dryRun, keepCompiled }) {
+	if (!liPlan || !liPlan.text) return { skipped: true, reason: "no linkedin post in plan" };
+	const videoUrls = liPlan.videoUrls || [];
+	/** @type {string[]} */
+	const clipPaths = [];
+	for (let i = 0; i < videoUrls.length; i++) {
+		const dest = path.join(tmpDir, `li-clip-${i + 1}.mp4`);
+		await downloadFile(videoUrls[i], dest);
+		clipPaths.push(dest);
+	}
+
+	let finalVideoPath = null;
+	if (clipPaths.length > 0) {
+		finalVideoPath = path.join(tmpDir, "linkedin-compiled.mp4");
+		compileVideos(clipPaths, finalVideoPath);
+		if (keepCompiled) {
+			fs.mkdirSync(path.dirname(path.resolve(keepCompiled)), { recursive: true });
+			fs.copyFileSync(finalVideoPath, keepCompiled);
+		}
+	}
+
+	if (dryRun) {
+		return {
+			dryRun: true,
+			chars: [...liPlan.text].length,
+			text: liPlan.text,
+			title: liPlan.title || null,
+			clipCount: clipPaths.length,
+			videoBytes: finalVideoPath ? fs.statSync(finalVideoPath).size : 0,
+			durationSec: finalVideoPath ? probeDurationSec(finalVideoPath) : null,
+			compiledPath: keepCompiled || null,
+		};
+	}
+
+	const personUrn = env.LINKEDIN_PERSON_URN;
+	if (!personUrn) throw new Error("Missing LINKEDIN_PERSON_URN — run: node scripts/social-auth.mjs linkedin");
+
+	const ctx = { env, versionBox: {} };
+	let videoUrn = null;
+	if (finalVideoPath) {
+		videoUrn = await uploadVideoToLinkedin(finalVideoPath, personUrn, ctx);
+	}
+
+	/** @type {Record<string, unknown>} */
+	const payload = {
+		author: personUrn,
+		commentary: liPlan.text,
+		visibility: "PUBLIC",
+		distribution: {
+			feedDistribution: "MAIN_FEED",
+			targetEntities: [],
+			thirdPartyDistributionChannels: [],
+		},
+		lifecycleState: "PUBLISHED",
+		isReshareDisabledByAuthor: false,
+	};
+	if (videoUrn) {
+		payload.content = {
+			media: {
+				title: liPlan.title || "Pine release",
+				id: videoUrn,
+			},
+		};
+	}
+
+	const res = await linkedinRest(
+		"https://api.linkedin.com/rest/posts",
+		{
+			method: "POST",
+			headers: { "Content-Type": "application/json" },
+			body: JSON.stringify(payload),
+		},
+		ctx,
+	);
+	if (!res.ok) {
+		const errText = await res.text();
+		return {
+			ok: false,
+			videoUrn,
+			apiVersion: ctx.versionBox.version,
+			error: `LinkedIn POST /rest/posts failed (${res.status}): ${errText}`,
+		};
+	}
+	const postUrn = res.headers.get("x-restli-id") || "";
+	return {
+		ok: true,
+		postUrn,
+		videoUrn,
+		apiVersion: ctx.versionBox.version,
+		url: postUrn ? `https://www.linkedin.com/feed/update/${postUrn}/` : null,
+		postedPrs: liPlan.prNumbers || [],
+	};
+}
+
+function argValue(args, flag) {
+	const idx = args.indexOf(flag);
+	return idx >= 0 && idx + 1 < args.length ? args[idx + 1] : null;
+}
+
+async function main() {
+	const args = process.argv.slice(2);
+	if (args.includes("--extract")) {
+		const tag = argValue(args, "--tag");
+		if (!tag) throw new Error("--extract requires --tag <vX.Y.Z>");
+		const repo = argValue(args, "--repo") || undefined;
+		const info = extractReleaseReels(tag, { repo });
+		console.log(JSON.stringify(info, null, 2));
+		return;
+	}
+
+	const planPath = argValue(args, "--plan");
+	if (!planPath) {
+		console.error(
+			"Usage:\n" +
+				"  node scripts/social-post.mjs --extract --tag v0.87.0 [--repo pmndre/pine]\n" +
+				"  node scripts/social-post.mjs --plan plan.json [--platform x|linkedin|all] [--state state.json] [--dry-run] [--keep-compiled out.mp4]",
+		);
+		process.exit(2);
+	}
+
+	const platform = (argValue(args, "--platform") || "all").toLowerCase();
+	if (!["x", "linkedin", "all"].includes(platform)) {
+		throw new Error(`Invalid --platform "${platform}" (expected x, linkedin, or all)`);
+	}
+	const dryRun = args.includes("--dry-run");
+	const force = args.includes("--force");
+	const allowPrerelease = args.includes("--allow-prerelease");
+	const keepCompiled = argValue(args, "--keep-compiled");
+	const statePath = argValue(args, "--state");
+	const plan = JSON.parse(fs.readFileSync(planPath, "utf8"));
+	const tag = plan.releaseTag || null;
+
+	// Guardrail 1: refuse prereleases/non-stable tags unless explicitly overridden.
+	if (tag && !allowPrerelease && !STABLE_TAG_RE.test(tag)) {
+		throw new Error(`Refusing non-stable releaseTag "${tag}" (pass --allow-prerelease to override)`);
+	}
+
+	const state = loadState(statePath);
+	const relState = tag ? (state.releases[tag] ||= {}) : null;
+
+	// Guardrail 2: block duplicate PR posts and auto-chain X thread replies from state.
+	if (relState && !force) {
+		if ((platform === "x" || platform === "all") && plan.x?.posts?.length) {
+			const posted = new Set(relState.xPostedPrs || []);
+			const dupes = plan.x.posts.map((p) => p.prNumber).filter((n) => n && posted.has(n));
+			if (dupes.length > 0) {
+				throw new Error(`Refusing duplicate X post(s) for ${tag}: PR(s) #${dupes.join(", #")} already posted`);
+			}
+			if (!plan.x.replyToId && relState.xLastTweetId) {
+				plan.x.replyToId = relState.xLastTweetId;
+			}
+		}
+		if ((platform === "linkedin" || platform === "all") && plan.linkedin?.text) {
+			const posted = new Set(relState.linkedinPostedPrs || []);
+			const reqPrs = plan.linkedin.prNumbers || [];
+			const dupes = reqPrs.filter((n) => posted.has(n));
+			if (dupes.length > 0) {
+				throw new Error(`Refusing duplicate LinkedIn post for ${tag}: PR(s) #${dupes.join(", #")} already posted`);
+			}
+			if (reqPrs.length === 0 && relState.linkedinPostUrn) {
+				throw new Error(`Refusing duplicate LinkedIn post for ${tag}: already posted (${relState.linkedinPostUrn})`);
+			}
+		}
+	}
+
+	const env = loadSocialEnv();
+	let linkedinTokenWarning = null;
+	if ((platform === "linkedin" || platform === "all") && env.LINKEDIN_EXPIRES_AT) {
+		const daysLeft = Math.floor((Date.parse(env.LINKEDIN_EXPIRES_AT) - Date.now()) / 86_400_000);
+		if (!dryRun && daysLeft < 0) {
+			throw new Error(`LinkedIn access token expired on ${env.LINKEDIN_EXPIRES_AT} — run: node scripts/social-auth.mjs linkedin`);
+		}
+		if (daysLeft <= 7) {
+			linkedinTokenWarning = `LinkedIn token expires in ${daysLeft} day(s) (${env.LINKEDIN_EXPIRES_AT})`;
+		}
+	}
+
+	const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pine-social-"));
+
+	try {
+		/** @type {Record<string, unknown>} */
+		const out = {
+			releaseTag: tag,
+			dryRun,
+			...(linkedinTokenWarning ? { linkedinTokenWarning } : {}),
+		};
+		if (platform === "x" || platform === "all") {
+			out.x = await postToX(plan.x, { env, tmpDir, dryRun });
+		}
+		if (platform === "linkedin" || platform === "all") {
+			out.linkedin = await postToLinkedin(plan.linkedin, { env, tmpDir, dryRun, keepCompiled });
+		}
+
+		// Guardrail 3: persist state atomically on any live publish (including partial X threads).
+		if (!dryRun && statePath && relState) {
+			const nowIso = new Date().toISOString();
+			if (out.x && !out.x.skipped) {
+				if (out.x.rootTweetId && !relState.xRootTweetId) relState.xRootTweetId = out.x.rootTweetId;
+				if (out.x.lastTweetId) relState.xLastTweetId = out.x.lastTweetId;
+				relState.xUrls = [...new Set([...(relState.xUrls || []), ...(out.x.urls || [])])];
+				relState.xPostedPrs = [...new Set([...(relState.xPostedPrs || []), ...(out.x.postedPrs || [])])];
+				relState.xUpdatedAt = nowIso;
+				if (out.x.error) relState.xLastError = out.x.error;
+				else delete relState.xLastError;
+			}
+			if (out.linkedin && !out.linkedin.skipped) {
+				if (out.linkedin.ok) {
+					if (!relState.linkedinPostUrn) relState.linkedinPostUrn = out.linkedin.postUrn;
+					relState.linkedinPostUrns = [
+						...new Set([...(relState.linkedinPostUrns || []), out.linkedin.postUrn].filter(Boolean)),
+					];
+					relState.linkedinUrls = [
+						...new Set([...(relState.linkedinUrls || []), out.linkedin.url].filter(Boolean)),
+					];
+					relState.linkedinPostedPrs = [
+						...new Set([...(relState.linkedinPostedPrs || []), ...(out.linkedin.postedPrs || [])]),
+					];
+					relState.linkedinUpdatedAt = nowIso;
+					delete relState.linkedinLastError;
+				} else if (out.linkedin.error) {
+					relState.linkedinLastError = out.linkedin.error;
+				}
+			}
+			saveState(statePath, state);
+		}
+
+		console.log(JSON.stringify(out, null, 2));
+		if ((out.x && out.x.ok === false) || (out.linkedin && out.linkedin.ok === false)) {
+			process.exitCode = 1;
+		}
+	} finally {
+		fs.rmSync(tmpDir, { recursive: true, force: true });
+	}
+}
+
+const isEntry = process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === import.meta.url;
+if (isEntry) {
+	main().catch((err) => {
+		console.error(err instanceof Error ? err.message : String(err));
+		process.exit(1);
+	});
+}

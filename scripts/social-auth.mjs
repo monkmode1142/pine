@@ -1,0 +1,381 @@
+#!/usr/bin/env node
+// Local auth helper and shared signing/client utilities for automated X & LinkedIn release posting.
+//
+// Credentials live locally (outside git) in ~/.config/pine-social/.env (chmod 600), or the path
+// specified by PINE_SOCIAL_ENV.
+//
+// Usage:
+//   node scripts/social-auth.mjs check
+//   node scripts/social-auth.mjs linkedin [--no-open] [--port 8789]
+import { execFile } from "node:child_process";
+import crypto from "node:crypto";
+import fs from "node:fs";
+import http from "node:http";
+import os from "node:os";
+import path from "node:path";
+import { pathToFileURL } from "node:url";
+
+export const DEFAULT_ENV_PATH = path.join(os.homedir(), ".config", "pine-social", ".env");
+export const DEFAULT_LINKEDIN_VERSION = "202504";
+
+export function socialEnvPath() {
+	return process.env.PINE_SOCIAL_ENV || DEFAULT_ENV_PATH;
+}
+
+/**
+ * Loads key=value pairs from the local credentials file without echoing secrets.
+ * @param {string} [filePath]
+ * @returns {Record<string, string>}
+ */
+export function loadSocialEnv(filePath = socialEnvPath()) {
+	/** @type {Record<string, string>} */
+	const env = {};
+	if (!fs.existsSync(filePath)) return env;
+	const raw = fs.readFileSync(filePath, "utf8");
+	for (const line of raw.split(/\r?\n/)) {
+		const trimmed = line.trim();
+		if (!trimmed || trimmed.startsWith("#")) continue;
+		const eq = trimmed.indexOf("=");
+		if (eq <= 0) continue;
+		const key = trimmed.slice(0, eq).trim();
+		let value = trimmed.slice(eq + 1).trim();
+		if (
+			(value.startsWith('"') && value.endsWith('"')) ||
+			(value.startsWith("'") && value.endsWith("'"))
+		) {
+			value = value.slice(1, -1);
+		}
+		env[key] = value;
+	}
+	return env;
+}
+
+/**
+ * Merges updates into the local credentials file and enforces 0700 dir / 0600 file permissions.
+ * @param {Record<string, string>} updates
+ * @param {string} [filePath]
+ */
+export function saveSocialEnv(updates, filePath = socialEnvPath()) {
+	const merged = { ...loadSocialEnv(filePath), ...updates };
+	fs.mkdirSync(path.dirname(filePath), { recursive: true, mode: 0o700 });
+	try {
+		fs.chmodSync(path.dirname(filePath), 0o700);
+	} catch {}
+	const lines = Object.entries(merged)
+		.filter(([, v]) => v !== undefined && v !== null)
+		.map(([k, v]) => `${k}=${String(v)}`);
+	fs.writeFileSync(filePath, `${lines.join("\n")}\n`, { mode: 0o600 });
+	fs.chmodSync(filePath, 0o600);
+}
+
+/**
+ * RFC 3986 percent-encoding required by OAuth 1.0a.
+ * @param {string} value
+ */
+export function pctEncode(value) {
+	return encodeURIComponent(String(value)).replace(
+		/[!'()*]/g,
+		(ch) => `%${ch.charCodeAt(0).toString(16).toUpperCase()}`,
+	);
+}
+
+/**
+ * Builds an OAuth 1.0a HMAC-SHA1 Authorization header.
+ * Pass `formParams` ONLY for application/x-www-form-urlencoded bodies (never for JSON or multipart).
+ * @param {{
+ *   method: string;
+ *   url: string;
+ *   apiKey: string;
+ *   apiSecret: string;
+ *   accessToken: string;
+ *   accessTokenSecret: string;
+ *   formParams?: Record<string, string>;
+ * }} opts
+ */
+export function buildOAuth1Header(opts) {
+	const parsed = new URL(opts.url);
+	const baseUrl = `${parsed.origin}${parsed.pathname}`;
+	/** @type {Record<string, string>} */
+	const oauthParams = {
+		oauth_consumer_key: opts.apiKey,
+		oauth_nonce: crypto.randomBytes(16).toString("hex"),
+		oauth_signature_method: "HMAC-SHA1",
+		oauth_timestamp: Math.floor(Date.now() / 1000).toString(),
+		oauth_token: opts.accessToken,
+		oauth_version: "1.0",
+	};
+
+	/** @type {[string, string][]} */
+	const allParams = [];
+	for (const [k, v] of parsed.searchParams.entries()) allParams.push([k, v]);
+	if (opts.formParams) {
+		for (const [k, v] of Object.entries(opts.formParams)) allParams.push([k, v]);
+	}
+	for (const [k, v] of Object.entries(oauthParams)) allParams.push([k, v]);
+
+	const paramString = allParams
+		.map(([k, v]) => [pctEncode(k), pctEncode(v)])
+		.sort((a, b) => (a[0] === b[0] ? a[1].localeCompare(b[1]) : a[0].localeCompare(b[0])))
+		.map(([k, v]) => `${k}=${v}`)
+		.join("&");
+
+	const baseString = [
+		opts.method.toUpperCase(),
+		pctEncode(baseUrl),
+		pctEncode(paramString),
+	].join("&");
+	const signingKey = `${pctEncode(opts.apiSecret)}&${pctEncode(opts.accessTokenSecret)}`;
+	oauthParams.oauth_signature = crypto
+		.createHmac("sha1", signingKey)
+		.update(baseString)
+		.digest("base64");
+
+	const header = Object.keys(oauthParams)
+		.sort()
+		.map((k) => `${pctEncode(k)}="${pctEncode(oauthParams[k])}"`)
+		.join(", ");
+	return `OAuth ${header}`;
+}
+
+/**
+ * Signed X API fetch using OAuth 1.0a credentials from ~/.config/pine-social/.env.
+ * @param {string} url
+ * @param {RequestInit & { formParams?: Record<string, string>; env?: Record<string, string> }} [init]
+ */
+export async function xFetch(url, init = {}) {
+	const env = init.env ?? loadSocialEnv();
+	const { X_API_KEY, X_API_SECRET, X_ACCESS_TOKEN, X_ACCESS_TOKEN_SECRET } = env;
+	if (!X_API_KEY || !X_API_SECRET || !X_ACCESS_TOKEN || !X_ACCESS_TOKEN_SECRET) {
+		throw new Error(`Missing X OAuth 1.0a keys in ${socialEnvPath()}`);
+	}
+	const method = (init.method ?? "GET").toUpperCase();
+	const auth = buildOAuth1Header({
+		method,
+		url,
+		apiKey: X_API_KEY,
+		apiSecret: X_API_SECRET,
+		accessToken: X_ACCESS_TOKEN,
+		accessTokenSecret: X_ACCESS_TOKEN_SECRET,
+		formParams: init.formParams,
+	});
+	const headers = new Headers(init.headers);
+	headers.set("Authorization", auth);
+	const { formParams: _fp, env: _env, ...fetchInit } = init;
+	return fetch(url, { ...fetchInit, method, headers });
+}
+
+/**
+ * Authenticated LinkedIn API fetch with required REST headers.
+ * @param {string} url
+ * @param {RequestInit & { env?: Record<string, string>; rest?: boolean; linkedinVersion?: string }} [init]
+ */
+export async function linkedinFetch(url, init = {}) {
+	const env = init.env ?? loadSocialEnv();
+	const token = env.LINKEDIN_ACCESS_TOKEN;
+	if (!token) {
+		throw new Error(`Missing LINKEDIN_ACCESS_TOKEN in ${socialEnvPath()} — run: node scripts/social-auth.mjs linkedin`);
+	}
+	const headers = new Headers(init.headers);
+	headers.set("Authorization", `Bearer ${token}`);
+	if (init.rest !== false) {
+		headers.set("Linkedin-Version", init.linkedinVersion ?? env.LINKEDIN_API_VERSION ?? DEFAULT_LINKEDIN_VERSION);
+		headers.set("X-Restli-Protocol-Version", "2.0.0");
+	}
+	const { env: _env, rest: _rest, linkedinVersion: _lv, ...fetchInit } = init;
+	return fetch(url, { ...fetchInit, headers });
+}
+
+function openBrowser(url) {
+	const cmd = process.platform === "darwin" ? "open" : process.platform === "win32" ? "cmd" : "xdg-open";
+	const args = process.platform === "win32" ? ["/c", "start", "", url] : [url];
+	execFile(cmd, args, () => {});
+}
+
+async function runLinkedinAuth({ port = 8789, noOpen = false } = {}) {
+	const env = loadSocialEnv();
+	const clientId = env.LINKEDIN_CLIENT_ID;
+	const clientSecret = env.LINKEDIN_CLIENT_SECRET;
+	if (!clientId || !clientSecret) {
+		throw new Error(`Missing LINKEDIN_CLIENT_ID or LINKEDIN_CLIENT_SECRET in ${socialEnvPath()}`);
+	}
+
+	const redirectUri = `http://127.0.0.1:${port}/callback`;
+	const state = crypto.randomBytes(16).toString("hex");
+	const authUrl = new URL("https://www.linkedin.com/oauth/v2/authorization");
+	authUrl.searchParams.set("response_type", "code");
+	authUrl.searchParams.set("client_id", clientId);
+	authUrl.searchParams.set("redirect_uri", redirectUri);
+	authUrl.searchParams.set("state", state);
+	authUrl.searchParams.set("scope", "openid profile w_member_social");
+
+	const code = await new Promise((resolve, reject) => {
+		const server = http.createServer((req, res) => {
+			const reqUrl = new URL(req.url || "/", `http://127.0.0.1:${port}`);
+			if (reqUrl.pathname !== "/callback") {
+				res.writeHead(404);
+				res.end("Not found");
+				return;
+			}
+			const err = reqUrl.searchParams.get("error");
+			const errDesc = reqUrl.searchParams.get("error_description");
+			const gotState = reqUrl.searchParams.get("state");
+			const gotCode = reqUrl.searchParams.get("code");
+
+			if (err) {
+				res.writeHead(400, { "Content-Type": "text/plain" });
+				res.end(`LinkedIn OAuth error: ${err} (${errDesc || ""})`);
+				server.close();
+				reject(new Error(`LinkedIn OAuth error: ${err} ${errDesc || ""}`));
+				return;
+			}
+			if (gotState !== state || !gotCode) {
+				res.writeHead(400, { "Content-Type": "text/plain" });
+				res.end("Invalid state or missing authorization code.");
+				server.close();
+				reject(new Error("Invalid OAuth state or missing code"));
+				return;
+			}
+			res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+			res.end("<html><body><h3>LinkedIn authorized for Pine Releases.</h3><p>You can close this tab.</p></body></html>");
+			server.close();
+			resolve(gotCode);
+		});
+
+		server.on("error", reject);
+		server.listen(port, "127.0.0.1", () => {
+			console.log(`AUTH_URL=${authUrl.toString()}`);
+			console.log(`Listening on ${redirectUri} ...`);
+			if (!noOpen) openBrowser(authUrl.toString());
+		});
+
+		setTimeout(() => {
+			server.close();
+			reject(new Error("Timed out waiting for LinkedIn OAuth callback (180s)"));
+		}, 180_000).unref();
+	});
+
+	const tokenBody = new URLSearchParams({
+		grant_type: "authorization_code",
+		code: String(code),
+		client_id: clientId,
+		client_secret: clientSecret,
+		redirect_uri: redirectUri,
+	});
+	const tokenRes = await fetch("https://www.linkedin.com/oauth/v2/accessToken", {
+		method: "POST",
+		headers: { "Content-Type": "application/x-www-form-urlencoded" },
+		body: tokenBody,
+	});
+	const tokenJson = await tokenRes.json();
+	if (!tokenRes.ok || !tokenJson.access_token) {
+		throw new Error(`LinkedIn token exchange failed (${tokenRes.status}): ${JSON.stringify(tokenJson)}`);
+	}
+
+	const userRes = await fetch("https://api.linkedin.com/v2/userinfo", {
+		headers: { Authorization: `Bearer ${tokenJson.access_token}` },
+	});
+	const userJson = await userRes.json();
+	if (!userRes.ok || !userJson.sub) {
+		throw new Error(`LinkedIn /v2/userinfo failed (${userRes.status}): ${JSON.stringify(userJson)}`);
+	}
+
+	const personUrn = `urn:li:person:${userJson.sub}`;
+	const expiresInSec = Number(tokenJson.expires_in || 5184000);
+	const expiresAt = new Date(Date.now() + expiresInSec * 1000).toISOString();
+
+	saveSocialEnv({
+		LINKEDIN_ACCESS_TOKEN: tokenJson.access_token,
+		LINKEDIN_PERSON_URN: personUrn,
+		LINKEDIN_EXPIRES_AT: expiresAt,
+	});
+
+	console.log(JSON.stringify({
+		ok: true,
+		name: userJson.name,
+		personUrn,
+		expiresAt,
+		daysRemaining: Math.floor(expiresInSec / 86400),
+		envPath: socialEnvPath(),
+	}, null, 2));
+}
+
+async function runCheck() {
+	const env = loadSocialEnv();
+	const report = {
+		envPath: socialEnvPath(),
+		x: { configured: false, ok: false },
+		linkedin: { configured: false, ok: false },
+	};
+
+	if (env.X_API_KEY && env.X_API_SECRET && env.X_ACCESS_TOKEN && env.X_ACCESS_TOKEN_SECRET) {
+		report.x.configured = true;
+		try {
+			const res = await xFetch("https://api.x.com/2/users/me", { env });
+			const json = await res.json().catch(() => ({}));
+			report.x.status = res.status;
+			if (res.ok && json.data) {
+				report.x.ok = true;
+				report.x.username = json.data.username;
+				report.x.name = json.data.name;
+			} else {
+				report.x.error = json.detail || json.title || JSON.stringify(json);
+			}
+		} catch (err) {
+			report.x.error = err instanceof Error ? err.message : String(err);
+		}
+	}
+
+	if (env.LINKEDIN_ACCESS_TOKEN) {
+		report.linkedin.configured = true;
+		if (env.LINKEDIN_EXPIRES_AT) {
+			const msLeft = Date.parse(env.LINKEDIN_EXPIRES_AT) - Date.now();
+			report.linkedin.expiresAt = env.LINKEDIN_EXPIRES_AT;
+			report.linkedin.daysRemaining = Math.floor(msLeft / 86_400_000);
+		}
+		try {
+			const res = await linkedinFetch("https://api.linkedin.com/v2/userinfo", { env, rest: false });
+			const json = await res.json().catch(() => ({}));
+			report.linkedin.status = res.status;
+			if (res.ok && json.sub) {
+				report.linkedin.ok = true;
+				report.linkedin.name = json.name;
+				report.linkedin.personUrn = `urn:li:person:${json.sub}`;
+			} else {
+				report.linkedin.error = json.message || JSON.stringify(json);
+			}
+		} catch (err) {
+			report.linkedin.error = err instanceof Error ? err.message : String(err);
+		}
+	}
+
+	console.log(JSON.stringify(report, null, 2));
+	if ((report.x.configured && !report.x.ok) || (report.linkedin.configured && !report.linkedin.ok)) {
+		process.exitCode = 1;
+	}
+}
+
+async function main() {
+	const args = process.argv.slice(2);
+	const cmd = args[0] || "check";
+	if (cmd === "check") {
+		await runCheck();
+		return;
+	}
+	if (cmd === "linkedin") {
+		const noOpen = args.includes("--no-open");
+		const portIdx = args.indexOf("--port");
+		const port = portIdx >= 0 ? Number(args[portIdx + 1]) : 8789;
+		await runLinkedinAuth({ port, noOpen });
+		return;
+	}
+	console.error("Usage: node scripts/social-auth.mjs <check|linkedin> [--no-open] [--port 8789]");
+	process.exit(2);
+}
+
+const isEntry = process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === import.meta.url;
+if (isEntry) {
+	main().catch((err) => {
+		console.error(err instanceof Error ? err.message : String(err));
+		process.exit(1);
+	});
+}
