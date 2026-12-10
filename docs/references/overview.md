@@ -61,6 +61,7 @@ A task is one prompt for one agent in one conversation:
 | Boards, `/swarm` | Shared tasks and notes; `/swarm` lets a lead agent drive sub-agents on a board until checked ([boards.md](boards.md)) |
 | `/goal` | Loops an agent on a task until a judge model confirms the goal is met ([agents.md](agents.md)) |
 | `state_get`, `state_set` | Small shared key-value facts ([agents.md](agents.md)) |
+| `events` | Read-only event log queries within the agent's visible topics ([events.md](events.md)) |
 | `publish_event`, `send` | Publishes on allowed topics, or sends through a send-capable source ([sources.md](sources.md)) |
 
 Delegation chains cannot cycle or exceed `limits.maxDelegationDepth` (default `3`). Events beyond `limits.maxEventHops` (default `8`) from an outside trigger stop routing.

@@ -96,6 +96,7 @@ pine adds `agent: "<id>"` to the payload, links `cause` to the triggering event,
 | `pine emit` | `pine emit <topic> [json]` — publish an `owner`-trusted event (`POST /events`). |
 | `pine events` | `pine events [--topic <pattern>] [--limit n] [-f]` — list recent events (default 30) or follow live. |
 | `POST /events` | `{ "topic": "...", "payload": ..., "trust"?: "owner" \| "untrusted" }` — returns `202 { id }`. |
+| `events` tool | Owner runs (`pine_other`, class `look`): `topic`, `after`, `trace`, `limit` (default 50, max 200). Non-main agents see only topics their own routes may listen to (`ownListens` + global/own boards); main sees all topics (honoring `state.read`). Reading any untrusted event taints the conversation; daemon events published without `trust` (`pine/started`, `agent/<id>/done`) are untrusted, so narrow `topic` to keep a conversation clean. Not offered to sub-agents. |
 | `GET /events` | Query params: `topic`, `after` (event id), `limit` (cap 1000; default 100, or 1000 with `trace`), `trace` (positive event id). `trace=<id>` returns that event and all causal descendants via `cause`, oldest first. |
 | `GET /events/stream` | SSE stream. Query params: `topic` (default `#`), `ids=1` (adds `id:` on stored events), `persisted=1` (omit live-only events), `after=<id>` or `Last-Event-ID` header (`after` wins; replays missed stored events then streams live with no duplicates, adding `id:` and sending `: gap` first if older events were pruned). |
 
