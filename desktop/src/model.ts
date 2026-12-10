@@ -930,7 +930,7 @@ export class Store extends Model {
 	private drafts = new Map<string, Map<string, KeptDraft>>();
 	private referencePreviews = new Map<string, ReferencePreview>();
 	private referencePreviewPending = new Set<string>();
-	private ephemeralOrigins = new Map<string, string>();
+	private ephemeralMeta = new Map<string, { origin?: string; last: number; tasks: number }>();
 	private ephemeralOriginPending = new Set<string>();
 	/** Per-environment sidebar configurations (`host ?? ""` -> `EnvSidebar`), kept across environment switches. */
 	private envSidebars = new Map<string, EnvSidebar>();
@@ -1813,7 +1813,7 @@ export class Store extends Model {
 		this.titles = new Map();
 		this.referencePreviews.clear();
 		this.referencePreviewPending.clear();
-		this.ephemeralOrigins.clear();
+		this.ephemeralMeta.clear();
 		this.ephemeralOriginPending.clear();
 		this.titled = false;
 		this.themesRead = false;
@@ -2948,7 +2948,8 @@ export class Store extends Model {
 			if (t.kind !== "chat" || t.agent !== id) continue;
 			const at = rows.findIndex((c) => c.session === t.session);
 			// A conversation a tab shows and nothing was said in yet: not in the daemon's list, or there without a time. It is as new as its tab.
-			if (at < 0) rows.push({ session: t.session, tasks: 0, last: t.session === "main" ? 0 : t.createdAt, pinned: this.pins.has(t.key), open: true, group: this.placed.get(`${id}:${t.session}`), ...(t.folder ? { folder: t.folder } : {}), ...(t.repo ? { repo: true } : {}), ...(t.worktree ? { worktree: t.worktree } : {}) });
+			const eph = t.session.startsWith("_t") ? this.ephemeralMeta.get(t.key) : undefined;
+			if (at < 0) rows.push({ session: t.session, tasks: eph?.tasks ?? 0, last: eph?.last ?? (t.session === "main" ? 0 : t.createdAt), pinned: this.pins.has(t.key), open: true, group: this.placed.get(`${id}:${t.session}`), ...(t.folder ? { folder: t.folder } : {}), ...(t.repo ? { repo: true } : {}), ...(t.worktree ? { worktree: t.worktree } : {}) });
 			else if (!rows[at].tasks) rows[at] = { ...rows[at], last: rows[at].last || (t.session === "main" ? 0 : t.createdAt), pinned: rows[at].pinned || this.pins.has(t.key), open: true, ...(!rows[at].folder && t.folder ? { folder: t.folder } : {}), ...(!rows[at].repo && t.repo ? { repo: true } : {}), ...(!rows[at].worktree && t.worktree ? { worktree: t.worktree } : {}) };
 		}
 		if (!rows.length && !(this.groups.get(id)?.groups.length)) rows.push({ session: "main", tasks: 0, last: 0, pinned: false, open: false });
@@ -4564,8 +4565,14 @@ export class Store extends Model {
 		let history = raw.filter((t) => isConversationTurn(t)).reverse();
 		// Register history task ids before fetching `/live` so child events arriving over SSE meanwhile are held for this tab.
 		for (const t of history) tab.roots.add(t.id);
-		if (session.startsWith("_t") && history.length > 0 && !this.ephemeralOrigins.has(tab.key)) {
-			this.ephemeralOrigins.set(tab.key, describeEphemeral(history[0]));
+		if (session.startsWith("_t") && history.length > 0) {
+			const prev = this.ephemeralMeta.get(tab.key);
+			const last = Math.max(prev?.last ?? 0, ...history.map((t) => t.created));
+			this.ephemeralMeta.set(tab.key, {
+				origin: prev?.origin ?? describeEphemeral(history[0]),
+				last,
+				tasks: Math.max(prev?.tasks ?? 0, history.length),
+			});
 		}
 		const runningIds = history.filter((t) => t.status === "running").map((t) => t.id);
 		const [liveRes, todos] = await Promise.all([
@@ -5252,38 +5259,52 @@ export class Store extends Model {
 
 	/** Cached explanation of what created an ephemeral `_t...` session, for the sidebar chip tooltip. */
 	ephemeralOriginOf(agent: string, session: string): string | undefined {
-		return this.ephemeralOrigins.get(`${agent}:${session}`);
+		return this.ephemeralMeta.get(`${agent}:${session}`)?.origin;
 	}
 
-	/** Lazily fetch the originating task for an ephemeral `_t...` session (and drop stale background tabs whose session is gone). */
+	/** Lazily fetch origin, task count, and real activity timestamp for an ephemeral `_t...` session (and drop stale background tabs whose session is gone). */
 	loadEphemeralOrigin(agent: string, session: string): void {
 		if (!session.startsWith("_t")) return;
 		const key = `${agent}:${session}`;
-		if (this.ephemeralOrigins.has(key) || this.ephemeralOriginPending.has(key)) return;
+		const existing = this.ephemeralMeta.get(key);
+		if ((existing?.origin && existing.tasks > 0) || this.ephemeralOriginPending.has(key)) return;
 		this.ephemeralOriginPending.add(key);
 		const epoch = this.loadEpoch;
 		void (async () => {
 			try {
-				const match = /^_t(\d+)$/.exec(session);
-				let task: Task | undefined;
-				if (match) {
-					const found = await api.taskRecord(Number(match[1])).catch(() => undefined);
-					if (found && found.agent === agent && found.session === session) task = found;
-				}
-				if (!task) {
-					const rows = await api.history(agent, session, 5).catch(() => undefined);
-					if (epoch !== this.loadEpoch) return;
-					if (rows && rows.length > 0) task = rows.at(-1);
-					else if (rows && rows.length === 0) {
+				const rows = await api.history(agent, session, 50).catch(() => undefined);
+				if (epoch !== this.loadEpoch) return;
+				if (rows) {
+					if (rows.length === 0) {
 						const tab = this.tabs.find((t) => t.kind === "chat" && t.agent === agent && t.session === session);
 						if (tab && !tab.running.size && !this.busy.has(tab.key)) this.closeTab(tab);
 						return;
 					}
-				}
-				if (epoch !== this.loadEpoch) return;
-				if (task) {
-					this.ephemeralOrigins.set(key, describeEphemeral(task));
+					const turns = rows.filter(isConversationTurn);
+					const first = turns.at(-1) ?? rows.at(-1)!;
+					const prev = this.ephemeralMeta.get(key);
+					const last = Math.max(prev?.last ?? 0, ...rows.map((r) => r.created));
+					this.ephemeralMeta.set(key, {
+						origin: prev?.origin ?? describeEphemeral(first),
+						last,
+						tasks: Math.max(prev?.tasks ?? 0, turns.length || rows.length),
+					});
 					this.touch();
+					return;
+				}
+				const match = /^_t(\d+)$/.exec(session);
+				if (match) {
+					const found = await api.taskRecord(Number(match[1])).catch(() => undefined);
+					if (epoch !== this.loadEpoch) return;
+					if (found && found.agent === agent && found.session === session) {
+						const prev = this.ephemeralMeta.get(key);
+						this.ephemeralMeta.set(key, {
+							origin: prev?.origin ?? describeEphemeral(found),
+							last: Math.max(prev?.last ?? 0, found.created),
+							tasks: Math.max(prev?.tasks ?? 0, 1),
+						});
+						this.touch();
+					}
 				}
 			} finally {
 				this.ephemeralOriginPending.delete(key);
@@ -8463,9 +8484,13 @@ export class Store extends Model {
 		if (kind === "started" && isConversationTurn(p)) {
 			if (typeof p.agent === "string" && typeof p.session === "string" && p.session.startsWith("_t")) {
 				const eKey = `${p.agent}:${p.session}`;
-				if (!this.ephemeralOrigins.has(eKey)) {
-					this.ephemeralOrigins.set(eKey, describeEphemeral({ kind: typeof p.kind === "string" ? p.kind : undefined, prompt: typeof p.prompt === "string" ? p.prompt : undefined, meta: { label: typeof p.label === "string" ? p.label : undefined, chain: Array.isArray(p.chain) ? p.chain : undefined } }));
-				}
+				const prev = this.ephemeralMeta.get(eKey);
+				const ts = Number(e.ts) || Date.now();
+				this.ephemeralMeta.set(eKey, {
+					origin: prev?.origin ?? describeEphemeral({ kind: typeof p.kind === "string" ? p.kind : undefined, prompt: typeof p.prompt === "string" ? p.prompt : undefined, meta: { label: typeof p.label === "string" ? p.label : undefined, chain: Array.isArray(p.chain) ? p.chain : undefined } }),
+					last: Math.max(prev?.last ?? 0, ts),
+					tasks: (prev?.tasks ?? 0) + 1,
+				});
 			}
 			// A top-level turn (or a message sent from another conversation into this one): shown in the target tab.
 			const own = p.depth === 0 ? (this.tabFor(p) ?? this.tabs.find((t) => t.kind === "chat" && t.agent === p.agent && t.session === p.session)) : this.tabs.find((t) => t.kind === "chat" && t.agent === p.agent && t.session === p.session);
