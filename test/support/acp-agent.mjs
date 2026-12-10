@@ -287,7 +287,10 @@ async function handle(msg) {
 		}
 		case "session/close":
 			record({ kind: "close", session: p.sessionId });
+			// A program that takes a while to close: requests that come meanwhile are handled side by side.
+			if (process.env.ACP_STANDIN_SLOW_CLOSE === "1") await new Promise((r) => setTimeout(r, 150));
 			sessions.delete(p.sessionId);
+			record({ kind: "closed", session: p.sessionId });
 			return {};
 		case "authenticate": {
 			// What Antigravity does: the page to sign in on goes to stderr (stdout is the protocol), and the browser comes
