@@ -7,6 +7,7 @@ import path from "node:path";
 import { test } from "node:test";
 import { promisify } from "node:util";
 import { cannotRun, DEFAULT_REPLAY_CHARS, harnessExecutorError, harnessRoots, MAX_REPLAY_CHARS, pickEffort, promptUsageOf, readAcp, replayChars, resolveToolDeclarations, sanitizeAcpSchema, stopText, systemDelta, toolsPrint, transcript, windowOf } from "../src/acp.ts";
+import { install as acpInstall, platformKey } from "../src/acp-install.ts";
 import { pineOwn } from "../src/actions.ts";
 import { bwrapArgs } from "../src/sandbox-linux.ts";
 import { checkPath, grantable, realish, rootsFor } from "../src/security.ts";
@@ -2357,4 +2358,28 @@ test("acp: a one-off run, or a conversation that is reset, closes its program se
 	await h.pine.agents.resetSession("main", "conv");
 	await until(() => record(h).some((e) => e.kind === "closed" && e.session === conv), 5000, "the reset conversation's session was closed");
 	assert.ok(!notes().includes(conv), "a reset conversation is never taken up again");
+});
+
+test("acp: archive downloads run through undici's fetch with publicOnlyAgent and refuse private https targets with the real cause", { skip }, async (t) => {
+	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pine-acp-private-"));
+	t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+	const regFile = path.join(dir, "registry.json");
+	fs.writeFileSync(
+		regFile,
+		JSON.stringify({
+			agents: [
+				{
+					id: "antigravity-acp",
+					name: "Google Antigravity",
+					version: "1.0.0",
+					distribution: { binary: { [platformKey()]: { archive: "https://127.0.0.1/agy.zip", cmd: "./agy", sha256: "0".repeat(64) } } },
+				},
+			],
+		}),
+	);
+	process.env.PINE_ACP_REGISTRY = regFile;
+	t.after(() => delete process.env.PINE_ACP_REGISTRY);
+	const h = await harness({ agents: { main: {} } });
+	t.after(() => h.close());
+	await assert.rejects(() => acpInstall(h.pine.cfg, "antigravity-acp"), /private address/i, "must reach publicOnlyAgent via undici fetch, not fail with a dispatcher mismatch");
 });

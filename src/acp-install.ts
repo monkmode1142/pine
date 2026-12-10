@@ -12,6 +12,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { promisify } from "node:util";
+import { type Agent, fetch, type Response } from "undici";
 import { type AcpEntry, acpDir, cannotRun, harnessArgv, harnessEnv, harnessHome, ID, readAcp, Rpc, safeHarnessEnv, writeAcp } from "./acp.ts";
 import type { PineConfig } from "./config.ts";
 import { publicOnlyAgent } from "./net.ts";
@@ -57,7 +58,12 @@ export interface RegistryEntry {
 /** The registry's list. A test names a file of its own (`PINE_ACP_REGISTRY`, for tests only). */
 export async function registry(): Promise<RegistryEntry[]> {
 	const where = process.env.PINE_ACP_REGISTRY ?? REGISTRY;
-	const text = /^https?:/.test(where) ? await (await fetch(where, { signal: AbortSignal.timeout(20_000) })).text() : fs.readFileSync(where, "utf8");
+	let text: string;
+	if (/^https?:/.test(where)) {
+		const res = await fetch(where, { signal: AbortSignal.timeout(20_000) });
+		if (!res.ok) throw new Error(`the ACP Registry returned HTTP ${res.status}`);
+		text = await res.text();
+	} else text = fs.readFileSync(where, "utf8");
 	const json = JSON.parse(text);
 	return (Array.isArray(json?.agents) ? json.agents : []).filter((a: any) => typeof a?.id === "string" && ID.test(a.id) && typeof a.version === "string" && a.distribution);
 }
@@ -381,23 +387,24 @@ function parseVersion(text: string): string | undefined {
 	return m?.[1]?.slice(0, 40);
 }
 
-async function fetchOk(url: string): Promise<Response> {
+async function fetchOk(url: string): Promise<{ res: Response; guard: Agent }> {
 	let current = url;
 	for (let hops = 0; hops <= 10; hops++) {
 		const isLocalTest = Boolean(process.env.PINE_ACP_REGISTRY && /^http:\/\/127\.0\.0\.1:/.test(current));
 		if (!/^https:\/\//.test(current) && !isLocalTest) throw new Error(`pine downloads programs over https only, not ${current}`);
-		const guard = isLocalTest ? undefined : publicOnlyAgent(600_000);
-		const init: RequestInit & { dispatcher?: unknown } = { redirect: "manual", signal: AbortSignal.timeout(600_000), ...(guard ? { dispatcher: guard } : {}) };
+		// Always pass an undici Agent into undici's fetch so the dispatcher path stays exercised on every Node version.
+		const guard = publicOnlyAgent(600_000, isLocalTest);
 		let res: Response;
 		try {
-			res = await fetch(current, init);
+			res = await fetch(current, { redirect: "manual", signal: AbortSignal.timeout(600_000), dispatcher: guard });
 		} catch (e) {
-			guard?.close().catch(() => {});
-			throw e;
+			guard.close().catch(() => {});
+			const cause = e instanceof Error && e.cause instanceof Error ? `: ${e.cause.message}` : "";
+			throw new Error(`the download of ${current} failed: ${errText(e)}${cause}`);
 		}
 		if (res.status >= 300 && res.status < 400) {
 			res.body?.cancel().catch(() => {});
-			guard?.close().catch(() => {});
+			guard.close().catch(() => {});
 			const loc = res.headers.get("location");
 			if (!loc) throw new Error(`the download of ${current} returned redirect ${res.status} without location`);
 			current = new URL(loc, current).toString();
@@ -405,17 +412,17 @@ async function fetchOk(url: string): Promise<Response> {
 		}
 		if (!res.ok) {
 			res.body?.cancel().catch(() => {});
-			guard?.close().catch(() => {});
+			guard.close().catch(() => {});
 			throw new Error(`the download of ${current} failed: HTTP ${res.status}`);
 		}
-		return res;
+		return { res, guard };
 	}
 	throw new Error(`the download of ${url} redirected too many times`);
 }
 
 /** The archive written to `file` as it comes, its sha256 worked out on the way, the bytes told as they come. */
 async function download(url: string, file: string, tell: (p: AcpProgress) => void): Promise<string> {
-	const res = await fetchOk(url);
+	const { res, guard } = await fetchOk(url);
 	const length = Number(res.headers.get("content-length"));
 	const total = Number.isFinite(length) && length > 0 ? length : undefined;
 	const hash = crypto.createHash("sha256");
@@ -431,6 +438,7 @@ async function download(url: string, file: string, tell: (p: AcpProgress) => voi
 		}
 	} finally {
 		await new Promise((r) => out.end(r));
+		guard.close().catch(() => {});
 	}
 	return hash.digest("hex");
 }
