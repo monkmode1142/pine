@@ -247,6 +247,7 @@ Built-in tools (`read`, `bash`, `edit`, `write`, `grep`, `find`, `ls`) are selec
 | `board_remove` | Any | [`board`], [`id`]. Deletes an item or board |
 | `state_get` | Any with `state.read` | `key`. Reads shared state ([agents.md](agents.md)) |
 | `state_set` | Any with `state.write` | `key`, `value`. Writes shared state |
+| `events` | Owner runs | [`topic`], [`after`], [`trace`], [`limit`] (max 200). Reads visible event history; untrusted events taint ([events.md](events.md)) |
 | `question` | Owner chats only | `question`, [`header` ≤12 chars], [`options`: 2–6 `{label, description?}`], [`choices`], [`multiSelect`]. Returns immediately (`Asked as Q1`); owner replies next turn. Works in `plan`; unavailable in sub-agents, untrusted runs, `delegate`, or `session: "new"` |
 | `todo` | Owner runs | `items` (≤30 `{text, status: pending \| in_progress \| done}`). Sent whole; reminds after 6 tool calls without update; drops stale lists after the next owner turn |
 | `design` | Owner runs | `action` (`open` \| `status` \| `list` \| `export` \| `clear_pins` \| `close`), [`workspace`], [`file`], [`files`], [`preset`], [`format`], [`scale`], [`ids`]. Controls the Design pane under `agents/<id>/designs/` ([design.md](design.md)) |

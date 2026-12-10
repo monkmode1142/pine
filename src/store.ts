@@ -213,7 +213,7 @@ export class Bus {
 		return row ? this.fromRow(row) : undefined;
 	}
 
-	query(q: { topic?: string; after?: number; limit?: number; trace?: number } = {}): PineEvent[] {
+	query(q: { topic?: string; after?: number; limit?: number; trace?: number; allowTopic?: (topic: string) => boolean; allow?: (event: PineEvent) => boolean } = {}): PineEvent[] {
 		if (q.trace !== undefined && (!Number.isSafeInteger(q.trace) || q.trace < 1)) return [];
 		const fallback = q.trace !== undefined ? 1000 : 100;
 		const n = q.limit ?? fallback;
@@ -241,17 +241,19 @@ export class Bus {
 		const tail = `${where.length ? ` WHERE ${where.join(" AND ")}` : ""} ORDER BY id ${asc ? "ASC" : "DESC"}`;
 		const pattern = q.topic && /[+#]/.test(q.topic) ? q.topic : undefined;
 		let events: PineEvent[];
-		if (!pattern) events = this.db.prepare(`${cte}SELECT * FROM events${tail} LIMIT ?`).all(...args, limit).map((r) => this.fromRow(r));
+		if (!pattern && !q.allowTopic && !q.allow) events = this.db.prepare(`${cte}SELECT * FROM events${tail} LIMIT ?`).all(...args, limit).map((r) => this.fromRow(r));
 		else {
 			// No fixed scan window: rows that do not match are skipped, however many there are, and
-			// only their id and topic are read. The payloads of the matches are fetched after.
-			const ids: number[] = [];
+			// only their id and topic are read; payloads are loaded only for matching rows.
+			events = [];
 			for (const r of this.db.prepare(`${cte}SELECT id, topic FROM events${tail}`).iterate(...args) as Iterable<{ id: number; topic: string }>) {
-				if (!topicMatches(pattern, r.topic)) continue;
-				ids.push(r.id);
-				if (ids.length >= limit) break;
+				if (pattern && !topicMatches(pattern, r.topic)) continue;
+				if (q.allowTopic && !q.allowTopic(r.topic)) continue;
+				const e = this.get(r.id);
+				if (!e || (q.allow && !q.allow(e))) continue;
+				events.push(e);
+				if (events.length >= limit) break;
 			}
-			events = ids.flatMap((id) => this.get(id) ?? []);
 		}
 		return asc ? events : events.reverse();
 	}

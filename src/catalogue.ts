@@ -70,7 +70,7 @@ const GROUPS: Array<[id: string, name: string, about: string, tools: string[]]> 
 		"Boards: the tasks of a job that several work on (you and your sub-agents, or several agents). One takes a task at a time. pine_list says which boards there are (boards).",
 		["board_read", "board_post", "board_claim", "board_done", "board_answer", "board_remove"],
 	],
-	["other", "pine_other", "Other tools of pine.", ["request_access", "give_files", "cleanup", "release_files", "set_notifications", "stop_program", "remove_worktree", "state_get", "state_set"]],
+	["other", "pine_other", "Other tools of pine.", ["request_access", "give_files", "cleanup", "release_files", "set_notifications", "stop_program", "remove_worktree", "state_get", "state_set", "events"]],
 	[
 		"conversations",
 		"pine_conversations",
@@ -157,6 +157,7 @@ const BRIEF: Record<string, string> = {
 	board_remove: "remove a board when the work on it is finished, or with id one task or note; a board others use only with your owner's yes",
 	state_get: "read shared state (facts agents and devices keep)",
 	state_set: "store a fact in shared state",
+	events: "read recent events from pine's event log (optional topic wildcard, after id, trace id, limit up to 200); untrusted events mark your conversation as having read outside content",
 	conversations: "the conversations you can reach (yours and agents you may hand work to; for main, every agent): which are pinned, in a group, open in a tab or working, their folder/worktree, and when each was last used; and each agent's groups",
 	read_conversation: "what was said in a conversation, the newest last; of tools only which were used, not what they returned. One that has read outside content marks yours too",
 	start_conversation: "start a new persistent conversation (yours or an agent you may hand work to) with its first message and get its answer back; fails if that name already exists (use ask_conversation for existing ones, subagent for throwaway copies, delegate for one-off tasks to another agent). Does not open a tab",

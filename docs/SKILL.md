@@ -103,6 +103,7 @@ Available in owner conversations (sub-agents omit setup, delegation, and convers
 | `subagent` | Run parallel tasks in clean contexts; batches form a board work pool | [boards.md](references/boards.md) |
 | `boards`, `board_read`, `board_post`, `board_claim`, `board_done`, `board_answer`, `board_remove` | Coordinate shared tasks and notes on a board | [boards.md](references/boards.md) |
 | `state_get`, `state_set` | Read or write small shared state values | [agents.md](references/agents.md) |
+| `events` | Read recent visible events from pine's event log (`topic`, `after`, `trace`, `limit`) | [events.md](references/events.md) |
 | `design` | Open, inspect, export (PDF/PNG), or clear pins on HTML artboards and images in `agents/<id>/designs/` | [design.md](references/design.md) |
 | `download` | Fetch a public `https` URL byte-for-byte into your workspace | [mcp.md](references/mcp.md) |
 | `stop_program` | Stop any process group left running in this conversation (dev server or `background: true` command); omit `id` to list running programs | [coding.md](references/coding.md) |
