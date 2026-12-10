@@ -215,9 +215,11 @@ async function runLinkedinAuth({ port = 8789, noOpen = false, orgId = null, pers
 	}
 
 	const effectiveOrgId = personal ? null : (orgId || env.LINKEDIN_ORG_ID || null);
+	// LinkedIn's Community Management API (w_organization_social) cannot be combined on the same app
+	// with Share on LinkedIn (w_member_social) or Sign In with LinkedIn using OpenID Connect (openid).
 	const scope =
 		scopeOverride ||
-		(effectiveOrgId ? "openid profile w_member_social w_organization_social" : "openid profile w_member_social");
+		(effectiveOrgId ? "w_organization_social r_organization_social" : "openid profile w_member_social");
 
 	const redirectUri = `http://127.0.0.1:${port}/callback`;
 	const state = crypto.randomBytes(16).toString("hex");
@@ -291,27 +293,38 @@ async function runLinkedinAuth({ port = 8789, noOpen = false, orgId = null, pers
 		throw new Error(`LinkedIn token exchange failed (${tokenRes.status}): ${JSON.stringify(tokenJson)}`);
 	}
 
-	const userRes = await fetch("https://api.linkedin.com/v2/userinfo", {
-		headers: { Authorization: `Bearer ${tokenJson.access_token}` },
-	});
-	const userJson = await userRes.json();
-	if (!userRes.ok || !userJson.sub) {
-		throw new Error(`LinkedIn /v2/userinfo failed (${userRes.status}): ${JSON.stringify(userJson)}`);
+	const grantedScope = String(tokenJson.scope || scope);
+	const hasOpenId = /\bopenid\b/.test(grantedScope);
+	let personUrn = env.LINKEDIN_PERSON_URN || null;
+	let userName = null;
+	if (hasOpenId || !effectiveOrgId) {
+		const userRes = await fetch("https://api.linkedin.com/v2/userinfo", {
+			headers: { Authorization: `Bearer ${tokenJson.access_token}` },
+		});
+		const userJson = await userRes.json().catch(() => ({}));
+		if (userRes.ok && userJson.sub) {
+			personUrn = `urn:li:person:${userJson.sub}`;
+			userName = userJson.name || null;
+		} else if (!effectiveOrgId) {
+			throw new Error(`LinkedIn /v2/userinfo failed (${userRes.status}): ${JSON.stringify(userJson)}`);
+		}
 	}
 
-	const personUrn = `urn:li:person:${userJson.sub}`;
 	const authorUrn = effectiveOrgId ? `urn:li:organization:${effectiveOrgId}` : personUrn;
+	if (!authorUrn) {
+		throw new Error("Could not resolve LinkedIn author URN");
+	}
 	const expiresInSec = Number(tokenJson.expires_in || 5184000);
 	const expiresAt = new Date(Date.now() + expiresInSec * 1000).toISOString();
 
 	/** @type {Record<string, string>} */
 	const updates = {
 		LINKEDIN_ACCESS_TOKEN: tokenJson.access_token,
-		LINKEDIN_PERSON_URN: personUrn,
 		LINKEDIN_AUTHOR_URN: authorUrn,
 		LINKEDIN_EXPIRES_AT: expiresAt,
-		LINKEDIN_SCOPE: String(tokenJson.scope || scope),
+		LINKEDIN_SCOPE: grantedScope,
 	};
+	if (personUrn) updates.LINKEDIN_PERSON_URN = personUrn;
 	if (effectiveOrgId) updates.LINKEDIN_ORG_ID = String(effectiveOrgId);
 	if (tokenJson.refresh_token) {
 		updates.LINKEDIN_REFRESH_TOKEN = tokenJson.refresh_token;
@@ -325,7 +338,7 @@ async function runLinkedinAuth({ port = 8789, noOpen = false, orgId = null, pers
 
 	console.log(JSON.stringify({
 		ok: true,
-		name: userJson.name,
+		name: userName,
 		personUrn,
 		authorUrn,
 		orgId: effectiveOrgId,
@@ -434,20 +447,58 @@ async function runCheck() {
 			report.linkedin.expiresAt = env.LINKEDIN_EXPIRES_AT;
 			report.linkedin.daysRemaining = Math.floor(msLeft / 86_400_000);
 		}
+		report.linkedin.authorUrn = resolveLinkedinAuthorUrn(env);
+		report.linkedin.orgId = env.LINKEDIN_ORG_ID || null;
+		report.linkedin.scope = env.LINKEDIN_SCOPE || null;
+		report.linkedin.hasRefreshToken = Boolean(env.LINKEDIN_REFRESH_TOKEN);
+		const hasOpenId = !env.LINKEDIN_SCOPE || /\bopenid\b/.test(env.LINKEDIN_SCOPE);
 		try {
-			const res = await linkedinFetch("https://api.linkedin.com/v2/userinfo", { env, rest: false });
-			const json = await res.json().catch(() => ({}));
-			report.linkedin.status = res.status;
-			if (res.ok && json.sub) {
-				report.linkedin.ok = true;
-				report.linkedin.name = json.name;
-				report.linkedin.personUrn = `urn:li:person:${json.sub}`;
-				report.linkedin.authorUrn = resolveLinkedinAuthorUrn(env);
-				report.linkedin.orgId = env.LINKEDIN_ORG_ID || null;
-				report.linkedin.scope = env.LINKEDIN_SCOPE || null;
-				report.linkedin.hasRefreshToken = Boolean(env.LINKEDIN_REFRESH_TOKEN);
-			} else {
-				report.linkedin.error = json.message || JSON.stringify(json);
+			if (hasOpenId) {
+				const res = await linkedinFetch("https://api.linkedin.com/v2/userinfo", { env, rest: false });
+				const json = await res.json().catch(() => ({}));
+				report.linkedin.status = res.status;
+				if (res.ok && json.sub) {
+					report.linkedin.ok = true;
+					report.linkedin.name = json.name;
+					report.linkedin.personUrn = `urn:li:person:${json.sub}`;
+				} else {
+					report.linkedin.error = json.message || JSON.stringify(json);
+				}
+			} else if (env.LINKEDIN_CLIENT_ID && env.LINKEDIN_CLIENT_SECRET) {
+				const res = await fetch("https://www.linkedin.com/oauth/v2/introspectToken", {
+					method: "POST",
+					headers: { "Content-Type": "application/x-www-form-urlencoded" },
+					body: new URLSearchParams({
+						client_id: env.LINKEDIN_CLIENT_ID,
+						client_secret: env.LINKEDIN_CLIENT_SECRET,
+						token: env.LINKEDIN_ACCESS_TOKEN,
+					}),
+				});
+				const json = await res.json().catch(() => ({}));
+				report.linkedin.status = res.status;
+				if (res.ok && json.active === true) {
+					report.linkedin.ok = true;
+					if (json.scope) report.linkedin.scope = json.scope;
+					if (json.expires_at) {
+						const expMs = Number(json.expires_at) * 1000;
+						report.linkedin.expiresAt = new Date(expMs).toISOString();
+						report.linkedin.daysRemaining = Math.floor((expMs - Date.now()) / 86_400_000);
+					}
+				} else {
+					report.linkedin.error = json.error_description || json.status || JSON.stringify(json);
+				}
+			} else if (report.linkedin.authorUrn) {
+				const res = await linkedinFetch(
+					`https://api.linkedin.com/rest/posts?author=${encodeURIComponent(report.linkedin.authorUrn)}&q=author&count=1`,
+					{ env },
+				);
+				report.linkedin.status = res.status;
+				if (res.ok) {
+					report.linkedin.ok = true;
+				} else {
+					const json = await res.json().catch(() => ({}));
+					report.linkedin.error = json.message || JSON.stringify(json);
+				}
 			}
 		} catch (err) {
 			report.linkedin.error = err instanceof Error ? err.message : String(err);
