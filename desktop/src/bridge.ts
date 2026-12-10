@@ -70,6 +70,8 @@ export interface Prefs {
 	worktreeNudges?: boolean;
 	/** How the sidebar indents rows under folders and agents ("curved" by default for a rounded tree rail, "tree" for a straight rail, or "flush" for flush-left). */
 	sidebarLayout?: SidebarLayout;
+	/** Whether hovering a conversation in the sidebar opens a preview card. Absent: on. */
+	hoverPreviews?: boolean;
 	/** Whether the app downloads a newer release and installs it on a restart or a quit (the desktop app's own; the others leave it out). */
 	autoUpdate?: boolean;
 	/** The theme the window was last drawn in (theme.ts), so that it opens in it; none: pmndre. */

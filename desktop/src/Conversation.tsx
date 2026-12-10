@@ -55,7 +55,7 @@ import { LightboxGalleryProvider, LightboxGroupProvider } from "@/components/ima
 import { ImageAttachment, ImageLightbox, LinkedText, Markdown, MEDIA, type Where } from "./markdown.tsx";
 import { useTick } from "./use-load.ts";
 import { runs, workShown } from "./work-runs.ts";
-import { type Bookmark, isPick, type Item, type OwnerImage, type Part, type QuoteSource, quoteId, type SentQuote, type SentReference, type Steer, store, type Tab, type Tone, useModel, useSignal } from "./model.ts";
+import { type Bookmark, isPick, type Item, type OwnerImage, type Part, PREVIEWS, type QuoteSource, quoteId, type SentQuote, type SentReference, type Steer, store, type Tab, type Tone, useModel, useSignal } from "./model.ts";
 import { SetupCard, SetupScript } from "./setup/engine.tsx";
 import { ago, childKind, clock, count, formatCompactionSummary, formatCompactionTokens, formatCost, oneLine, plural, queuePlace, resetsIn, short, shortcut, speedText, tilde, took } from "./text.ts";
 import { Pulse } from "@/components/pulse";
@@ -312,6 +312,7 @@ function FileAttachment({ name, className }: { name: string; className?: string 
 
 /** The owner's turn (or a task's prompt): a bubble on the owner's side, with the files and pictures it brought. */
 function SentReferenceChip({ reference, onOpen }: { reference: SentReference; onOpen?: (ref: SentReference) => void }) {
+	useModel(PREVIEWS);
 	useModel(store);
 	const liveConv = store.conversations.get(reference.agent)?.find((c) => c.session === reference.session);
 	return (
@@ -320,8 +321,10 @@ function SentReferenceChip({ reference, onOpen }: { reference: SentReference; on
 			title={liveConv ? store.titleOf(reference.agent, reference.session) : reference.title}
 			group={liveConv?.group ?? reference.group}
 			last={liveConv?.last ?? reference.last}
-			preview={store.referencePreview(reference.agent, reference.session)}
-			onPreview={() => void store.loadReferencePreview(reference.agent, reference.session)}
+			preview={store.conversationPreview(reference.agent, reference.session)}
+			attention={store.previewAttention(reference.agent, reference.session)}
+			metadata={store.previewMetadata(reference.agent, reference.session, { hideContextLabel: true })}
+			onPreview={() => void store.loadConversationPreview(reference.agent, reference.session)}
 			onOpen={onOpen ? () => onOpen(reference) : undefined}
 		/>
 	);
@@ -1563,96 +1566,6 @@ function above(tab: Tab): Array<{ key: string; label: string; known: boolean; ti
 }
 
 /**
- * The conversation's title in `ConvHead`: hovering or focusing opens a compact shadcn `HoverCard`
- * with the full opening prompt when it adds unseen content (truncated, multi-line, renamed, or
- * carrying quotes/attachments); clicking always jumps back to it.
- */
-function FirstPromptTitle({ title, prompt, onJump }: { title: string; prompt: Extract<Item, { t: "user" }>; onJump?: () => void }) {
-	const [open, setOpen] = useState(false);
-	const label = useRef<HTMLSpanElement>(null);
-	useTick(60_000, Boolean(open && prompt.at));
-	const body = prompt.text.trim();
-	const hasMedia = Boolean(prompt.images?.length || prompt.files?.length || prompt.references?.length);
-	const hasContent = Boolean(body || hasMedia || prompt.quotes?.length);
-	const hasExtra = Boolean(hasMedia || prompt.quotes?.length || body !== title);
-	const onOpenChange = (next: boolean) => {
-		if (!next) return setOpen(false);
-		if (!hasContent) return;
-		const truncated = label.current ? label.current.scrollWidth > label.current.clientWidth + 1 : false;
-		if (hasExtra || truncated) setOpen(true);
-	};
-	return (
-		<HoverCard open={open} onOpenChange={onOpenChange}>
-			<HoverCardTrigger
-				delay={120}
-				closeDelay={150}
-				render={
-					<Button
-						variant="ghost"
-						size="xs"
-						data-slot="breadcrumb-page"
-						aria-current="page"
-						className="min-w-0 max-w-full shrink font-normal text-foreground"
-						onClick={onJump ? () => {
-							setOpen(false);
-							onJump();
-						} : undefined}
-					/>
-				}
-			>
-				<span ref={label} className="truncate">{title}</span>
-			</HoverCardTrigger>
-			<HoverCardContent align="start" data-slot="first-prompt-card" className="flex w-96 max-w-[calc(100vw-2rem)] flex-col gap-2.5 p-3">
-				<div className="flex items-center justify-between gap-2 text-xs">
-					<span className="font-medium text-foreground">First prompt</span>
-					{prompt.at ? (
-						<time dateTime={new Date(prompt.at).toISOString()} title={new Date(prompt.at).toLocaleString()} className="shrink-0 text-muted-foreground tabular-nums">
-							{ago(prompt.at)}
-						</time>
-					) : null}
-				</div>
-				<Separator />
-				{body || prompt.quotes?.length ? (
-					<ScrollArea className="flex max-h-60 min-h-0 min-w-0 flex-col *:data-[slot=scroll-area-viewport]:scroll-fade">
-						<ScrollContent>
-							<blockquote className="flex flex-col gap-2 border-s-2 border-border ps-3 text-xs leading-relaxed text-muted-foreground italic select-text">
-								{prompt.quotes?.length ? (
-									<div className="flex flex-col gap-1.5">
-										{prompt.quotes.map((q, i) => (
-											<p key={i} className="border-s-2 border-border ps-2 whitespace-pre-wrap break-words text-muted-foreground/80">
-												{q.text}
-											</p>
-										))}
-									</div>
-								) : null}
-								{body ? <p className="whitespace-pre-wrap break-words">{body}</p> : null}
-							</blockquote>
-						</ScrollContent>
-					</ScrollArea>
-				) : null}
-				{hasMedia ? (
-					<AttachmentGroup className="gap-2 py-0" tabIndex={0} role="group" aria-label="Attached files">
-						{prompt.images?.map((img, i) => (
-							<Attachment key={`img:${i}`} size="xs" className="max-w-44">
-								<AttachmentMedia variant="image">
-									<img src={img.url} alt={img.name} draggable={false} />
-								</AttachmentMedia>
-								<AttachmentContent>
-									<AttachmentTitle>{img.name}</AttachmentTitle>
-								</AttachmentContent>
-							</Attachment>
-						))}
-						{prompt.files?.map((file, i) => (
-							<FileAttachment key={`file:${i}`} name={file} className="max-w-44" />
-						))}
-					</AttachmentGroup>
-				) : null}
-			</HoverCardContent>
-		</HoverCard>
-	);
-}
-
-/**
  * What a conversation is, in one line at its top, as a path from general to specific: its group (if
  * any), what it branched from, and which conversation or task it is; plus bookmarks and context
  * usage on the right. Whose it is, its tab says; where it works, the composer footer bar says.
@@ -1697,7 +1610,16 @@ function ConvHead({ tab, firstPrompt, onJumpToFirstPrompt }: { tab: Tab; firstPr
 							// Not known yet: a bar in its place, at the line's height, as in the sidebar and the tabs.
 							<Skeleton data-slot="title-skeleton" className="h-3 w-28" />
 						) : chat && firstPrompt ? (
-							<FirstPromptTitle title={title} prompt={firstPrompt} onJump={onJumpToFirstPrompt} />
+							<Button
+								variant="ghost"
+								size="xs"
+								data-slot="breadcrumb-page"
+								aria-current="page"
+								className="min-w-0 max-w-full shrink font-normal text-foreground"
+								onClick={onJumpToFirstPrompt}
+							>
+								<span className="truncate">{title}</span>
+							</Button>
 						) : (
 							<BreadcrumbPage className="truncate">{title}</BreadcrumbPage>
 						)}

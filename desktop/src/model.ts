@@ -25,6 +25,7 @@ import { applyAppearance, applyLook, cleanLook, type ThemeEntry } from "./theme.
 import { agentSectionKey, clampSectionColor, groupSectionKey } from "./section-colors.ts";
 import * as dock from "./dock.ts";
 import { isWorkingBackground, STANDING_WEIGHT, type Standing } from "./standing.ts";
+import { buildPreviewAttention, buildPreviewFromHistory, buildPreviewFromTab, buildPreviewMetadata, type ConversationPreviewData, type PreviewAttentionItem, type PreviewMetadata } from "./conversation-preview.ts";
 import { activity, activityFirst, type AgentBody, agentBody, agentOrder, compareBy, DEFAULT_SORT, defaultGroupBy, formatGroupBy, formatSort, normalizeSortBy, parseSort, sameSort, type Sort, type SortBy, standingWeight, toggleSortByIn, conversationKey, isPinned, type AutomationLists, type AutomationSection, automationSections, type ConversationNode, conversationTree, DEFAULT_LENS, LENSES, type Entry, FILTERS, type Filter, type FolderView, folderView, freshLensViews, GROUP_BY, type GroupBy, groupByOf, groupBysOf, inScope, isLens, type Lens, type LensView, matchesAutomation, matchesWorkItem, mostStanding, normalizeGroupBy, parseGroupBy, passes, projectKey, revealSectionKeys, sameGroupBy, toggleGroupByIn, toggledIn, viewKey, viewKeyAgent, viewKeyLens, WOKE_SHOWN, wokeTargets, woken, type WorkLists, type WorkSection, workSections } from "./lenses.ts";
 import { multiWorktreePicker, singleWorktreePicker, WORKTREE_COMMIT_PROMPT, type WorktreeAction, worktreeSafeToDiscard } from "./worktree-actions.ts";
 
@@ -72,6 +73,9 @@ export const WORK = new Model();
 
 /** Says that a file on disk may have changed (a tool call ended, window focused, a file saved). */
 export const DISK = new Model();
+
+/** Narrow signal for cached conversation previews (hover cards, reference chips) so loading a preview never re-renders the whole app. */
+export const PREVIEWS = new Model();
 
 /** Draw again whenever the model says it changed. */
 export function useModel<T extends Model>(model: T): T {
@@ -181,13 +185,6 @@ export interface Attachment {
 export const attachmentMention = (name: string): string => (/\s/.test(name) ? `@"${name}"` : `@${name}`);
 
 export type { Bookmark, QuoteSource, SentQuote, SentReference };
-
-export interface ReferencePreview {
-	loading?: boolean;
-	text?: string;
-	last?: number;
-	missing?: boolean;
-}
 
 export interface ReferenceCandidate {
 	agent: string;
@@ -739,7 +736,7 @@ export class Store extends Model {
 	private lostConnection = false;
 	/** Tabs whose connection dropped again while a catch-up was already in flight, so one more catch-up runs when it finishes. */
 	private catchUpAgain = new Set<Tab>();
-	prefs: Prefs = { keepRunning: false, hosts: [], notify: true, updates: true, questionCards: true, worktreeByDefault: true, worktreeNudges: true, sidebarLayout: "curved" };
+	prefs: Prefs = { keepRunning: false, hosts: [], notify: true, updates: true, questionCards: true, worktreeByDefault: true, worktreeNudges: true, sidebarLayout: "curved", hoverPreviews: false };
 	/** The themes in the themes folder of pine's home, and the one in force (`ui.theme`, pmndre when none is chosen). */
 	themes: ThemeEntry[] = [];
 	/** Whether `refreshThemes` has answered once, read or not: Settings draws skeletons until then. */
@@ -928,10 +925,11 @@ export class Store extends Model {
 	opened = false;
 	/** Unsent composer drafts and stashes, kept per environment (`host ?? ""`) then conversation key (`agent:session`). */
 	private drafts = new Map<string, Map<string, KeptDraft>>();
-	private referencePreviews = new Map<string, ReferencePreview>();
-	private referencePreviewPending = new Set<string>();
 	private ephemeralMeta = new Map<string, { origin?: string; last: number; tasks: number }>();
 	private ephemeralOriginPending = new Set<string>();
+	/** Cached full conversation previews for sidebar HoverCard and inline ConversationChip. */
+	private conversationPreviews = new Map<string, ConversationPreviewData>();
+	private conversationPreviewPending = new Set<string>();
 	/** Per-environment sidebar configurations (`host ?? ""` -> `EnvSidebar`), kept across environment switches. */
 	private envSidebars = new Map<string, EnvSidebar>();
 	/** The environment key (`host ?? ""`) currently loaded into this store, once initialized. */
@@ -1811,10 +1809,11 @@ export class Store extends Model {
 		this.updateWhenDone = false;
 		this.said = [];
 		this.titles = new Map();
-		this.referencePreviews.clear();
-		this.referencePreviewPending.clear();
 		this.ephemeralMeta.clear();
 		this.ephemeralOriginPending.clear();
+		this.conversationPreviews.clear();
+		this.conversationPreviewPending.clear();
+		PREVIEWS.touch();
 		this.titled = false;
 		this.themesRead = false;
 		this.browserChecked = false;
@@ -5256,50 +5255,43 @@ export class Store extends Model {
 		return out;
 	}
 
-	referencePreview(agent: string, session: string): ReferencePreview | undefined {
-		return this.referencePreviews.get(`${agent}:${session}`);
+	/** Current preview data for `(agent, session)`: prefers live open tab, falls back to lazy cache. */
+	conversationPreview(agent: string, session: string): ConversationPreviewData | undefined {
+		const tab = this.tabs.find((t) => t.kind === "chat" && t.agent === agent && t.session === session && t.loaded);
+		if (tab) {
+			const conv = this.conversations.get(tab.agent)?.find((c) => c.session === tab.session);
+			return buildPreviewFromTab(tab, this.openQuestions(tab)?.asked, conv?.last);
+		}
+		return this.conversationPreviews.get(`${agent}:${session}`);
 	}
 
-	async loadReferencePreview(agent: string, session: string): Promise<ReferencePreview> {
+	/** Lazily fetches and caches transcript preview data for `(agent, session)` (no-op if open tab or already cached). */
+	async loadConversationPreview(agent: string, session: string): Promise<ConversationPreviewData> {
 		const key = `${agent}:${session}`;
-		const cached = this.referencePreviews.get(key);
-		if (cached && !cached.loading) return cached;
-		if (this.referencePreviewPending.has(key)) return cached ?? { loading: true };
-		this.referencePreviewPending.add(key);
-		this.referencePreviews.set(key, { loading: true });
-		this.touch();
+		const existing = this.conversationPreview(agent, session);
+		if (existing && !existing.loading) return existing;
+		if (this.conversationPreviewPending.has(key)) return existing ?? { loading: true, messages: [], totalMessages: 0 };
+		this.conversationPreviewPending.add(key);
+		this.conversationPreviews.set(key, { loading: true, messages: [], totalMessages: 0 });
 		try {
-			const tasks = await api.history(agent, session, 6);
+			const tasks = await api.history(agent, session, 60);
 			const conv = this.conversations.get(agent)?.find((c) => c.session === session);
-			let text: string | undefined;
-			let last: number | undefined = conv?.last;
-			for (const t of tasks) {
-				if (!isConversationTurn(t)) continue;
-				const res = typeof t.result === "string" && t.result.trim() && !t.result.startsWith("steered into task #") ? t.result.trim() : "";
-				if (res) {
-					text = short(oneLine(res), 220);
-					last = t.finished ?? t.created ?? last;
-					break;
-				}
-				const saidText = stripReferencesNote(ownerSaid(t)).replace(/\n\n\[(?:your owner points at|files attached by your owner,)[\s\S]*$/m, "").trim();
-				if (saidText) {
-					text = short(oneLine(saidText), 220);
-					last = t.created ?? last;
-					break;
-				}
-			}
-			const preview: ReferencePreview = !conv && !tasks.length ? { missing: true } : { ...(text ? { text } : {}), ...(last !== undefined ? { last } : {}) };
-			this.referencePreviews.set(key, preview);
-			this.touch();
+			const hasRunning = tasks.some((t) => isConversationTurn(t) && t.status === "running");
+			const liveRes = hasRunning ? await api.live(agent, session).catch(() => undefined) : undefined;
+			const preview = buildPreviewFromHistory(tasks, conv, liveRes?.events);
+			this.conversationPreviews.set(key, preview);
+			PREVIEWS.touch();
 			return preview;
 		} catch {
 			const conv = this.conversations.get(agent)?.find((c) => c.session === session);
-			const preview: ReferencePreview = conv ? { ...(conv.last ? { last: conv.last } : {}) } : { missing: true };
-			this.referencePreviews.set(key, preview);
-			this.touch();
-			return preview;
+			const fallback: ConversationPreviewData = conv
+				? { messages: [], totalMessages: 0, ...(conv.last ? { last: conv.last } : {}) }
+				: { missing: true, messages: [], totalMessages: 0 };
+			this.conversationPreviews.set(key, fallback);
+			PREVIEWS.touch();
+			return fallback;
 		} finally {
-			this.referencePreviewPending.delete(key);
+			this.conversationPreviewPending.delete(key);
 		}
 	}
 
@@ -5356,6 +5348,38 @@ export class Store extends Model {
 				this.ephemeralOriginPending.delete(key);
 			}
 		})();
+	}
+
+	/** Live + cached attention items for `(agent, session)`, sorted highest-priority first. */
+	previewAttention(agent: string, session: string): PreviewAttentionItem[] {
+		const key = `${agent}:${session}`;
+		const preview = this.conversationPreview(agent, session);
+		const tab = this.tabs.find((t) => t.kind === "chat" && t.agent === agent && t.session === session);
+		return buildPreviewAttention({
+			key,
+			tab,
+			preview,
+			questions: tab ? this.openQuestions(tab)?.asked : preview?.openQuestions,
+			endedFailed: this.ended.get(key) === "failed",
+			busy: (this.busy.get(key)?.size ?? 0) > 0 || Boolean(tab?.busy),
+			busySince: this.busySince.get(key) ?? tab?.startedAt,
+			subtasks: this.subtasksOf(agent, session),
+		});
+	}
+
+	/** Compact non-redundant footer metadata for `(agent, session)`. */
+	previewMetadata(agent: string, session: string, opts?: { hideContextLabel?: boolean }): PreviewMetadata {
+		const conv = this.conversations.get(agent)?.find((c) => c.session === session);
+		const tab = this.tabs.find((t) => t.kind === "chat" && t.agent === agent && t.session === session);
+		const worktree = conv?.worktree ?? tab?.worktree;
+		const folder = conv?.folder ?? tab?.folder;
+		const git = worktree ? this.worktreeGit(agent, session) : folder ? this.folderGit(folder) : undefined;
+		const preview = this.conversationPreview(agent, session);
+		const messageCount = preview && !preview.loading && !preview.missing ? preview.totalMessages : undefined;
+		const effectiveConv: Conversation | undefined =
+			conv ?? (tab ? { session, tasks: 0, last: 0, pinned: false, open: true, worktree: tab.worktree, folder: tab.folder, model: tab.model } : undefined);
+		const defaultModel = this.agent(agent)?.model;
+		return buildPreviewMetadata({ conv: effectiveConv, git, defaultModel, messageCount, hideContextLabel: opts?.hideContextLabel });
 	}
 
 	private dragTimer?: number;
@@ -7375,6 +7399,7 @@ export class Store extends Model {
 			conv.session = done.session;
 			conv.name = done.name;
 		}
+		if (this.conversationPreviews.delete(`${agent}:${session}`)) PREVIEWS.touch();
 		this.saveTabs();
 		this.touch();
 		void this.refreshConversations(agent);
@@ -7429,6 +7454,7 @@ export class Store extends Model {
 			this.taints.delete(key);
 			this.sessionModes.delete(key);
 			this.placed.delete(key);
+			if (this.conversationPreviews.delete(key)) PREVIEWS.touch();
 			this.selected.delete(conversationKey(agent, session));
 			const list = this.conversations.get(agent);
 			if (list) this.conversations.set(agent, list.filter((c) => c.session !== session));
@@ -7620,6 +7646,20 @@ export class Store extends Model {
 		this.prefs = { ...this.prefs, sidebarLayout };
 		this.touch();
 		this.prefs = await bridge.prefs({ sidebarLayout }).catch(() => this.prefs);
+		this.touch();
+	}
+
+	/** Whether hovering a conversation in the sidebar opens a preview card (Settings > General and the sidebar view menu). */
+	get hoverPreviews(): boolean {
+		return this.prefs.hoverPreviews === true;
+	}
+
+	/** Toggle sidebar hover previews, keeping Settings and the view menu in sync. */
+	async setHoverPreviews(hoverPreviews: boolean): Promise<void> {
+		if (this.hoverPreviews === hoverPreviews) return;
+		this.prefs = { ...this.prefs, hoverPreviews };
+		this.touch();
+		this.prefs = await bridge.prefs({ hoverPreviews }).catch(() => this.prefs);
 		this.touch();
 	}
 
@@ -8365,6 +8405,7 @@ export class Store extends Model {
 		if (isConversationTurn(p) && typeof p.agent === "string" && typeof p.session === "string" && typeof p.task === "number") {
 			const key = `${p.agent}:${p.session}`;
 			if (kind === "started") {
+				if (this.conversationPreviews.delete(key)) PREVIEWS.touch();
 				if (!this.busy.has(key)) this.busy.set(key, new Set());
 				this.busy.get(key)!.add(p.task);
 				if (!this.busySince.has(key)) this.busySince.set(key, typeof p.started === "number" ? p.started : e.ts || Date.now());
@@ -8377,7 +8418,7 @@ export class Store extends Model {
 				}
 				this.dirty.add(this);
 			} else if (kind === "done" || kind === "failed") {
-				this.referencePreviews.delete(key);
+				if (this.conversationPreviews.delete(key)) PREVIEWS.touch();
 				for (const [bKey, tasks] of this.busy) {
 					tasks.delete(p.task);
 					if (!tasks.size) {

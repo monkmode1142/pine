@@ -8,11 +8,17 @@ type Story = StoryObj<typeof meta>;
 
 const ref = { agent: "dev", session: "4f2a91", title: "Stripe checkout", group: "covrflow", last: Date.now() - 2 * 86_400_000 };
 
+const samplePreview = {
+	totalMessages: 1,
+	last: ref.last,
+	messages: [{ id: "a1", role: "assistant" as const, text: "Done: checkout session created server-side, webhook verifies signature, tests pass." }],
+};
+
 /** In the composer: with remove button and click-to-open. */
 export const InComposer: Story = {
 	args: {
 		reference: ref,
-		preview: { text: "Done: checkout session created server-side, webhook verifies signature, tests pass.", last: ref.last },
+		preview: samplePreview,
 		onOpen: fn(),
 		onRemove: fn(),
 	},
@@ -22,7 +28,7 @@ export const InComposer: Story = {
 export const Sent: Story = {
 	args: {
 		reference: ref,
-		preview: { text: "Done: checkout session created server-side, webhook verifies signature, tests pass.", last: ref.last },
+		preview: samplePreview,
 		onOpen: fn(),
 	},
 };
@@ -33,5 +39,22 @@ export const NoGroup: Story = {
 		reference: { agent: "finance", session: "main", title: "Q4 tax planning" },
 		onOpen: fn(),
 		onRemove: fn(),
+	},
+};
+
+/** Full unified ConversationPreview inside ConversationChip hover card. */
+export const FullPreview: Story = {
+	args: {
+		reference: ref,
+		preview: {
+			totalMessages: 8,
+			last: ref.last,
+			messages: [
+				{ id: "u1", role: "owner", text: "Wire up Stripe Checkout with webhook signature verification." },
+				{ id: "a1", role: "assistant", text: "Done: checkout session created server-side, webhook verifies signature, tests pass." },
+			],
+		},
+		metadata: { branch: "pine/stripe-checkout", pr: { number: 42, state: "open", ci: "pass" }, messageCount: 8 },
+		onOpen: fn(),
 	},
 };

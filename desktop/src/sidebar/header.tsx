@@ -11,7 +11,7 @@ import { ActivityRow, type CallingAgent } from "@/components/activity-row";
 import { AgentAvatar } from "@/components/agent-avatar";
 import { AgentAvatarPicker, AgentNameInput } from "@/components/agent-identity";
 import { AgentPicker } from "@/components/agent-picker";
-import { HoverTooltip } from "@/components/hover-tooltip";
+import { HoverTooltip, useCanHover } from "@/components/hover-tooltip";
 import { LensBar } from "@/components/lens-bar";
 import { contextMenu } from "@/components/page-menu";
 import { SubscriptionPill } from "@/components/subscription-pill";
@@ -82,6 +82,7 @@ export function LensHeader() {
  */
 function LensToolbar() {
 	const s = store;
+	const canHover = useCanHover();
 	const { setOpenMobile } = useSidebar();
 	const [picking, setPicking] = useState(false);
 	const box = useRef<HTMLDivElement>(null);
@@ -196,6 +197,7 @@ function LensToolbar() {
 					count={counts}
 					onToggle={(f) => s.toggleLensFilter(f)}
 					layout={lens === "all" ? { options: SIDEBAR_LAYOUTS, value: s.sidebarLayout, onChange: (next) => void s.setSidebarLayout(next) } : undefined}
+					hoverPreviews={lens === "all" && canHover ? { checked: s.hoverPreviews, onChange: (next) => void s.setHoverPreviews(next) } : undefined}
 					atDefault={atDefault}
 					onReset={() => s.resetView()}
 					disabled={empty && unfilteredEmpty && atDefault}

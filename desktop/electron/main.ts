@@ -108,6 +108,8 @@ interface Prefs {
 	worktreeNudges: boolean;
 	/** How the sidebar indents rows under folders and agents (Settings > General and the sidebar view menu). */
 	sidebarLayout: "curved" | "tree" | "flush";
+	/** Whether hovering a conversation in the sidebar opens a preview card (Settings > General and the sidebar view menu). */
+	hoverPreviews: boolean;
 	/** Whether GitHub is asked for a newer app when this one starts. */
 	updates: boolean;
 	/** Whether a newer app is downloaded and installed when the app restarts or quits; off: the owner gets the link to its page. */
@@ -133,7 +135,7 @@ interface Prefs {
 }
 
 const prefsFile = () => path.join(app.getPath("userData"), "prefs.json");
-let prefs: Prefs = { keepRunning: false, hosts: [], notify: true, questionCards: true, worktreeByDefault: true, worktreeNudges: true, sidebarLayout: "curved", updates: true, autoUpdate: true, commandTried: false, appearance: defaultAppearance(process.platform), access: readAccessPrefs(undefined) };
+let prefs: Prefs = { keepRunning: false, hosts: [], notify: true, questionCards: true, worktreeByDefault: true, worktreeNudges: true, sidebarLayout: "curved", hoverPreviews: false, updates: true, autoUpdate: true, commandTried: false, appearance: defaultAppearance(process.platform), access: readAccessPrefs(undefined) };
 
 /** Preferences shape exposed to renderer pages (omits main-process window geometry and snapshots). */
 const publicPrefs = () => ({ ...prefs, bounds: undefined, layout: undefined, envSidebars: undefined, windows: undefined });
@@ -175,6 +177,7 @@ function loadPrefs(): void {
 			worktreeByDefault: raw.worktreeByDefault !== false,
 			worktreeNudges: raw.worktreeNudges !== false,
 			sidebarLayout: raw.sidebarLayout === "tree" || raw.sidebarLayout === "flush" ? raw.sidebarLayout : "curved",
+			hoverPreviews: raw.hoverPreviews === true,
 			updates: raw.updates !== false,
 			autoUpdate: raw.autoUpdate !== false,
 			commandTried: raw.commandTried === true,
@@ -1841,6 +1844,10 @@ function wire(): void {
 		}
 		if (change.sidebarLayout === "curved" || change.sidebarLayout === "tree" || change.sidebarLayout === "flush") {
 			prefs.sidebarLayout = change.sidebarLayout;
+			globalChanged = true;
+		}
+		if (typeof change.hoverPreviews === "boolean") {
+			prefs.hoverPreviews = change.hoverPreviews;
 			globalChanged = true;
 		}
 		if (typeof change.updates === "boolean") {

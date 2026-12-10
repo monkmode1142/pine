@@ -3,6 +3,39 @@ import type { Stats, UndoResult } from "./api.ts";
 
 export const short = (text: string, n: number) => (text.length > n ? `${text.slice(0, n - 1)}…` : text);
 export const oneLine = (text: string) => text.replace(/\s+/g, " ").trim();
+
+/**
+ * Strips common Markdown syntax into plain flowing text for short previews (hover cards).
+ * Preserves literal underscores inside identifiers (`foo_bar`) and JSX/generic angle brackets.
+ */
+export function stripMarkdown(text: string): string {
+	// Previews clamp to a few lines; bound input so huge transcripts stay O(1).
+	let s = (text.length > 2000 ? text.slice(0, 2000) : text).replace(/\r\n?/g, "\n");
+	s = s
+		.replace(/^[ \t]*(?:`{3,}|~{3,})[^\n]*$/gm, "")
+		.replace(/<\/?(?:details|summary)\b[^>]*>/gi, " ")
+		.replace(/!\[([^\]]*)\]\([^)\s]+(?:\s+"[^"]*")?\)/g, "$1")
+		.replace(/\[([^\]]+)\]\([^)\s]+(?:\s+"[^"]*")?\)/g, "$1")
+		.replace(/\[([^\]]+)\]\[[^\]]*\]/g, "$1")
+		.replace(/^[ \t]*\[[^\]]+\]:[ \t]+\S+.*$/gm, "")
+		.replace(/``([^`]+)``/g, "$1")
+		.replace(/`([^`\n]+)`/g, "$1")
+		.replace(/^[ \t]*(?:[-*_][ \t]*){3,}$/gm, "")
+		.replace(/^[ \t]*\|?(?:[ \t]*:?-{3,}:?[ \t]*\|)+[ \t]*:?-{3,}:?[ \t]*\|?[ \t]*$/gm, "")
+		.replace(/^[ \t]*\|(.+)\|[ \t]*$/gm, "$1")
+		.replace(/[ \t]+\|[ \t]+/g, " ")
+		.replace(/^[ \t]*#{1,6}[ \t]+/gm, "")
+		.replace(/^(?:[ \t]*>[ \t]?)+(?:\[![A-Z]+\][ \t]*)?/gm, "")
+		.replace(/^[ \t]*(?:[-*+]|\d+\.)[ \t]+(?:\[[ xX]\][ \t]+)?/gm, "");
+	for (let i = 0; i < 2; i++) {
+		s = s
+			.replace(/(\*\*|__)(?=\S)(.+?)(?<=\S)\1/g, "$2")
+			.replace(/~~(?=\S)(.+?)(?<=\S)~~/g, "$1")
+			.replace(/(?<!\*)\*(?=\S)([^*\n]+?)(?<=\S)\*(?!\*)/g, "$1")
+			.replace(/(?<![\p{L}\p{N}_])_(?=\S)([^_\n]+?)(?<=\S)_(?![\p{L}\p{N}_])/gu, "$1");
+	}
+	return s.replace(/\\([\\`*_{}[\]()#+\-.!~|>$])/g, "$1").replace(/\s+/g, " ").trim();
+}
 export const errText = (e: unknown) => (e instanceof Error ? e.message : String(e)).replace(/^Error invoking remote method '[^']+': (?:Error: )?/, "");
 /**
  * A line a program printed, added to the lines kept of it. A download's progress comes as a line for every

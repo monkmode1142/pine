@@ -24,11 +24,31 @@ import { cn } from "@/lib/utils";
 import { api } from "./api.ts";
 import { bridge } from "./bridge.ts";
 import { COMMANDS, runSlash } from "./commands.ts";
-import { type Attachment, attachmentMention, type SentReference, store, type Tab, useModel, useSignal } from "./model.ts";
+import { type Attachment, attachmentMention, PREVIEWS, type SentReference, store, type Tab, useModel, useSignal } from "./model.ts";
 import { heldDrag, takeDrag } from "./sidebar/drag.ts";
 import { enterInsertsNewline, shortcut, size, submitsOnEnter } from "./text.ts";
 import { isUntrustedSession } from "../../src/references.ts";
 import { activeSkillsFor, ghostSuggestion, isSkillInvocation, isSkillSubmenu, searchSkillsForSlash, skillCommandEntry, slashTokenAt, suggestSkills } from "../../src/skill-suggest.ts";
+
+/** Narrow wrapper so loading a referenced conversation's preview only re-renders this chip, not the whole composer. */
+function ComposerReferenceChip({ reference, onOpen, onRemove }: { reference: SentReference; onOpen: () => void; onRemove: () => void }) {
+	useModel(PREVIEWS);
+	const liveConv = store.conversations.get(reference.agent)?.find((c) => c.session === reference.session);
+	return (
+		<ConversationChip
+			reference={reference}
+			title={liveConv ? store.titleOf(reference.agent, reference.session) : reference.title}
+			group={liveConv?.group ?? reference.group}
+			last={liveConv?.last ?? reference.last}
+			preview={store.conversationPreview(reference.agent, reference.session)}
+			attention={store.previewAttention(reference.agent, reference.session)}
+			metadata={store.previewMetadata(reference.agent, reference.session, { hideContextLabel: true })}
+			onPreview={() => void store.loadConversationPreview(reference.agent, reference.session)}
+			onOpen={onOpen}
+			onRemove={onRemove}
+		/>
+	);
+}
 
 const MAX_FILE = 20 * 1024 * 1024;
 const MAX_FILES = 10;
@@ -822,22 +842,14 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 									}}
 								/>
 							))}
-							{tab.references.map((ref) => {
-								const liveConv = store.conversations.get(ref.agent)?.find((c) => c.session === ref.session);
-								return (
-									<ConversationChip
-										key={`ref:${ref.agent}:${ref.session}`}
-										reference={ref}
-										title={liveConv ? store.titleOf(ref.agent, ref.session) : ref.title}
-										group={liveConv?.group ?? ref.group}
-										last={liveConv?.last ?? ref.last}
-										preview={store.referencePreview(ref.agent, ref.session)}
-										onPreview={() => void store.loadReferencePreview(ref.agent, ref.session)}
-										onOpen={() => void store.openTab(ref.agent, ref.session)}
-										onRemove={() => tab.removeReference(ref.agent, ref.session)}
-									/>
-								);
-							})}
+							{tab.references.map((ref) => (
+								<ComposerReferenceChip
+									key={`ref:${ref.agent}:${ref.session}`}
+									reference={ref}
+									onOpen={() => void store.openTab(ref.agent, ref.session)}
+									onRemove={() => tab.removeReference(ref.agent, ref.session)}
+								/>
+							))}
 							{tab.attachments.map((f, i) => {
 								const token = attachmentMention(f.name);
 								const Kind = fileIconOf(f.name);

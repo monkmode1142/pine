@@ -37,7 +37,8 @@ import { PublishDialog } from "./PublishDialog.tsx";
 import { newApp, shortcut, tilde, until } from "./text.ts";
 import { onPick } from "./lists.tsx";
 import { Logo } from "@/components/logo";
-import { HoverTooltip } from "@/components/hover-tooltip";
+import { ConversationPreviewHoverHost } from "@/components/conversation-preview";
+import { HoverTooltip, useCanHover } from "@/components/hover-tooltip";
 import { TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { AgentAvatar } from "@/components/agent-avatar";
 import { ActivityRow } from "@/components/activity-row";
@@ -652,6 +653,7 @@ function TabFace({ item }: { item: string }) {
 /** `end`: a tab is dragged over the end of the row, and the last tab draws the line where it would land. */
 function DockTab({ item, row, index, end }: { item: string; row: string[]; index: number; end?: boolean }) {
 	const s = store;
+	const canHover = useCanHover();
 	const tab = s.tabOf(item);
 	useModel(tab ?? s);
 	const pane = paneOf(item);
@@ -678,6 +680,7 @@ function DockTab({ item, row, index, end }: { item: string; row: string[]; index
 		s.closeTabs(action, tab);
 	};
 	const splits = !s.sheets && (holder?.items.length ?? 0) > 1;
+	const hoverPreview = tab?.kind === "chat" && canHover;
 	// The least width is what the tab holds besides its name (the avatar, the gaps, the close button) and a few letters of the
 	// name: narrower, what does not shrink spills over the next tab. Past that, the row scrolls.
 	// The stock tab, drawn as a div: it holds a button of its own (close), which a button cannot.
@@ -699,6 +702,7 @@ function DockTab({ item, row, index, end }: { item: string; row: string[]; index
 					data-slot={pane ? "pane-tab" : "tab"}
 					data-pane={pane}
 					data-for={pane === "code" && s.codeTab ? `${s.codeTab.agent}:${s.codeTab.session}` : undefined}
+					data-preview-trigger={tab?.kind === "chat" ? "tab" : undefined}
 					data-agent={tab?.kind === "chat" ? tab.agent : undefined}
 					data-session={tab?.kind === "chat" ? tab.session : undefined}
 					data-kind={tab?.kind}
@@ -733,7 +737,7 @@ function DockTab({ item, row, index, end }: { item: string; row: string[]; index
 					}}
 					onClick={() => s.front(item)}
 					onAuxClick={(e) => e.button === 1 && close()}
-					title={tab ? (tab.kind === "chat" ? `${tab.agent} · ${s.titleOf(tab.agent, tab.session)}${tab.folder ? ` · ${tab.folder}` : ""}` : tab.kind === "task" ? `task #${tab.task}` : tab.kind) : pane === "code" ? "Code panel: files, changes, output, terminal, browser and design for the most recent conversation" : "View: all of pine at a glance"}
+					title={hoverPreview ? undefined : tab ? (tab.kind === "chat" ? `${tab.agent} · ${s.titleOf(tab.agent, tab.session)}${tab.folder ? ` · ${tab.folder}` : ""}` : tab.kind === "task" ? `task #${tab.task}` : tab.kind) : pane === "code" ? "Code panel: files, changes, output, terminal, browser and design for the most recent conversation" : "View: all of pine at a glance"}
 				>
 					<TabFace item={item} />
 					{kept ? <StarIcon className="text-warn" /> : null}
@@ -1582,6 +1586,7 @@ export function App() {
 			{s.newAgent ? <NewAgent close={() => ((s.newAgent = false), s.touch())} made={(id) => ((s.newAgent = false), s.touch(), void s.openTab(id, "main"))} /> : null}
 			{s.palette ? <Palette /> : null}
 			<Asking />
+			<ConversationPreviewHoverHost />
 			{help ? <Help close={() => setHelp(false)} /> : null}
 		</div>
 	);

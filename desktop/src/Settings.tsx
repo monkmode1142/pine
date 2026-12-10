@@ -579,6 +579,13 @@ function General() {
 							/>
 						</Control>
 					</Field>
+					<Field orientation="horizontal" data-find="hover-previews">
+						<FieldContent>
+							<FieldLabel htmlFor={`${field}-hover-previews`}>Show sidebar previews on hover</FieldLabel>
+							<FieldDescription>When on, hovering a conversation in the sidebar opens a preview card with recent messages and live status. Open chat tabs always show a preview on hover.</FieldDescription>
+						</FieldContent>
+						<Switch id={`${field}-hover-previews`} checked={s.hoverPreviews} onCheckedChange={(hoverPreviews) => void setPref({ hoverPreviews })} />
+					</Field>
 					{toolCalls ? <SettingRow s={toolCalls} reload={settings.reload} /> : null}
 					<Field orientation="horizontal" data-find="question-cards">
 						<FieldContent>

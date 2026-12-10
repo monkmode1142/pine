@@ -29,6 +29,11 @@ function subscribeHover(cb: () => void): () => void {
 const getHover = () => mql()?.matches ?? false;
 const getServerHover = () => false;
 
+/** Whether the device's primary pointer can hover (mouse/trackpad, not touch). Shares one app-wide listener. */
+export function useCanHover(): boolean {
+	return useSyncExternalStore(subscribeHover, getHover, getServerHover);
+}
+
 /**
  * The stock tooltip, on a device whose primary pointer hovers and nowhere else. Base UI opens a
  * tooltip on hover only for a mouse, but also on a focus the browser counts as visible, and a phone's
@@ -37,6 +42,6 @@ const getServerHover = () => false;
  * button's label, and gets no tooltip.
  */
 export function HoverTooltip({ disabled, ...props }: ComponentProps<typeof Tooltip>) {
-	const hover = useSyncExternalStore(subscribeHover, getHover, getServerHover);
+	const hover = useCanHover();
 	return <Tooltip disabled={disabled || !hover} {...props} />;
 }

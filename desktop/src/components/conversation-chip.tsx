@@ -1,12 +1,13 @@
 import { MessageSquareIcon, XIcon } from "lucide-react";
 import type { MouseEvent } from "react";
-import { HoverTooltip } from "@/components/hover-tooltip";
+import { ConversationPreview, PREVIEW_POPOVER_CLASS } from "@/components/conversation-preview";
+import { HoverTooltip, useCanHover } from "@/components/hover-tooltip";
 import { Attachment, AttachmentAction, AttachmentActions, AttachmentContent, AttachmentDescription, AttachmentMedia, AttachmentTitle, AttachmentTrigger } from "@/components/ui/attachment";
 import { HoverCard, HoverCardContent, HoverCardTrigger } from "@/components/ui/hover-card";
-import { Skeleton } from "@/components/ui/skeleton";
 import { TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
-import type { ReferencePreview, SentReference } from "../model.ts";
+import type { ConversationPreviewData, PreviewAttentionItem, PreviewMetadata } from "../conversation-preview.ts";
+import type { SentReference } from "../model.ts";
 import { ago } from "../text.ts";
 
 export interface ConversationChipProps {
@@ -17,9 +18,13 @@ export interface ConversationChipProps {
 	group?: string;
 	/** Resolved live last-activity timestamp when known (falls back to `reference.last`). */
 	last?: number;
-	/** Optional cached preview for the hover card (loaded lazily via `onPreview`). */
-	preview?: ReferencePreview;
-	/** Called when the hover card opens so the caller can lazily fetch the last-message snippet. */
+	/** Cached or live conversation preview data for the unified `<ConversationPreview />`. */
+	preview?: ConversationPreviewData;
+	/** Live attention items for the referenced conversation. */
+	attention?: readonly PreviewAttentionItem[];
+	/** Non-redundant footer metadata for the referenced conversation. */
+	metadata?: PreviewMetadata;
+	/** Called when the hover card opens so the caller can lazily fetch the conversation preview. */
 	onPreview?: () => void;
 	/** Click action: opens the referenced conversation in a tab. */
 	onOpen?: (event: MouseEvent<HTMLButtonElement>) => void;
@@ -31,12 +36,26 @@ export interface ConversationChipProps {
 }
 
 /**
- * A referenced Pine conversation chip composed from stock shadcn `Attachment` + `HoverCard`.
- * Shows a subtle sky (`--info`) conversation icon, truncated title, `<agent> · <group>` metadata,
- * an optional remove button in the composer, and a lazy hover preview card.
+ * A referenced Pine conversation chip composed from stock shadcn `Attachment` + `HoverCard` + unified
+ * `<ConversationPreview />`. Shows a subtle sky (`--info`) conversation icon, truncated title,
+ * `<agent> · <group>` metadata, an optional remove button in the composer, and a lazy hover preview card.
  */
-export function ConversationChip({ reference, title, group, last, preview, onPreview, onOpen, onRemove, showPreview = true, className }: ConversationChipProps) {
-	const label = (title?.trim() || reference.title?.trim() || reference.session);
+export function ConversationChip({
+	reference,
+	title,
+	group,
+	last,
+	preview,
+	attention,
+	metadata,
+	onPreview,
+	onOpen,
+	onRemove,
+	showPreview = true,
+	className,
+}: ConversationChipProps) {
+	const canHover = useCanHover();
+	const label = title?.trim() || reference.title?.trim() || reference.session;
 	const resolvedGroup = group?.trim() || reference.group?.trim();
 	const meta = resolvedGroup ? `${reference.agent} · ${resolvedGroup}` : reference.agent;
 	const activityAt = preview?.last ?? last ?? reference.last;
@@ -59,33 +78,20 @@ export function ConversationChip({ reference, title, group, last, preview, onPre
 			data-session={reference.session}
 			className={cn("max-w-72 min-w-0", className)}
 		>
-			{showPreview ? (
+			{showPreview && canHover ? (
 				<HoverCard onOpenChange={(open) => void (open && onPreview?.())}>
-					<HoverCardTrigger render={trigger} />
-					<HoverCardContent side="top" align="start" className="w-80">
-						<div className="flex items-start gap-2">
-							<span className="mt-0.5 flex size-6 shrink-0 items-center justify-center rounded-md bg-info/15 text-info">
-								<MessageSquareIcon className="size-3.5" />
-							</span>
-							<div className="min-w-0 flex-1">
-								<div className="truncate text-sm font-medium">{label}</div>
-								<div className="truncate text-xs text-muted-foreground">{metaLine}</div>
-							</div>
-						</div>
-						<div className="mt-2 rounded-md border bg-muted/40 px-2.5 py-2 text-xs leading-relaxed text-foreground/90">
-							{preview?.loading ? (
-								<div className="flex flex-col gap-1.5">
-									<Skeleton className="h-3 w-full" />
-									<Skeleton className="h-3 w-2/3" />
-								</div>
-							) : preview?.text ? (
-								<p className="line-clamp-3 break-words">{preview.text}</p>
-							) : preview?.missing ? (
-								<p className="text-muted-foreground">Conversation unavailable</p>
-							) : (
-								<p className="text-muted-foreground">No messages yet</p>
-							)}
-						</div>
+					<HoverCardTrigger delay={350} closeDelay={80} render={trigger} />
+					<HoverCardContent
+						side="top"
+						align="start"
+						className={cn("ring-0", PREVIEW_POPOVER_CLASS)}
+					>
+						<ConversationPreview
+							header={{ title: label, meta: metaLine }}
+							data={preview}
+							attention={attention}
+							metadata={metadata}
+						/>
 					</HoverCardContent>
 				</HoverCard>
 			) : (

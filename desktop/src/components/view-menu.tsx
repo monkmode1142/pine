@@ -66,6 +66,8 @@ type ViewMenuProps<G extends string, S extends string, F extends string, L exten
 	onToggle: (value: F) => void;
 	/** Sidebar presentation preference (e.g. flush vs tree rail), synced with Settings and independent of `atDefault` / `onReset`. */
 	layout?: { options: Option<L>[]; value: L; onChange: (value: L) => void };
+	/** Sidebar hover preview preference, synced with Settings and independent of `atDefault` / `onReset`. */
+	hoverPreviews?: { checked: boolean; onChange: (checked: boolean) => void };
 	/** Whether nothing was changed: the button is lit otherwise, and Reset to defaults has something to do. */
 	atDefault: boolean;
 	onReset: () => void;
@@ -77,7 +79,7 @@ type ViewMenuProps<G extends string, S extends string, F extends string, L exten
  * offered) Layout, each a line that says what it is at and opens its choices, then Reset to defaults. Its button in
  * the toolbar is lit while anything in the view is not at its default, and counts the filters that are on.
  */
-export function ViewMenu<G extends string, S extends string, F extends string, L extends string = string>({ groups, group, onToggleGroup, onReorderGroup, sort, filters, active, count, onToggle, layout, atDefault, onReset, disabled = false }: ViewMenuProps<G, S, F, L>) {
+export function ViewMenu<G extends string, S extends string, F extends string, L extends string = string>({ groups, group, onToggleGroup, onReorderGroup, sort, filters, active, count, onToggle, layout, hoverPreviews, atDefault, onReset, disabled = false }: ViewMenuProps<G, S, F, L>) {
 	const labelOf = <T extends string>(options: Option<T>[], value: T) => options.find((o) => o.value === value)?.label ?? value;
 	const { checked: checkedGroups, unchecked: uncheckedGroups } = splitChecked(groups, group);
 	const groupValue = checkedGroups.length ? checkedGroups.map((o) => o.label).join(" › ") : "None";
@@ -131,6 +133,15 @@ export function ViewMenu<G extends string, S extends string, F extends string, L
 								</DropdownMenuRadioGroup>
 							</DropdownMenuSubContent>
 						</DropdownMenuSub>
+					) : null}
+					{hoverPreviews ? (
+						<DropdownMenuCheckboxItem
+							checked={hoverPreviews.checked}
+							onCheckedChange={(checked) => hoverPreviews.onChange(Boolean(checked))}
+							data-view-toggle="hover-previews"
+						>
+							Hover previews
+						</DropdownMenuCheckboxItem>
 					) : null}
 				</DropdownMenuGroup>
 				<DropdownMenuSeparator />
