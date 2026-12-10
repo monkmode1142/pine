@@ -7,6 +7,7 @@
 // Usage:
 //   node scripts/social-post.mjs --extract --tag v0.87.0 [--repo pmndre/pine]
 //   node scripts/social-post.mjs --plan plan.json [--platform x|linkedin|all] [--state state.json] [--dry-run] [--keep-compiled out.mp4]
+//   node scripts/social-post.mjs --edit-linkedin <postUrn> (--text <text> | --text-file <path>) [--dry-run]
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
@@ -33,6 +34,27 @@ function saveState(statePath, state) {
 	const tmp = `${statePath}.tmp`;
 	fs.writeFileSync(tmp, `${JSON.stringify(state, null, 2)}\n`);
 	fs.renameSync(tmp, statePath);
+}
+
+/**
+ * Collects every PR number ever posted on a given platform across ALL releases in state.
+ * Prevents reposting a PR even if it changes later or reappears in another release.
+ * @param {{ releases?: Record<string, Record<string, unknown>> }} state
+ * @param {"x" | "linkedin"} platform
+ * @returns {Map<number, string>} map of prNumber -> releaseTag where it was posted
+ */
+function globalPostedPrs(state, platform) {
+	const field = platform === "x" ? "xPostedPrs" : "linkedinPostedPrs";
+	/** @type {Map<number, string>} */
+	const seen = new Map();
+	for (const [relTag, entry] of Object.entries(state.releases || {})) {
+		const list = Array.isArray(entry?.[field]) ? entry[field] : [];
+		for (const n of list) {
+			const num = Number(n);
+			if (num > 0 && !seen.has(num)) seen.set(num, relTag);
+		}
+	}
+	return seen;
 }
 
 function sleep(ms) {
@@ -705,6 +727,53 @@ async function postToLinkedin(liPlan, { env, tmpDir, dryRun, keepCompiled }) {
 	};
 }
 
+/**
+ * Edits the text commentary of an existing LinkedIn post in place (LinkedIn does not allow editing
+ * attached media/video, only commentary). Never creates a duplicate post.
+ * @param {string} postUrn
+ * @param {string} commentary
+ * @param {{ env: Record<string, string>; dryRun: boolean }} opts
+ */
+async function editLinkedinPostText(postUrn, commentary, { env, dryRun }) {
+	if (!postUrn || !commentary) throw new Error("--edit-linkedin requires a post URN and non-empty text");
+	if (dryRun) {
+		return { dryRun: true, postUrn, chars: [...commentary].length, text: commentary };
+	}
+	const ctx = { env, versionBox: {} };
+	const res = await linkedinRest(
+		`https://api.linkedin.com/rest/posts/${encodeURIComponent(postUrn)}`,
+		{
+			method: "POST",
+			headers: {
+				"Content-Type": "application/json",
+				"X-Restli-Method": "PARTIAL_UPDATE",
+			},
+			body: JSON.stringify({
+				patch: {
+					$set: { commentary },
+				},
+			}),
+		},
+		ctx,
+	);
+	if (!res.ok) {
+		const errText = await res.text();
+		return {
+			ok: false,
+			postUrn,
+			apiVersion: ctx.versionBox.version,
+			error: `LinkedIn PARTIAL_UPDATE failed (${res.status}): ${errText}`,
+		};
+	}
+	return {
+		ok: true,
+		edited: true,
+		postUrn,
+		apiVersion: ctx.versionBox.version,
+		url: `https://www.linkedin.com/feed/update/${postUrn}/`,
+	};
+}
+
 function argValue(args, flag) {
 	const idx = args.indexOf(flag);
 	return idx >= 0 && idx + 1 < args.length ? args[idx + 1] : null;
@@ -721,12 +790,27 @@ async function main() {
 		return;
 	}
 
+	const editLiUrn = argValue(args, "--edit-linkedin");
+	if (editLiUrn) {
+		const textArg = argValue(args, "--text");
+		const textFile = argValue(args, "--text-file");
+		const text = textFile ? fs.readFileSync(textFile, "utf8").trim() : textArg;
+		if (!text) throw new Error("--edit-linkedin requires --text <text> or --text-file <path>");
+		const dryRun = args.includes("--dry-run");
+		const env = loadSocialEnv();
+		const res = await editLinkedinPostText(editLiUrn, text, { env, dryRun });
+		console.log(JSON.stringify(res, null, 2));
+		if (res.ok === false) process.exitCode = 1;
+		return;
+	}
+
 	const planPath = argValue(args, "--plan");
 	if (!planPath) {
 		console.error(
 			"Usage:\n" +
 				"  node scripts/social-post.mjs --extract --tag v0.87.0 [--repo pmndre/pine]\n" +
-				"  node scripts/social-post.mjs --plan plan.json [--platform x|linkedin|all] [--state state.json] [--dry-run] [--keep-compiled out.mp4]",
+				"  node scripts/social-post.mjs --plan plan.json [--platform x|linkedin|all] [--state state.json] [--dry-run] [--keep-compiled out.mp4]\n" +
+				"  node scripts/social-post.mjs --edit-linkedin <postUrn> (--text <text> | --text-file <path>) [--dry-run]",
 		);
 		process.exit(2);
 	}
@@ -751,26 +835,37 @@ async function main() {
 	const state = loadState(statePath);
 	const relState = tag ? (state.releases[tag] ||= {}) : null;
 
-	// Guardrail 2: block duplicate PR posts and auto-chain X thread replies from state.
-	if (relState && !force) {
+	// Guardrail 2: block duplicate PR posts GLOBALLY across all releases (never repost the same PR
+	// even if the PR or its release changed; only in-place edits are allowed where supported), and
+	// auto-chain X thread replies from state.
+	if (statePath && !force) {
 		if ((platform === "x" || platform === "all") && plan.x?.posts?.length) {
-			const posted = new Set(relState.xPostedPrs || []);
-			const dupes = plan.x.posts.map((p) => p.prNumber).filter((n) => n && posted.has(n));
+			const postedGlobal = globalPostedPrs(state, "x");
+			const dupes = plan.x.posts
+				.map((p) => p.prNumber)
+				.filter((n) => n && postedGlobal.has(Number(n)))
+				.map((n) => `#${n} (${postedGlobal.get(Number(n))})`);
 			if (dupes.length > 0) {
-				throw new Error(`Refusing duplicate X post(s) for ${tag}: PR(s) #${dupes.join(", #")} already posted`);
+				throw new Error(
+					`Refusing duplicate X post(s): PR(s) ${dupes.join(", ")} already posted (never repost the same PR)`,
+				);
 			}
-			if (!plan.x.replyToId && relState.xLastTweetId) {
+			if (relState && !plan.x.replyToId && relState.xLastTweetId) {
 				plan.x.replyToId = relState.xLastTweetId;
 			}
 		}
 		if ((platform === "linkedin" || platform === "all") && plan.linkedin?.text) {
-			const posted = new Set(relState.linkedinPostedPrs || []);
+			const postedGlobal = globalPostedPrs(state, "linkedin");
 			const reqPrs = plan.linkedin.prNumbers || [];
-			const dupes = reqPrs.filter((n) => posted.has(n));
+			const dupes = reqPrs
+				.filter((n) => postedGlobal.has(Number(n)))
+				.map((n) => `#${n} (${postedGlobal.get(Number(n))})`);
 			if (dupes.length > 0) {
-				throw new Error(`Refusing duplicate LinkedIn post for ${tag}: PR(s) #${dupes.join(", #")} already posted`);
+				throw new Error(
+					`Refusing duplicate LinkedIn post: PR(s) ${dupes.join(", ")} already posted (use --edit-linkedin for text-only edits, never repost)`,
+				);
 			}
-			if (reqPrs.length === 0 && relState.linkedinPostUrn) {
+			if (relState && reqPrs.length === 0 && relState.linkedinPostUrn) {
 				throw new Error(`Refusing duplicate LinkedIn post for ${tag}: already posted (${relState.linkedinPostUrn})`);
 			}
 		}
