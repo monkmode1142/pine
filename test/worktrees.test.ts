@@ -1117,3 +1117,57 @@ test("worktrees: branches() probes git repos, detached HEAD, and plain folders; 
 	assert.ok(detached.branches.includes("release"));
 });
 
+test("worktrees: delegate with wait: false settles its worktree and says so in the answer", boxed, async (t) => {
+	const { until } = await import("./support/harness.ts");
+	const { dir } = repository(t);
+	const h = await harness({ pine: { main: "main" }, agents: { main: { agent: { delegates: ["helper"], mode: "auto" } }, helper: { agent: { mode: "auto" } } } });
+	t.after(() => h.close());
+	await h.pine.agents.setFolder("main", "async-wt", dir);
+	const told = (re: RegExp) => h.pine.tasks.list({ agent: "main", session: "async-wt", limit: 20 }).some((x) => x.kind === "notify" && re.test(x.prompt));
+	await h.pine.agents.run({ agent: "helper", session: "web", prompt: "a page", tainted: "a web page", trust: "owner" } as any);
+
+	h.mock.state.scripts.clean = [{ text: "CLEAN-ANSWER" }];
+	h.mock.state.scripts.dirty = [{ tools: [bash("echo EDIT > async.txt")] }, { tools: [call("read_conversation", { name: "web" })] }, { text: "DIRTY-ANSWER" }];
+	await h.pine.agents.run({
+		agent: "main",
+		prompt: mockMsg([
+			{ tools: [call("delegate", { agent: "helper", task: "@@REF:clean@@", worktree: "async-clean", wait: false }), call("delegate", { agent: "helper", task: "@@REF:dirty@@", worktree: "async-dirty", wait: false })] },
+			{ text: "dispatched" },
+		]),
+		session: "async-wt",
+		trust: "owner",
+	});
+	assert.ok(h.toolResult(/in worktree "async-clean" \(branch pine\/async-clean\)/));
+	await until(() => told(/CLEAN-ANSWER/) && told(/DIRTY-ANSWER[\s\S]*async-dirty/), 6000, "both answers, the changed worktree named in its own");
+	assert.equal(fs.existsSync(path.join(dir, ".pine", "worktrees", "async-clean")), false);
+	assert.equal(fs.readFileSync(path.join(dir, ".pine", "worktrees", "async-dirty", "async.txt"), "utf8"), "EDIT\n");
+	// Its asker is told only once the worktree is settled, maybe after a restart: the outside-content mark is kept on the task.
+	const handed = h.pine.tasks.list({ agent: "helper", limit: 20 }).filter((x) => x.meta.notify);
+	assert.ok(handed.find((x) => /DIRTY-ANSWER/.test(x.result ?? ""))?.meta.tainted, "the mark is stored");
+	assert.equal(handed.find((x) => /CLEAN-ANSWER/.test(x.result ?? ""))?.meta.tainted, undefined, "no mark, no key");
+});
+
+test("worktrees: a busy wait: false worktree outlives removeSession and tidying, and is settled when its task ends", boxed, async (t) => {
+	const { until } = await import("./support/harness.ts");
+	const { dir } = repository(t);
+	const h = await harness({ pine: { main: "main" }, agents: { main: { agent: { delegates: ["helper"], mode: "auto" } }, helper: { agent: { mode: "auto" } } } });
+	t.after(() => h.close());
+	await h.pine.agents.setFolder("main", "async-wt", dir);
+
+	let released = false;
+	h.mock.state.scripts.busy = [{ until: () => released, text: "BUSY-DONE" }];
+	await h.pine.agents.run({
+		agent: "main",
+		prompt: mockMsg([{ tools: [call("delegate", { agent: "helper", task: "@@REF:busy@@", worktree: "async-busy", wait: false })] }, { text: "dispatched" }]),
+		session: "async-wt",
+		trust: "owner",
+	});
+	await until(() => h.pine.agents.status().running.some((x) => x.agent === "helper"), 4000, "busy task running");
+	const busyPath = path.join(dir, ".pine", "worktrees", "async-busy");
+	await h.pine.agents.removeSession("main", "async-wt");
+	await h.pine.agents.tidyWorktrees();
+	assert.equal(fs.existsSync(busyPath), true, "not removed under the running task");
+	released = true;
+	await until(() => !h.pine.agents.isTaskWorktreeBusy(busyPath) && !fs.existsSync(busyPath), 6000, "untouched worktree removed once the task ends");
+	assert.equal((await h.pine.agents.storage()).orphans.some((o) => o.branch === "pine/async-busy"), false, "orphan record cleared");
+});

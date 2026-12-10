@@ -143,6 +143,10 @@ export interface TaskMeta {
 	 * the run works there, on a branch of its own, and what it did stays on that branch.
 	 */
 	worktree?: { repo: string; common: string; admin: string; path: string; branch: string; base: string; from: string; sub: string; made: number; kind: "conversation" | "task"; squashed?: string };
+	/** `worktree` was made for this task (not re-entered): settled untouched, it is removed. */
+	worktreeNew?: true;
+	/** What became of `worktree` when pine settled it for a task handed on without waiting (`notify`): it goes with the answer. */
+	worktreeNote?: string;
 	/**
 	 * The conversation ("agent:session") whose board this run works on, for a task handed to another
 	 * agent for one run: it sees the tasks and notes of the conversation that handed it on (src/boards.ts).
