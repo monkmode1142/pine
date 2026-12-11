@@ -10,6 +10,7 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 
 const CATALOG_GIST_RAW =
 	"https://gist.githubusercontent.com/abernier/f2adf3d72308682afeda587ac777f6b6/raw/1e89adfd62d85b7a7542d84b0325a2b5445c71d0";
@@ -365,7 +366,9 @@ async function main() {
 	console.log(JSON.stringify(formatResult(model, target, "downloaded"), null, 2));
 }
 
-main().catch((err) => {
-	console.error(err instanceof Error ? err.message : String(err));
-	process.exit(1);
-});
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+	main().catch((err) => {
+		console.error(err instanceof Error ? err.message : String(err));
+		process.exit(1);
+	});
+}
