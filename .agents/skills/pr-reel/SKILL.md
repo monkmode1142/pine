@@ -25,7 +25,7 @@ During `device-reel`'s brief step, choose mode, devices, look, and theme to fit 
 
 - **3D & 2D mix:** Use both **3D** (Blender with a curated device model from the catalog below) and crisp **2D** (`reel-assemble --stage edit`) to keep PR galleries and feeds varied. Lean toward 3D (~2/3 of reels) for showcase, layout, mobile/tablet, or multi-pane changes, and mix in crisp 2D (~1/3 of reels) for tight micro-interactions, dense text/hovercards, or simply to vary the visual rhythm across consecutive PRs.
 - **Devices & variety:** Match where the feature lives — Desktop, Mobile (`mobile/`), Web (`web/`), or TUI — and when several devices fit the feature, actively rotate across models, brands (Apple, Samsung, Google, Lenovo, Dell), and form factors (laptops, standalone/ultrawide displays, phones, foldables, tablets) rather than defaulting to the same MacBook across consecutive PRs.
-- **Looks:** Show available looks from `reel-looks list` (`~/.agents/looks/`, `device-reel/looks/`, and Pine's optional looks in `.agents/skills/pr-reel/looks/`), or author a fresh look for the film from `device-reel/looks/TEMPLATE.md`. To make Pine's own `looks/` folder discoverable by `reel-looks`, either register it once (`reel-config add looks <repo>/.agents/skills/pr-reel/looks`) or copy the chosen `.md` into `<film>/looks/`.
+- **Looks:** Show available looks from `reel-looks list` (`~/.agents/looks/`, `device-reel/looks/`, and Pine's optional looks in `.agents/skills/pr-reel/looks/`), or author a fresh look for the film from `device-reel/looks/TEMPLATE.md`. Avoid washed-out or high-glare looks such as `slate-atelier`. To make Pine's own `looks/` folder discoverable by `reel-looks`, either register it once (`reel-config add looks <repo>/.agents/skills/pr-reel/looks`) or copy the chosen `.md` into `<film>/looks/`.
 - **Pine UI theme:** Pick a bundled theme that complements the feature and look (light or dark, e.g. `github-light`, `catppuccin-latte`, `tokyo-night`, `github-dark`, `catppuccin-mocha`, `dracula`, `pmndre`) and vary across consecutive PRs so release galleries stay visually distinct.
 
 ## 3. Pine app-launch and capture recipe
@@ -33,7 +33,7 @@ During `device-reel`'s brief step, choose mode, devices, look, and theme to fit 
 - **Desktop:** Copy `templates/capture.ts` into `<film>/capture.ts` and adapt the seeded threads, theme, viewport/scale, and scripted beats to the brief.
   - Run Pine desktop (`desktop/scripts/preview.ts`) against a throwaway daemon home and mock model server (`baseline/tests/mock.mjs`) — never touch the contributor's real Pine home or Chrome profile.
   - Launch **Chrome for Testing** directly in modern headless mode (`.../Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing --headless=new --use-mock-keychain --password-store=basic --user-data-dir=<tmp> --remote-debugging-port=<port>` on macOS; `chrome` on Linux) via `spawn()` so CDP captures render with the full browser engine at 2× DPI without opening a window, Dock icon, or stealing focus (set `PINE_REEL_HEADED=1` only when debugging a capture locally).
-  - Seed realistic repositories, sidebar groups, and formatted replies (never `Echo:` or placeholder stubs).
+  - Seed realistic repositories, sidebar groups, and formatted replies (never `Echo:`, placeholder stubs, startup onboarding welcome messages, or leaked temp paths like `/private/var/folders/...` / `pine-reel-home-...`).
 - **Mobile / Web / TUI:** Capture from the real client on a throwaway daemon home using the same privacy and isolation rules.
 
 ## 4. Optional 3D device models
@@ -45,16 +45,17 @@ node .agents/skills/pr-reel/scripts/ensure-model.mjs --list
 node .agents/skills/pr-reel/scripts/ensure-model.mjs --device <id>   # defaults to macbook-pro-16
 ```
 
-Copy the printed `credit` object into `<film>/brief.json`'s `credits`, and use the returned `screenMaterial` / `screenMesh` (and `outerScreenMaterial` for foldables) to bind the captured footage cleanly in Blender. Models flagged `nonCommercial: true` (`CC-BY-NC` / `CC-BY-NC-SA`) are suitable for open-source PR/release demos; stick to `nonCommercial: false` models for commercial promotional assets. Build Blender scenes directly from the brief and the chosen look `.md` per `device-reel` steps 5–6.
+Copy the printed `credit` object into `<film>/brief.json`'s `credits`, and use the returned `screenMaterial` / `screenMesh` (and `outerScreenMaterial` for foldables) to bind the captured footage cleanly in Blender. Bind screen textures with zero specular reflection (pure `Emission` shader, or `Principled BSDF` with `Specular IOR Level = 0`, `Coat Weight = 0`, `Roughness = 1`, `Emission Strength = 1`) and disable any separate glossy screen-glass overlay mesh so studio lights never cast a milky glare veil across the UI. Models flagged `nonCommercial: true` (`CC-BY-NC` / `CC-BY-NC-SA`) are suitable for open-source PR/release demos; stick to `nonCommercial: false` models for commercial promotional assets. Build Blender scenes directly from the brief and the chosen look `.md` per `device-reel` steps 5–6.
 
 ## 5. Mandatory post-render video QA gate (before publishing)
 
-Never publish a Gist or edit a PR until the **final assembled `<slug>.mp4`** (not just pre-render test stills) passes all basic visual and technical sanity checks:
+Never publish a Gist or edit a PR until the **final assembled `<slug>.mp4`** (not just pre-render test stills) passes all visual and technical sanity checks:
 
-1. **Inspect `sheet.jpg` (and/or frames sampled directly from `<slug>.mp4`) visually:**
+1. **Inspect `sheet.jpg` AND at least 2 full-resolution (`1280x720`) frames extracted directly from `<slug>.mp4`** (tiny contact-sheet tiles hide glare and text defects):
    - **No blank / all-black / all-white / uniform studio frames** — verify the device is actually in frame and facing the camera (not showing the back casing or an empty backdrop).
+   - **Zero screen glare or washed-out contrast** — reject and re-render if any specular reflection band or milky veil washes out the UI (especially dark themes).
    - **Upright, unmirrored, legible UI text** — read real words on screen across every shot (first, middle, and last frame) to catch flipped UVs (`v` inverted), mirrored text, clipped modals/tooltips, or heavy aspect-ratio stretching.
-   - **Feature clearly demonstrated** — every beat of the PR change is visible, sharp, and free of personal data or placeholder stubs.
+   - **Clean, realistic UI** — every beat of the PR change is visible and sharp, with zero personal data, placeholder stubs, startup onboarding banners, or leaked temp paths (`/private/var/folders/...`, `/tmp/pine-reel-home-...`).
 2. **Basic technical sanity (`ffprobe` + size):**
    - Confirm `1280x720`, `30 fps`, expected duration (`6–10 s`), silent, and non-trivial bitrate/file size (an unusually tiny MP4 like `< 300 KB` for a 3D reel is a strong red flag for frozen or uniform/blank frames).
    - Confirm animated `preview.gif` is `< 5 MB` (GitHub Camo limit).
