@@ -97,6 +97,22 @@ class MediaTest {
 		assertEquals("GET /media/tool/pic HTTP/1.1", answer.request.toString(Charsets.ISO_8859_1).substringBefore("\r\n"))
 	}
 
+	@Test
+	fun `only a plain range of bytes is passed on to the daemon`() {
+		val injected = Answering(200, "video/mp4")
+		assertEquals(200, mediaFromDaemon(injected, "GET", "/media/tool/clip", "", "bytes=0-1\r\nX-Evil: 1").status)
+		val sentInjected = injected.request.toString(Charsets.ISO_8859_1)
+		assertTrue(!sentInjected.contains("Range:") && !sentInjected.contains("X-Evil"))
+
+		val multi = Answering(200, "video/mp4")
+		assertEquals(200, mediaFromDaemon(multi, "GET", "/media/tool/clip", "", "bytes=0-1,4-5").status)
+		assertTrue(!multi.request.toString(Charsets.ISO_8859_1).contains("Range:"))
+
+		val valid = Answering(200, "video/mp4")
+		assertEquals(416, mediaFromDaemon(valid, "GET", "/media/tool/clip", "", "bytes=0-10").status)
+		assertTrue(valid.request.toString(Charsets.ISO_8859_1).contains("\r\nRange: bytes=0-10\r\n"))
+	}
+
 	/** A daemon that notes whether it was asked anything, and answers nothing. */
 	private class Asked : Daemon {
 		var opened = false

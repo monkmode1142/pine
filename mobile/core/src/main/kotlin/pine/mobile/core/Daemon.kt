@@ -59,12 +59,13 @@ fun callDaemon(daemon: Daemon?, method: String, url: String, body: Any?): CallRe
  * never an `Origin` or `Sec-Fetch-Site` (the daemon refuses what a web page sends). `url` was
  * checked to hold no space or control character by the caller.
  */
-internal fun send(daemon: Daemon, conn: Duplex, method: String, url: String, payload: ByteArray? = null, authorized: Boolean = true) {
+internal fun send(daemon: Daemon, conn: Duplex, method: String, url: String, payload: ByteArray? = null, authorized: Boolean = true, range: String? = null) {
 	val head = buildString {
 		append("$method $url HTTP/1.1\r\n")
 		append("Host: ${daemon.end.hostHeader}\r\n")
 		if (authorized) append("Authorization: Bearer ${daemon.token}\r\n")
 		append("Connection: close\r\n")
+		if (range != null) append("Range: $range\r\n")
 		if (payload != null) append("Content-Type: application/json\r\nContent-Length: ${payload.size}\r\n")
 		append("\r\n")
 	}
@@ -102,7 +103,7 @@ private fun parseLength(raw: String): Long {
 	return n
 }
 
-private fun readBounded(input: InputStream, max: Int = MAX_RESPONSE_BYTES): ByteArray {
+internal fun readBounded(input: InputStream, max: Int = MAX_RESPONSE_BYTES): ByteArray {
 	val out = ByteArrayOutputStream()
 	val buf = ByteArray(16 * 1024)
 	var total = 0

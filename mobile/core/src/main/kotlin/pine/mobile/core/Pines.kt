@@ -273,7 +273,7 @@ class Pines(
 	fun call(method: String, url: String, body: Any?): CallResult = callDaemon(daemon(), method, url, body)
 
 	/** A picture, video or sound of the pine in use, under `mediaFromDaemon`'s rules. */
-	fun media(method: String, path: String, search: String): MediaAnswer = mediaFromDaemon(daemon(), method, path, search)
+	fun media(method: String, path: String, search: String, range: String? = null): MediaAnswer = mediaFromDaemon(daemon(), method, path, search, range)
 
 	private fun daemon(): RemoteService? = synchronized(lock) {
 		if (state.optString("status") != "ready") null else held[shown]?.service

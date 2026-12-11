@@ -116,16 +116,29 @@ class PinePlugin : Plugin() {
 	private inner class PageClient(bridge: Bridge) : BridgeWebViewClient(bridge) {
 		override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
 			val (path, search) = mediaRequest(request.url.toString()) ?: return super.shouldInterceptRequest(view, request)
-			val answer = pines.media(request.method, path, search)
+			val range = request.requestHeaders.entries.firstOrNull { it.key.equals("range", ignoreCase = true) }?.value
+			val answer = pines.media(request.method, path, search, range)
 			val type = answer.headers["content-type"] ?: "application/octet-stream"
 			val charset = Regex("charset=([^;]+)").find(type)?.groupValues?.get(1)?.trim()
 			val reason = when (answer.status) {
 				200 -> "OK"
+				206 -> "Partial Content"
 				404 -> "Not Found"
 				415 -> "Unsupported Media Type"
+				416 -> "Range Not Satisfiable"
 				else -> "Error"
 			}
-			return WebResourceResponse(type.substringBefore(';').trim(), charset, answer.status, reason, answer.headers, answer.body)
+			// Android WebView synthesizes Content-Type from the constructor argument and Content-Length
+			// from the stream; repeating them in responseHeaders produces comma-joined headers
+			// ("Content-Length: 0, <size>", "Content-Type: video/mp4, video/mp4") that break <video>.
+			// Also, Chromium's AndroidStreamReaderURLLoader calls InputStream.skip(rangeStart) on
+			// Range requests assuming the stream begins at byte 0; for a 206 stream that already
+			// starts at `rangeStart`, absorb that leading skip so seeking does not skip past EOF.
+			val headers = answer.headers.filterKeys { !it.equals("content-type", ignoreCase = true) && !it.equals("content-length", ignoreCase = true) }
+			val skipStart = if (answer.status == 206) answer.headers["content-range"]?.let { RANGE_START.find(it)?.groupValues?.get(1)?.toLongOrNull() } ?: 0L else 0L
+			val bodyLength = answer.headers["content-length"]?.trim()?.toLongOrNull()?.takeIf { it >= 0L }
+			val body = if (skipStart > 0L || bodyLength != null) MediaInputStream(answer.body, skipStart, bodyLength) else answer.body
+			return WebResourceResponse(type.substringBefore(';').trim(), charset, answer.status, reason, headers, body)
 		}
 
 		// The page stays the page; an address of the web opens in the phone's browser, anything else nowhere.
@@ -379,8 +392,43 @@ class PinePlugin : Plugin() {
 		}
 	}
 
+	private class MediaInputStream(
+		input: java.io.InputStream,
+		private var virtualSkip: Long,
+		private var remaining: Long?,
+	) : java.io.FilterInputStream(input) {
+		override fun skip(n: Long): Long {
+			if (n <= 0L) return 0L
+			if (virtualSkip > 0L) {
+				val absorbed = minOf(n, virtualSkip)
+				virtualSkip -= absorbed
+				return absorbed
+			}
+			val skipped = super.skip(n)
+			if (skipped > 0L) remaining = remaining?.let { maxOf(0L, it - skipped) }
+			return skipped
+		}
+
+		override fun read(): Int {
+			val b = super.read()
+			if (b >= 0) remaining = remaining?.let { maxOf(0L, it - 1L) }
+			return b
+		}
+
+		override fun read(b: ByteArray, off: Int, len: Int): Int {
+			val n = super.read(b, off, len)
+			if (n > 0) remaining = remaining?.let { maxOf(0L, it - n) }
+			return n
+		}
+
+		// Chromium's AndroidStreamReaderURLLoader calls available() before skip(rangeStart) to
+		// compute byte-range bounds and Content-Length, expecting the total stream length from byte 0.
+		override fun available(): Int = remaining?.let { minOf(virtualSkip + it, Int.MAX_VALUE.toLong()).toInt() } ?: super.available()
+	}
+
 	private companion object {
 		const val KEY_ALIAS = "pine-vault"
 		val BAR_COLOR = Regex("^#[0-9a-fA-F]{6}$")
+		val RANGE_START = Regex("^bytes ([0-9]{1,15})-")
 	}
 }
