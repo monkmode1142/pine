@@ -120,6 +120,8 @@ export interface TaskMeta {
 	compact?: boolean;
 	/** Summary produced when `compact` shortened the conversation. */
 	compaction?: CompactionMeta;
+	/** Optional pre-drafted follow-up reply for the owner's composer ghost placeholder. */
+	suggestedReply?: string;
 	/** The owner wrote this message in the Pine app, which draws a Run button on a shell code block (`via` of the control API). */
 	via?: "app";
 	/** A steered message that the work it was meant for did not read any more; it is answered as work of its own. */

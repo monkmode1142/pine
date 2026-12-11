@@ -74,7 +74,7 @@ export interface SettingPlacement {
 
 /** Map a backend setting key to the page, sub-tab and card heading that shows it (undefined = handled specially or hidden). */
 export function settingPlace(key: string): SettingPlacement | undefined {
-	if (key === "ui.toolCalls") return { section: "general", group: "Appearance & conversations" };
+	if (key === "ui.toolCalls" || key === "defaults.replySuggestions") return { section: "general", group: "Appearance & conversations" };
 	if ((GENERAL_DEFAULT_KEYS as readonly string[]).includes(key)) return { section: "general", group: "Agent defaults" };
 	if (key === "defaults.search") return { section: "mcp", group: "Web search" };
 	if (key === "defaults.browser") return { section: "mcp", group: "Browser" };
@@ -223,7 +223,14 @@ export function entries(shown: Shown, lists: Lists): Entry[] {
 	for (const x of lists.settings ?? []) {
 		const dest = settingPlace(x.key);
 		if (!dest) continue;
-		const extra = x.key === "defaults.search" ? " brave keenable duckduckgo search engine api key" : x.key === "defaults.browser" ? " chrome brave edge built-in browser" : "";
+		const extra =
+			x.key === "defaults.search"
+				? " brave keenable duckduckgo search engine api key"
+				: x.key === "defaults.browser"
+					? " chrome brave edge built-in browser"
+					: x.key === "defaults.replySuggestions"
+						? " ghost placeholder autocomplete suggestion follow-up tab composer reply"
+						: "";
 		add({
 			id: `setting:${x.key}`,
 			title: x.title ?? x.key,

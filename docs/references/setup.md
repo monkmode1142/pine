@@ -89,6 +89,7 @@ Main agent only; changes roll back if pine's config loader rejects them.
 | `defaults.judge` | Model for `/goal` judge (unset: agent's own) |
 | `defaults.checker` | Model for `/swarm` answer checker (unset: agent's own) |
 | `defaults.introduce` | Boolean; agents introduce themselves on first reply |
+| `defaults.replySuggestions` | Boolean; show agent-suggested follow-up replies as Tab-acceptable ghost text in the composer (default `true`) |
 | `defaults.browser` | `pine` (isolated built-in) or `chrome` (owner's Chrome/Brave/Edge via extension) *(warns)* ([mcp.md](mcp.md)) |
 | `defaults.search` | Default web search: `brave`, `keenable`, `duckduckgo` (unset: keyed Brave -> keyed Keenable -> DuckDuckGo) ([mcp.md](mcp.md)) |
 | `defaults.standardSkills` | Boolean; load read-only skills from `~/.agents/skills` and opened-folder `.agents/skills` / `.claude/skills` (default `true`) |

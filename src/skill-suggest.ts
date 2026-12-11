@@ -212,6 +212,8 @@ export interface GhostInput {
 	activeSuggestion?: SkillSuggestion;
 	/** Past inputs in chronological order (oldest first, newest last). */
 	history?: readonly string[];
+	/** Pre-drafted follow-up reply suggested for the current turn, shown on an empty composer or matching prefix. */
+	suggestedReply?: string;
 }
 
 export interface GhostSuggestion {
@@ -220,7 +222,7 @@ export interface GhostSuggestion {
 	/** Full replacement text when accepted with Tab or ArrowRight; omitted for passive hints. */
 	accept?: string;
 	/** What produced the ghost suggestion. */
-	source: "command" | "option" | "hint" | "history";
+	source: "command" | "option" | "hint" | "history" | "reply";
 }
 
 interface HintSlot {
@@ -415,16 +417,24 @@ function matchHistory(text: string, history?: readonly string[]): GhostSuggestio
 
 /**
  * Compute an inline shadow (ghost) suggestion for the composer:
+ *   - On an empty composer:
+ *     Pre-drafted follow-up reply suggested for the latest turn (when available).
  *   - While a slash/skill popup is open (at start of input or mid-prompt):
  *     Prefix suffix of the highlighted item, or skill leaf-name suffix for `/<prefix>` shortcuts.
  *   - On leading `/` commands (single-line) and `/skill:` invocations (any line, including inline):
  *     1. Most recent matching history entry on single-line `/` prompts (zsh-autosuggestions style).
  *     2. Token-by-token option completion or remaining shadow hint parsed from `argument-hint`.
- *   - On regular single-line prompts (2+ non-space chars):
- *     Most recent matching prompt from session history (zsh-autosuggestions style).
+ *   - On regular single-line prompts (without an active inline `/skill:` hint):
+ *     1. Matching prefix of the current turn's suggested follow-up reply.
+ *     2. Most recent matching prompt from session history (2+ non-space chars, zsh-autosuggestions style).
  */
-export function ghostSuggestion({ text, skills, commands, activeSuggestion, history }: GhostInput): GhostSuggestion | undefined {
-	if (!text || text.startsWith("//")) return undefined;
+export function ghostSuggestion({ text, skills, commands, activeSuggestion, history, suggestedReply }: GhostInput): GhostSuggestion | undefined {
+	const reply = suggestedReply?.trim();
+	const usableReply = reply && !reply.includes("\n") && !reply.startsWith("/") ? reply : undefined;
+	if (!text) {
+		return usableReply ? { suffix: usableReply, accept: usableReply, source: "reply" } : undefined;
+	}
+	if (text.startsWith("//")) return undefined;
 
 	// While the slash/skill menu is open, keep inline ghost aligned with the highlighted menu item.
 	if (activeSuggestion) {
@@ -498,7 +508,13 @@ export function ghostSuggestion({ text, skills, commands, activeSuggestion, hist
 	}
 
 	if (!hint || rest === undefined) {
-		if (!multiLine && !text.startsWith("/") && text.trim().length >= 2) return matchHistory(text, history);
+		if (!multiLine && !text.startsWith("/")) {
+			if (usableReply && usableReply.length > text.length && usableReply.toLowerCase().startsWith(text.toLowerCase())) {
+				const suffix = usableReply.slice(text.length);
+				if (suffix.trim()) return { suffix, accept: text + suffix, source: "reply" };
+			}
+			if (text.trim().length >= 2) return matchHistory(text, history);
+		}
 		return undefined;
 	}
 

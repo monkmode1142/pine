@@ -29,6 +29,7 @@ const settings: Setting[] = [
 	{ key: "defaults.mode", title: "Mode", about: "How much an agent asks, and how far it reaches.\nsafe and manual work in the sandbox; auto and bypass without one.", kind: { one: ["manual", "safe", "auto", "bypass"] }, now: "safe", live: true },
 	{ key: "defaults.thinking", title: "Reasoning", about: "How long the model thinks before answering.", kind: { one: ["off", "minimal", "low", "medium", "high", "xhigh"] }, now: "medium", live: true },
 	{ key: "ui.toolCalls", title: "Tool calls in conversations", about: "How tool calls are shown while an agent works.", kind: { one: ["compact", "expanded", "off"] }, now: "compact", live: true },
+	{ key: "defaults.replySuggestions", title: "Ghost reply suggestions", about: "When on (the default), agents suggest a short follow-up reply at the end of their answer with no extra turn, shown as Tab-acceptable ghost text in the composer.", kind: "boolean", now: "true", live: true },
 	{ key: "limits.taskTimeout", title: "Time for a task", about: "How long one task may run before pine stops it.", kind: "duration", now: "10m", live: true },
 	{ key: "limits.parallel", title: "Model slots", about: "How many requests go to the models at once.", kind: { from: 1, to: 16 }, now: "4", live: false },
 	{ key: "security.askAccess", title: "Ask for access", about: "Ask you when a command needs more than its sandbox gives it.", kind: "boolean", now: "true", live: true },

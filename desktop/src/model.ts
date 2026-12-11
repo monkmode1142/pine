@@ -445,6 +445,8 @@ export class Tab extends Model {
 	cacheShare?: number;
 	speed?: Speed;
 	lastAnswer?: string;
+	/** Pre-drafted follow-up reply suggested for the latest completed turn (shown as ghost text in the composer). */
+	suggestedReply?: string;
 	goal?: GoalInfo;
 	/** The swarm started in this conversation with /swarm, as the daemon last reported it. */
 	swarm?: SwarmInfo;
@@ -659,7 +661,7 @@ export class Tab extends Model {
 		this.items = [];
 		for (const live of [this.roots, this.running, this.queued, this.answers, this.streamed, this.tools, this.thoughts, this.children, this.approvals]) live.clear();
 		this.awaiting = [];
-		this.work = this.said = this.lastThought = this.steps = this.folded = this.questionDraft = undefined;
+		this.work = this.said = this.lastThought = this.steps = this.folded = this.questionDraft = this.suggestedReply = undefined;
 		this.thinking = false;
 	}
 }
@@ -778,6 +780,8 @@ export class Store extends Model {
 	theme = "pmndre";
 	/** How a running turn's tool calls show (`ui.toolCalls`, `workShown`). */
 	toolCalls: ToolCallsMode = "standard";
+	/** Whether ghost follow-up reply suggestions are enabled (`defaults.replySuggestions`). */
+	replySuggestions = true;
 	platform = "darwin";
 	/** Whether there is a "this computer" whose pine the app can use: not under a bridge that only reaches other machines (`AppState.local`). */
 	local = true;
@@ -2382,10 +2386,14 @@ export class Store extends Model {
 	}
 
 	async refreshToolCalls(): Promise<void> {
-		const now = (await api.settings().catch(() => [])).find((s) => s.key === "ui.toolCalls")?.now;
+		const list = await api.settings().catch(() => []);
+		const now = list.find((s) => s.key === "ui.toolCalls")?.now;
 		const mode = now === "compact" || now === "extended" ? now : "standard";
-		if (mode === this.toolCalls) return;
+		const replyNow = list.find((s) => s.key === "defaults.replySuggestions")?.now;
+		const replySuggestions = replyNow !== "false";
+		if (mode === this.toolCalls && replySuggestions === this.replySuggestions) return;
 		this.toolCalls = mode;
+		this.replySuggestions = replySuggestions;
 		this.touch();
 	}
 
@@ -5207,12 +5215,16 @@ export class Store extends Model {
 
 	private pastOutcome(tab: Tab, t: Task): void {
 		if (t.status === "done") {
+			tab.suggestedReply = typeof t.meta?.suggestedReply === "string" && t.meta.suggestedReply ? t.meta.suggestedReply : undefined;
 			// NO_REPLY: the agent had nothing to say, which is shown as nothing.
 			if (silent(t.result)) return;
 			if (t.result) tab.lastAnswer = t.result;
 			tab.add({ t: "answer", task: t.id, agent: t.agent, text: t.result || "(no answer)", live: false, at: t.finished ?? t.created });
-		} else if (t.status === "cancelled") tab.note("Stopped", "muted");
-		else if (t.status === "failed") this.failed(tab, t.error);
+		} else {
+			tab.suggestedReply = undefined;
+			if (t.status === "cancelled") tab.note("Stopped", "muted");
+			else if (t.status === "failed") this.failed(tab, t.error);
+		}
 	}
 
 	private past(tab: Tab, t: Task, ctx?: { byId: Map<number, Task>; lastReadSteer: Map<number, number>; replayedReads?: Set<number> }): void {
@@ -7175,6 +7187,7 @@ export class Store extends Model {
 			tab.draft = "";
 			tab.touchDraft();
 		}
+		tab.suggestedReply = undefined;
 		// Sent while work goes on or waits for a slot, it waits below that work until its own turn starts (queued) or the work reads it (steered).
 		const waits = tab.busy || tab.isQueued ? { waits: true as const } : {};
 		const otherFiles = files.filter((f) => !f.preview).map((f) => f.name);
@@ -8810,7 +8823,7 @@ export class Store extends Model {
 		}
 		if (e.topic === "pine/git-remote") return void this.refreshGit();
 		if (e.topic === "pine/skills") return void (this.briefDetails.clear(), this.checkSkills(), this.refreshSkills());
-		if (e.topic === "pine/settings") return void (p.key === "ui.theme" ? this.refreshThemes() : p.key === "ui.view" ? this.refreshViews() : p.key === "ui.toolCalls" ? this.refreshToolCalls() : p.key === "defaults.model" && this.refreshAgents());
+		if (e.topic === "pine/settings") return void (p.key === "ui.theme" ? this.refreshThemes() : p.key === "ui.view" ? this.refreshViews() : p.key === "ui.toolCalls" || p.key === "defaults.replySuggestions" ? this.refreshToolCalls() : p.key === "defaults.model" && this.refreshAgents());
 		if (e.topic === "pine/agents") return void this.refreshAgents();
 		if (ns !== "agent") return;
 		if (kind === "goal") return (WORK.touch(), this.goalEvent(p));
@@ -9407,6 +9420,10 @@ export class Store extends Model {
 				if (depth <= 0) {
 					tab.running.add(p.task);
 					tab.startedAt = at;
+					if (tab.suggestedReply !== undefined) {
+						tab.suggestedReply = undefined;
+						tab.touch();
+					}
 					if (tab.unread) {
 						tab.unread = false;
 						this.dirty.add(this);
@@ -9651,9 +9668,17 @@ export class Store extends Model {
 					// Streaming normally showed the answer already; this covers a missed stream.
 					if (p.text && !silent(p.text)) tab.lastAnswer = p.text;
 					if (!item && !tab.streamed.has(p.task) && p.text && !silent(p.text)) tab.add({ t: "answer", task: p.task, agent: p.agent ?? tab.agent, text: p.text, live: false, at, ...(tab === this.active ? { arrived: { heard: false } } : {}) });
-				} else if (p.status === "cancelled") tab.note("Stopped");
-				else if (p.status === "failed") this.failed(tab, p.error);
-				else tab.note(`${p.status}${p.error && p.error !== p.status ? `: ${p.error}` : ""}`, "bad");
+					if (!tab.busy) tab.suggestedReply = typeof p.suggestedReply === "string" && p.suggestedReply ? p.suggestedReply : undefined;
+				} else if (p.status === "cancelled") {
+					if (!tab.busy) tab.suggestedReply = undefined;
+					tab.note("Stopped");
+				} else if (p.status === "failed") {
+					if (!tab.busy) tab.suggestedReply = undefined;
+					this.failed(tab, p.error);
+				} else {
+					if (!tab.busy) tab.suggestedReply = undefined;
+					tab.note(`${p.status}${p.error && p.error !== p.status ? `: ${p.error}` : ""}`, "bad");
+				}
 				// A message steered into that work and not read is not waiting on that turn any more: its line goes,
 				// while `waits` stays until its requeued turn starts so it lands right above its own answer.
 				for (const it of tab.items) if (it.t === "user" && it.steer && it.steer.into === p.task && !it.steer.read) it.v++;

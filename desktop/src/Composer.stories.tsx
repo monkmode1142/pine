@@ -4,9 +4,10 @@ import { store, Tab } from "./model.ts";
 
 // The message box as a conversation shows it, without a daemon: what the agent runs on reads
 // "model" and "auto" here, as for an agent the app does not know yet.
-function Box({ draft = "", files = false, quotes = false, references = false, replying = false, outside = false, paused = false, swarm = false, stashed = false, skillHints = false, history = [] }: { draft?: string; files?: boolean; quotes?: boolean; references?: boolean; replying?: boolean; outside?: boolean; paused?: boolean; swarm?: boolean; stashed?: boolean; skillHints?: boolean; history?: string[] }) {
+function Box({ draft = "", files = false, quotes = false, references = false, replying = false, outside = false, paused = false, swarm = false, stashed = false, skillHints = false, history = [], suggestedReply }: { draft?: string; files?: boolean; quotes?: boolean; references?: boolean; replying?: boolean; outside?: boolean; paused?: boolean; swarm?: boolean; stashed?: boolean; skillHints?: boolean; history?: string[]; suggestedReply?: string }) {
 	const tab = new Tab("chat", "main", "main");
 	tab.draft = draft;
+	if (suggestedReply) tab.suggestedReply = suggestedReply;
 	if (history.length) tab.inputs.push(...history);
 	if (skillHints) {
 		store.skills = [
@@ -80,3 +81,9 @@ export const SkillGhostOption: Story = { args: { draft: "/skill:deploy --dry-run
 /** History-based inline ghost completion (zsh-autosuggestions style) on a previous skill call. */
 export const SkillGhostHistory: Story = { args: { draft: "/skill:mattpocock-skills:teach R", skillHints: true, history: ["/skill:mattpocock-skills:teach Rust lifetimes"] } };
 export const PromptGhostHistory: Story = { args: { draft: "run the", history: ["Run the test suite and fix any failing specs"] } };
+
+/** Pre-drafted follow-up reply suggested from the latest turn, shown inline on an empty composer. */
+export const ReplyGhostPlaceholder: Story = { args: { suggestedReply: "Yes, commit these changes and push the branch" } };
+
+/** Partial prefix match continuing a turn-suggested reply. */
+export const ReplyGhostPrefix: Story = { args: { draft: "Yes, com", suggestedReply: "Yes, commit these changes and push the branch" } };

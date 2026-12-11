@@ -64,6 +64,7 @@ import { type GitBrief, type GitPrBrief, gitBrief, homePath, uncommittedDiffStat
 import { clearGhTokenCache, computeStacks, fetchRepoPrs, repoGitHubSlug, resolveGitHubToken } from "./github.ts";
 import { type AllowedState, branchFile, onBranchEntries, ownerMessage, readAllowed, redoMessage, sessionFile, standingBefore, textOf, Turns, type TurnView, type UndoHost, undoMessage, type UndoResult, undoTo } from "./undo.ts";
 import { maybeSilent, silent } from "./silent.ts";
+import { createReplyStreamFilter, fallbackReplySuggestion, splitReplySuggestion } from "./reply-suggest.ts";
 import { ACP_PREFIX, AcpHost, type Conversation as AcpConversation, cannotRun as acpCannotRun, stopText as acpStopText } from "./acp.ts";
 import { classify, LOOK_TOOLS, pineOwn, pineOwnRefusal, PLAN_REFUSAL, SETUP_TOOLS } from "./actions.ts";
 import { type Quota, Quotas } from "./quota.ts";
@@ -2204,7 +2205,10 @@ export class AgentManager {
 			} else if (m.role === "assistant" && Array.isArray(m.content)) {
 				for (const part of m.content) {
 					if (part.type === "thinking" && part.thinking) entries.push({ kind: "thinking", text: truncate(String(part.thinking), 4000) });
-					else if (part.type === "text" && part.text && !silent(String(part.text))) entries.push({ kind: "text", text: truncate(String(part.text), 20_000) });
+					else if (part.type === "text" && part.text) {
+						const cleaned = splitReplySuggestion(String(part.text)).text;
+						if (cleaned && !silent(cleaned)) entries.push({ kind: "text", text: truncate(cleaned, 20_000) });
+					}
 					else if (part.type === "toolCall") {
 						const entry: TranscriptEntry = { kind: "tool", tool: String(part.name), subject: toolSubject(String(part.name), part.arguments ?? {}) };
 						calls.set(String(part.id), entry);
@@ -5968,6 +5972,7 @@ export class AgentManager {
 			let pendingText = "";
 			/** Whether the answer being written has been shown yet: until then it may still be NO_REPLY, which is shown nowhere. */
 			let spoke = false;
+			const replyFilter = createReplyStreamFilter();
 			let pendingThought = "";
 			let thoughtAt = 0;
 			// A model call, split at its first token: before it the server reads the prompt, after it it writes.
@@ -5981,10 +5986,20 @@ export class AgentManager {
 				// What the model thought comes before what it then said.
 				if (pendingThought) this.publishLive(task, `agent/${agent.id}/thinking`, { ...ids, text: pendingThought }, live_);
 				pendingThought = "";
-				if (ended && !spoke && silent(pendingText)) pendingText = "";
+				if (ended && !spoke) {
+					const { text: cleaned } = splitReplySuggestion(pendingText);
+					if (silent(cleaned)) {
+						pendingText = "";
+						replyFilter.reset();
+					}
+				}
 				if (pendingText && (spoke || ended || !maybeSilent(pendingText))) {
-					this.publishLive(task, `agent/${agent.id}/delta`, { ...ids, text: pendingText }, live_);
+					replyFilter.push(pendingText);
 					pendingText = "";
+				}
+				const chunk = replyFilter.take(ended);
+				if (chunk.emit) {
+					this.publishLive(task, `agent/${agent.id}/delta`, { ...ids, text: chunk.emit }, live_);
 					spoke = true;
 				}
 				if (ended) {
@@ -6227,7 +6242,7 @@ export class AgentManager {
 			} finally {
 				clearStreamWatch();
 				clearTimeout(timer);
-				flush();
+				flush(true);
 				unsubscribe();
 			}
 			const last = [...live.session.messages].reverse().find((m: any) => m.role === "assistant") as any;
@@ -6238,6 +6253,12 @@ export class AgentManager {
 			else if (!last) (status = "failed"), (error = "the model returned nothing");
 			else if (last.stopReason === "error" || last.stopReason === "aborted") (status = "failed"), (error = last.errorMessage ?? last.stopReason);
 			else text = live.session.getLastAssistantText() ?? "";
+			let extractedSuggestion: string | undefined;
+			if (status === "done" && !compacted) {
+				const split = splitReplySuggestion(text);
+				text = split.text;
+				extractedSuggestion = split.suggestion;
+			}
 			const acpNoticeOnly = this.isAcp(live) ? this.acp.takeNoticeOnly(piSessionId(live.session)) : undefined;
 			const settledBoard = task.meta.boardTask !== undefined && !this.boards.heldBy(task.id).some((item) => item.id === task.meta.boardTask);
 			if (status === "done" && !compacted && !task.meta.asked?.length && !ctx.handedOff && !settledBoard && owesAnswer(task, stats.tools.length) && (!text.trim() || Boolean(acpNoticeOnly))) {
@@ -6246,6 +6267,10 @@ export class AgentManager {
 					? acpStopText(acpNoticeOnly.harness, acpNoticeOnly.name, "error", acpNoticeOnly.afterRefusal ? "it gave no answer after its own tool call was refused." : "it gave no answer.")
 					: "gave no answer";
 				text = "";
+			}
+			if (status === "done" && !compacted && this.cfg.defaults.replySuggestions && task.kind === "prompt" && live.trust === "owner" && !live.leaf && !live.ephemeral && !task.meta.unattended) {
+				const nextReply = (!silent(text) ? extractedSuggestion : undefined) ?? fallbackReplySuggestion({ asked: task.meta.asked });
+				if (nextReply) task.meta.suggestedReply = nextReply;
 			}
 		} catch (e) {
 			status = ctx.cancelled ? "cancelled" : "failed";
@@ -6641,7 +6666,7 @@ export class AgentManager {
 		}
 		this.log.info(`task #${task.id} ${task.agent}/${task.session} ${status}${error ? `: ${error}` : ""}${stats ? ` (${stats.ms} ms, ${stats.turns} turns, ${stats.tools.length} tool calls, ${stats.input} tokens read${stats.cached ? ` + ${stats.cached} from cache` : ""}${speedText(speedOf(stats.timing)) ? `, ${speedText(speedOf(stats.timing))}` : ""})` : ""}`);
 		this.liveTurns.delete(task.id);
-		const ev = this.bus.publish(`agent/${task.agent}/${status === "done" ? "done" : "failed"}`, { task: task.id, agent: task.agent, session: task.session, root: task.meta.root ?? task.id, parent: task.parent, depth: task.depth, kind: task.kind, status, text: truncate(text, 4000), error, stats, ...(task.meta.compact ? { compact: true } : {}), ...(task.meta.compaction ? { compaction: task.meta.compaction } : {}) }, { source, cause, hop: true });
+		const ev = this.bus.publish(`agent/${task.agent}/${status === "done" ? "done" : "failed"}`, { task: task.id, agent: task.agent, session: task.session, root: task.meta.root ?? task.id, parent: task.parent, depth: task.depth, kind: task.kind, status, text: truncate(text, 4000), error, stats, ...(task.meta.compact ? { compact: true } : {}), ...(task.meta.compaction ? { compaction: task.meta.compaction } : {}), ...(task.meta.suggestedReply ? { suggestedReply: task.meta.suggestedReply } : {}) }, { source, cause, hop: true });
 		if (task.depth > 0) this.recordLive(task, ev);
 		if (task.reply && status !== "cancelled" && !(status === "done" && silent(text))) {
 			const body = status === "done" ? text || "(no answer)" : `${task.agent} could not finish: ${error ?? status}`;
@@ -7170,7 +7195,7 @@ export class AgentManager {
 					settingsManager.applyOverrides(agent.settings as any);
 				};
 			}
-			const fixed = this.contextBlock(agent, profile, trust === "owner", short(trust));
+			const fixed = this.contextBlock(agent, profile, trust === "owner", short(trust), this.cfg.defaults.replySuggestions && trust === "owner" && !live.leaf && !ephemeral);
 			const services = await createAgentSessionServices({
 				cwd: o.cwd,
 				agentDir: agent.dir,
@@ -8618,7 +8643,7 @@ export class AgentManager {
 	 * the system prompt is the very beginning: one changing word here would make a local model
 	 * read the whole conversation again on every turn. What changes goes into contextNote().
 	 */
-	private contextBlock(agent: AgentConfig, profile: Profile, download: boolean, families = false): string {
+	private contextBlock(agent: AgentConfig, profile: Profile, download: boolean, families = false, suggestReply = false): string {
 		const lines = ["<pine>", `You are the agent "${agent.id}"${agent.description ? ` (${agent.description})` : ""}.`];
 		const servers = Object.keys(profile.mcp);
 		if (servers.length && families) lines.push(`MCP servers: ${servers.map((n) => serverLine(n, profile.mcp[n], true)).join(", ")}.`);
@@ -8632,8 +8657,11 @@ export class AgentManager {
 		lines.push(
 			"<pine-note> blocks come from the daemon (not the message author) and state current time, mode, reach, agents, shared state, and taint. The latest note wins; do not mention it.",
 			'Reply with exactly "NO_REPLY" if a message needs no answer.',
-			"</pine>",
 		);
+		if (suggestReply) {
+			lines.push("When an obvious next reply from your owner follows, end with `<pine-next>short reply</pine-next>` (their language/voice, plain text, no /command).");
+		}
+		lines.push("</pine>");
 		return lines.join("\n");
 	}
 

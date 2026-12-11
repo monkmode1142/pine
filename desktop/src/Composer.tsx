@@ -121,6 +121,9 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 	const [kind, setKind] = useState<"slash" | "skill" | "file" | undefined>();
 	const [atEnd, setAtEnd] = useState(true);
 	const [dismissedFor, setDismissedFor] = useState<string | undefined>(undefined);
+	useEffect(() => {
+		setDismissedFor(undefined);
+	}, [tab.id, tab.suggestedReply]);
 	const recall = useRef(-1);
 	// Dictating: what is heard is put after what was typed, and is text in the input and nothing
 	// more. It is never sent by itself.
@@ -462,6 +465,7 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 		...tab.items.flatMap((i) => (i.t === "user" && !i.from ? [i.text] : [])),
 		...tab.inputs,
 	];
+	const replyCandidate = store.replySuggestions && !tab.busy && !tab.draftSetup?.loop && !questionChips.length && !(card?.type || card?.secret) ? tab.suggestedReply : undefined;
 	const ghost =
 		atEnd && voice === "off" && !card?.secret && dismissedFor !== text && kind !== "file"
 			? ghostSuggestion({
@@ -470,6 +474,7 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 					commands: COMMANDS,
 					activeSuggestion: (kind === "slash" || kind === "skill") && items.length ? (activeItem ?? items[0]) : undefined,
 					history: promptHistory,
+					suggestedReply: replyCandidate,
 				})
 			: undefined;
 
@@ -975,6 +980,7 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 								>
 									<span className="text-transparent">{text}</span>
 									<span className="text-faint">{ghost.suffix}</span>
+									{ghost.source === "reply" && !text ? <Kbd className="ml-1.5 align-middle">Tab</Kbd> : null}
 								</div>
 							) : null}
 							<ComboboxPrimitive.Input
@@ -982,7 +988,9 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 								render={<InputGroupTextarea rows={1} enterKeyHint={newlineByDefault ? "enter" : undefined} className="relative z-10 max-h-48 p-3 leading-snug placeholder:text-faint" />}
 								data-above={card?.secret ? "secret" : card?.type ? "typed" : undefined}
 								placeholder={
-									card?.placeholder && (card.type || card.secret)
+									ghost?.source === "reply" && !text
+										? ""
+										: card?.placeholder && (card.type || card.secret)
 										? card.placeholder
 										: tab.draftSetup?.loop === "goal"
 											? "What should the agent achieve? It works until a judge says the goal is met"

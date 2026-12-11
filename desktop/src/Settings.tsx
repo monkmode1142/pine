@@ -530,6 +530,7 @@ function General() {
 	const field = useId();
 	const notes = overview.data ? [...overview.data.warnings, ...overview.data.modelNotes] : [];
 	const toolCalls = settings.data?.find((x) => x.key === "ui.toolCalls");
+	const replySuggestions = settings.data?.find((x) => x.key === "defaults.replySuggestions");
 	const quickDefaults = settings.data ? GENERAL_DEFAULT_KEYS.map((k) => settings.data!.find((x) => x.key === k)).filter((x): x is Setting => Boolean(x)) : undefined;
 	const modelList = models.data ?? (models.error ? [] : undefined);
 	const systemOpen = matchesFind(s.settingsFind?.find, ["command", "home"]);
@@ -587,6 +588,7 @@ function General() {
 						<Switch id={`${field}-hover-previews`} checked={s.hoverPreviews} onCheckedChange={(hoverPreviews) => void setPref({ hoverPreviews })} />
 					</Field>
 					{toolCalls ? <SettingRow s={toolCalls} reload={settings.reload} /> : null}
+					{replySuggestions ? <SettingRow s={replySuggestions} reload={settings.reload} /> : null}
 					<Field orientation="horizontal" data-find="question-cards">
 						<FieldContent>
 							<FieldLabel htmlFor={`${field}-question-cards`}>Answer questions with a card</FieldLabel>
@@ -761,7 +763,8 @@ function SafetyPage() {
 			!(TIMEOUT_KEYS as readonly string[]).includes(x.key) &&
 			x.key !== "defaults.search" &&
 			x.key !== "defaults.browser" &&
-			x.key !== "defaults.standardSkills",
+			x.key !== "defaults.standardSkills" &&
+			x.key !== "defaults.replySuggestions",
 	);
 
 	return (
