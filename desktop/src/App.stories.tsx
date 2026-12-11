@@ -33,8 +33,8 @@ const meta = {
 	parameters: { layout: "padded" },
 	// What a story sets on the store is put back after it: the next story starts from the store as it was.
 	beforeEach: () => {
-		const { local, service, prefs, connected, agents, conversations, groups, busy, folded, titled, said, openHosts, sidebar, scope, lens, lensViews, lensPins, sectionColors, editingAgent, searchQuery } = store;
-		return () => void Object.assign(store, { local, service, prefs, connected, agents, conversations, groups, busy, folded, titled, said, openHosts, sidebar, scope, lens, lensViews, lensPins, sectionColors, editingAgent, searchQuery });
+		const { local, service, prefs, connected, agents, conversations, groups, busy, folded, titled, said, openHosts, sidebar, scope, lens, lensViews, lensPins, sectionColors, editingAgent, searchQuery, searchOpen, searchFocusSeq } = store;
+		return () => void Object.assign(store, { local, service, prefs, connected, agents, conversations, groups, busy, folded, titled, said, openHosts, sidebar, scope, lens, lensViews, lensPins, sectionColors, editingAgent, searchQuery, searchOpen, searchFocusSeq });
 	},
 	// Opened, so that the snapshot shows the list of machines.
 	play: async ({ canvas, userEvent }) => await userEvent.click(canvas.getByRole("button", { name: /The pine this app uses/ })),
@@ -288,6 +288,8 @@ function Side({ conversations, working = [], lens = "all", view = { scope: ["mai
 	store.lensPins = new Set();
 	store.editingAgent = editing;
 	store.searchQuery = "";
+	store.searchOpen = false;
+	store.searchFocusSeq = 0;
 	store.said = [];
 	return (
 		<SidebarProvider className={cn("h-140 min-h-0 rounded-lg border bg-sidebar", !width && "w-72")} style={width ? { width } : undefined}>
@@ -661,14 +663,23 @@ export const SidebarSearch: Story = {
 	},
 	play: async ({ userEvent }) => {
 		await expect(document.querySelector("[data-slot=lens-toolbar] [data-slot=lens-bar]")).not.toBeNull();
+		await expect(document.querySelector("[data-slot=search-header]")).toBeNull();
 		const trigger = await waitFor(() => document.querySelector<HTMLButtonElement>("[data-slot=search-trigger]")!);
 		await userEvent.click(trigger);
 		const input = await waitFor(() => document.querySelector<HTMLInputElement>("[data-slot=sidebar-search]")!);
+		await expect(document.querySelector("[data-slot=search-header]")).toBeVisible();
 		await userEvent.type(input, "vat");
 		// Matches books by title and scout by message content, while main (outside agent picker scope) stays hidden.
 		await waitFor(() => expect(document.querySelector("[data-slot=lens-list] [data-agent=books][data-session='vat 2026']")).toBeVisible());
 		await expect(document.querySelector("[data-slot=lens-list] [data-agent=scout][data-session='pricing comparison']")).toBeVisible();
 		await expect(document.querySelector("[data-slot=lens-list] [data-agent=main]")).toBeNull();
+		// Clicking a result keeps the inline search field visible with the term until explicitly closed.
+		await userEvent.click(document.querySelector<HTMLElement>("[data-slot=lens-list] [data-agent=books][data-session='vat 2026']")!);
+		await expect(document.querySelector<HTMLInputElement>("[data-slot=sidebar-search]")!).toHaveValue("vat");
+		// Clicking the close button clears the query and removes the inline search field.
+		await userEvent.click(document.querySelector<HTMLButtonElement>("[data-slot=search-close]")!);
+		await waitFor(() => expect(document.querySelector("[data-slot=search-header]")).toBeNull());
+		await expect(store.searchQuery).toBe("");
 	},
 };
 

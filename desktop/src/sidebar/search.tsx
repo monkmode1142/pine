@@ -1,7 +1,6 @@
 import { SearchIcon, XIcon } from "lucide-react";
-import { useRef, useState } from "react";
+import { useEffect, useRef } from "react";
 import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput } from "@/components/ui/input-group";
-import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { SidebarMenuButton } from "@/components/ui/sidebar";
 import { TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { HoverTooltip } from "@/components/hover-tooltip";
@@ -21,89 +20,110 @@ const LABEL: Record<Lens, string> = {
 };
 
 /**
- * Toolbar search trigger that opens a lightweight popover to narrow whatever the active sidebar lens currently shows
- * (after scope, filters, and group-by) by matching titles and contents. Non-modal so matching rows below stay directly
- * clickable while typing.
+ * Toolbar button that opens (or re-focuses) the inline sidebar search field below the toolbar.
+ * When the field is open and empty, clicking again closes it; when a query is active, clicking focuses the field
+ * so an active filter is never hidden out of sight.
  */
-export function SidebarSearch() {
+export function SidebarSearchTrigger() {
 	const s = useModel(store);
-	const [open, setOpen] = useState(false);
+	const waiting = s.waitingForDaemon;
+	const visible = s.searchVisible();
+	const active = s.isSearching();
+
+	const onClick = () => {
+		if (visible && !s.searchQuery) s.closeSearch();
+		else s.openSearch();
+	};
+
+	return (
+		<HoverTooltip>
+			<TooltipTrigger
+				render={
+					<SidebarMenuButton
+						data-slot="search-trigger"
+						isActive={visible}
+						aria-expanded={visible}
+						disabled={waiting}
+						className="w-8 flex-none"
+						aria-label={active ? `${LABEL[s.lens]}: ${s.searchQuery}` : visible ? "Close search" : LABEL[s.lens]}
+						onClick={onClick}
+					/>
+				}
+			>
+				<SearchIcon />
+			</TooltipTrigger>
+			<TooltipContent side="bottom">{active ? `Searching “${s.searchQuery}”` : visible ? "Close search" : LABEL[s.lens]}</TooltipContent>
+		</HoverTooltip>
+	);
+}
+
+/**
+ * Inline search field shown below the sidebar toolbar whenever search is opened or a query is active,
+ * keeping the current term editable and removable via its close (`×`) button.
+ */
+export function SidebarSearchField() {
+	const s = useModel(store);
 	const input = useRef<HTMLInputElement>(null);
 	const waiting = s.waitingForDaemon;
-	const active = s.searchQuery.trim().length > 0;
+	const focusSeq = s.searchFocusSeq;
 
-	const onOpenChange = (next: boolean) => {
-		setOpen(next);
-		if (next) void s.refreshSaid();
-	};
+	useEffect(() => {
+		if (focusSeq > 0) input.current?.focus();
+	}, [focusSeq]);
 
 	const onKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
 		if (e.key === "ArrowDown") {
 			const first = document.querySelector<HTMLElement>("[data-slot=lens-list] [data-slot=sidebar-menu-button], [data-slot=lens-list] [role=option]");
 			if (first) {
 				e.preventDefault();
-				setOpen(false);
 				first.focus();
 			}
-		} else if (e.key === "Escape" && s.searchQuery) {
+		} else if (e.key === "Escape") {
 			e.preventDefault();
 			e.stopPropagation();
-			s.setSearchQuery("");
+			if (s.searchQuery) s.setSearchQuery("");
+			else s.closeSearch();
 		}
 	};
 
-	const clear = () => {
-		s.setSearchQuery("");
-		input.current?.focus();
-	};
+	const closeLabel = s.searchQuery ? "Clear and close search" : "Close search";
 
 	return (
-		<Popover open={open} onOpenChange={onOpenChange}>
-			<HoverTooltip disabled={open}>
-				<TooltipTrigger
-					render={
-						<PopoverTrigger
+		<InputGroup data-slot="search-header" className="min-w-0">
+			<InputGroupAddon>
+				<SearchIcon />
+			</InputGroupAddon>
+			<InputGroupInput
+				ref={input}
+				data-slot="sidebar-search"
+				type="text"
+				disabled={waiting}
+				aria-label={LABEL[s.lens]}
+				placeholder={PLACEHOLDER[s.lens]}
+				value={s.searchQuery}
+				onFocus={() => void s.refreshSaid()}
+				onChange={(e) => s.setSearchQuery(e.target.value)}
+				onKeyDown={onKeyDown}
+			/>
+			{!waiting ? (
+				<InputGroupAddon align="inline-end">
+					<HoverTooltip>
+						<TooltipTrigger
 							render={
-								<SidebarMenuButton
-									data-slot="search-trigger"
-									isActive={active}
-									disabled={waiting}
-									className="w-8 flex-none"
-									aria-label={active ? `${LABEL[s.lens]}: ${s.searchQuery}` : LABEL[s.lens]}
+								<InputGroupButton
+									size="icon-xs"
+									data-slot="search-close"
+									aria-label={closeLabel}
+									onClick={() => s.closeSearch()}
 								/>
 							}
-						/>
-					}
-				>
-					<SearchIcon />
-				</TooltipTrigger>
-				<TooltipContent side="bottom">{active ? `Searching “${s.searchQuery}”` : LABEL[s.lens]}</TooltipContent>
-			</HoverTooltip>
-			<PopoverContent align="end" side="bottom" sideOffset={6} initialFocus={input} className="w-60 p-1.5" data-slot="search-popover">
-				<InputGroup data-slot="search-header" className="min-w-0">
-					<InputGroupAddon>
-						<SearchIcon />
-					</InputGroupAddon>
-					<InputGroupInput
-						ref={input}
-						data-slot="sidebar-search"
-						type="text"
-						disabled={waiting}
-						aria-label={LABEL[s.lens]}
-						placeholder={PLACEHOLDER[s.lens]}
-						value={s.searchQuery}
-						onChange={(e) => s.setSearchQuery(e.target.value)}
-						onKeyDown={onKeyDown}
-					/>
-					{s.searchQuery && !waiting ? (
-						<InputGroupAddon align="inline-end">
-							<InputGroupButton size="icon-xs" aria-label="Clear search" onClick={clear}>
-								<XIcon />
-							</InputGroupButton>
-						</InputGroupAddon>
-					) : null}
-				</InputGroup>
-			</PopoverContent>
-		</Popover>
+						>
+							<XIcon />
+						</TooltipTrigger>
+						<TooltipContent side="bottom">{closeLabel}</TooltipContent>
+					</HoverTooltip>
+				</InputGroupAddon>
+			) : null}
+		</InputGroup>
 	);
 }

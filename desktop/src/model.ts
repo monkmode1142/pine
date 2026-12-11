@@ -1802,6 +1802,8 @@ export class Store extends Model {
 		this.focus = undefined;
 		this.chatLast = undefined;
 		this.selected = new Set();
+		this.searchQuery = "";
+		this.searchOpen = false;
 		this.applySidebar(this.envSidebars.get(nextEnv));
 		if (typeof bridge.windowLayout !== "function") this.syncFlatSidebarStorage();
 		this.pendingProjectReveal = undefined;
@@ -2614,10 +2616,38 @@ export class Store extends Model {
 
 	/** The text currently typed in the sidebar's search field (in memory only, never persisted). */
 	searchQuery = "";
+	/** Whether the sidebar's inline search field is open (in memory only, never persisted). */
+	searchOpen = false;
+	/** Monotonic counter bumped whenever the inline search field should take focus. */
+	searchFocusSeq = 0;
 
 	/** Whether the sidebar search field currently has a non-empty query. */
 	isSearching(): boolean {
 		return this.searchQuery.trim().length > 0;
+	}
+
+	/** Whether the sidebar's inline search field is shown: explicitly opened, or whenever a query is active. */
+	searchVisible(): boolean {
+		return this.searchOpen || this.searchQuery.length > 0;
+	}
+
+	/** Opens the sidebar's inline search field and focuses it (or re-focuses it when already shown). */
+	openSearch(): void {
+		this.searchOpen = true;
+		this.searchFocusSeq++;
+		void this.refreshSaid();
+		this.touch();
+	}
+
+	/** Clears any active sidebar search query and removes the inline search field. */
+	closeSearch(): void {
+		if (!this.searchOpen && !this.searchQuery) return;
+		this.searchOpen = false;
+		if (this.searchQuery) {
+			this.searchQuery = "";
+			if (this.selected.size) this.selected = new Set();
+		}
+		this.touch();
 	}
 
 	setLens(lens: Lens): void {

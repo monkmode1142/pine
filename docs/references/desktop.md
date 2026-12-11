@@ -112,8 +112,9 @@ for you across connected machines.
 ### Sidebar lenses
 
 One compact toolbar row below the title bar holds the **lens dropdown** joined with the **agent
-picker** (`ButtonGroup`), followed by a **search popover** (`🔍`), the lens's primary `+` action,
-and the **view menu** (agent filter scope persists across lenses, and per-lens grouping, sort, and
+picker** (`ButtonGroup`), followed by a **search button** (`🔍`) that opens an inline search field
+below the toolbar (with an `×` button to clear and remove it), the lens's primary `+` action, and
+the **view menu** (agent filter scope persists across lenses, and per-lens grouping, sort, and
 filters persist per window separately for All agents and each single agent):
 
 | Lens | Contents | Group by | Filters | Primary action |

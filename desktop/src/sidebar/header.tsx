@@ -23,7 +23,7 @@ import { store } from "../model.ts";
 import { type AgentEdit, agentItems, agentMenu, agentPicked } from "./agent-menu.ts";
 import { LENS_VIEW } from "./index.tsx";
 import { openSelectedWorktreeMenu } from "./rows.tsx";
-import { SidebarSearch } from "./search.tsx";
+import { SidebarSearchField, SidebarSearchTrigger } from "./search.tsx";
 
 const SIDEBAR_LAYOUTS: Array<{ value: SidebarLayout; label: string }> = [
 	{ value: "curved", label: "Curved rail" },
@@ -62,14 +62,15 @@ export function SidebarActivity({
 }
 
 /**
- * What every lens has at its top: one compact toolbar row (`[lens | agent picker]`, search popover, `+`, view menu),
- * and the selection bar when rows are picked.
+ * What every lens has at its top: one compact toolbar row (`[lens | agent picker]`, search trigger, `+`, view menu),
+ * the inline search field whenever search is open or active, and the selection bar when rows are picked.
  */
 export function LensHeader() {
 	const s = store;
 	return (
 		<>
 			<LensToolbar />
+			{s.searchVisible() ? <SidebarSearchField /> : null}
 			{s.selected.size ? <SelectionBar /> : null}
 		</>
 	);
@@ -77,7 +78,7 @@ export function LensHeader() {
 
 /**
  * The sidebar's unified single-row toolbar: lens dropdown joined with the agent picker (`ButtonGroup`), followed by
- * search (popover), the lens's `+` action, and the view menu. While the picker shows one agent alone it is that
+ * the search trigger, the lens's `+` action, and the view menu. While the picker shows one agent alone it is that
  * agent's line: right-click opens its menu, and an agent with no line in the list below is renamed inline here.
  */
 function LensToolbar() {
@@ -172,7 +173,7 @@ function LensToolbar() {
 						className="mx-0.5"
 					/>
 				) : null}
-				<SidebarSearch />
+				<SidebarSearchTrigger />
 				<New />
 				<ViewMenu
 					groups={groupByOptions(lens, s.scope)}

@@ -295,7 +295,7 @@ function WorkBodyLoaded() {
 					actions={
 						searching ? (
 							<>
-								<Button variant="outline" size="sm" data-empty-action="clear-search" onClick={() => s.setSearchQuery("")}>Clear search</Button>
+								<Button variant="outline" size="sm" data-empty-action="clear-search" onClick={() => s.closeSearch()}>Clear search</Button>
 								{filtered ? <Button variant="outline" size="sm" data-empty-action="clear-filters" onClick={() => s.clearLensFilters("work")}>Clear filters</Button> : null}
 								{scoped ? <Button variant="outline" size="sm" data-empty-action="all-agents" onClick={() => s.setScope([])}>All agents</Button> : null}
 							</>
