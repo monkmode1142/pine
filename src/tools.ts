@@ -1288,7 +1288,7 @@ export function pineTools(manager: AgentManager, agent: AgentConfig, live: Live,
 					ids: Type.Optional(Type.Array(Type.String(), { description: 'Pin IDs to clear (for "clear_pins"); leave out to clear all pins' })),
 				}),
 				execute: async (_id, p) => {
-					const session = live.key;
+					const session = live.perm.startsWith(`${agent.id}:`) ? live.perm.slice(agent.id.length + 1) : live.key;
 					const designsRoot = agentDesignsDir(agent);
 					if (p.action === "list") {
 						const workspaces = listDesignWorkspaces(designsRoot);
@@ -1412,7 +1412,8 @@ export function pineTools(manager: AgentManager, agent: AgentConfig, live: Live,
 					path: Type.String({ description: 'File path inside the current folder or workspace, e.g. "PLAN.md" or "docs/design.md"' }),
 				}),
 				execute: async (_id, p) => {
-					const rel = manager.openFile(agent.id, live.key, p.path, live.folder ?? agent.workspace);
+					const session = live.perm.startsWith(`${agent.id}:`) ? live.perm.slice(agent.id.length + 1) : live.key;
+					const rel = manager.openFile(agent.id, session, p.path, live.folder ?? agent.workspace);
 					return ok(`Opened ${rel} in the file viewer.`);
 				},
 			}),

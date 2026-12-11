@@ -926,6 +926,8 @@ export class Store extends Model {
 	focus?: string;
 	/** The conversation the side panel showed last: it follows the conversation in front, and stays when a tab that is none comes to the front. */
 	private chatLast?: Tab;
+	/** Side-panel view an agent asked to open while that conversation wasn't `codeTab`, opened once the owner activates it. */
+	private pendingCodeViews = new Map<string, CodeView>();
 	/** Tabs in the order they were last brought to the front, the most recent last. */
 	private recentTabs: Tab[] = [];
 	/** In a narrow window, which pane lies over the tab as a sheet, if one does: a matter of the moment, never kept. */
@@ -1399,7 +1401,7 @@ export class Store extends Model {
 		if (!done) return false;
 		const moved = (key: string) => (key === from ? to : key.startsWith(`${from}:`) ? `${to}${key.slice(from.length)}` : /^section:[a-z]+:agent:/.test(key) && key.endsWith(`:agent:${from}`) ? `${key.slice(0, -from.length)}${to}` : key);
 		for (const t of this.tabs) if (t.kind === "chat" && t.agent === from) ((t.agent = to), t.touch());
-		for (const map of [this.conversations, this.groups, this.placed, this.taints, this.sessionModes, this.busy, this.ended, this.titles, this.codeFiles, this.envDrafts()] as Array<Map<string, unknown>>) {
+		for (const map of [this.conversations, this.groups, this.placed, this.taints, this.sessionModes, this.busy, this.ended, this.titles, this.codeFiles, this.pendingCodeViews, this.envDrafts()] as Array<Map<string, unknown>>) {
 			for (const [key, value] of [...map]) {
 				if (moved(key) === key) continue;
 				map.delete(key);
@@ -1873,6 +1875,7 @@ export class Store extends Model {
 		this.pendingFind = undefined;
 		this.settingsAgent = undefined;
 		this.codeFiles.clear();
+		this.pendingCodeViews.clear();
 		this.scrolls.clear();
 		if (this.layoutSoon) ((clearTimeout(this.layoutSoon)), (this.layoutSoon = undefined));
 		this.browser = undefined;
@@ -3915,6 +3918,14 @@ export class Store extends Model {
 		this.place(tab);
 		this.dock = dock.setFront(this.dock, tab.item);
 		this.focus = dock.groupHolding(this.dock, tab.item)?.id ?? this.focus;
+		if (tab.kind === "chat") {
+			const pending = this.pendingCodeViews.get(tab.key);
+			if (pending) {
+				this.pendingCodeViews.delete(tab.key);
+				this.setCodeView(pending);
+				if (!this.shown("code")) this.open("code");
+			}
+		}
 		this.saveTabs();
 		this.touch();
 		this.badge();
@@ -4566,6 +4577,7 @@ export class Store extends Model {
 		const { agent, session } = tab;
 		// Fetch conversation metadata (single `/open` round-trip) and history in one parallel wave; fall back for older daemons.
 		let rawTodos: Todo[] | undefined;
+		const designTick = tab.designAgentTick;
 		const metaPromise = api.openConversation(agent, session).then(
 			(opened) => {
 				tab.folder = opened.folder.folder;
@@ -4585,8 +4597,8 @@ export class Store extends Model {
 				tab.programsRead = true;
 				tab.boards = opened.boards ?? [];
 				tab.boardAsked = Date.now();
-				if (opened.design) tab.design = sanitizeDesignState(opened.design, EMPTY_DESIGN);
-				else if (tab === this.active) void this.refreshDesign(tab);
+				if (opened.design && tab.designAgentTick === designTick) tab.design = sanitizeDesignState(opened.design, EMPTY_DESIGN);
+				else if (!opened.design && tab === this.active) void this.refreshDesign(tab);
 				rawTodos = opened.todos ?? [];
 				return true;
 			},
@@ -4843,12 +4855,35 @@ export class Store extends Model {
 		const prevRoots = new Set(tab.roots);
 		const prevRunning = new Set(tab.running);
 		const wasRunning = prevRunning.size > 0;
+		const designTick = tab.designAgentTick;
 		tab.held = [];
 		let sync: { done: Set<number>; replayed: Set<number>; replayedSeq: number; runningStarted?: number } = { done: new Set<number>(), replayed: new Set<number>(), replayedSeq: 0 };
 		let refilled = false;
 		try {
-			const raw = await api.history(agent, session).catch(() => undefined);
+			const [raw, designState] = await Promise.all([
+				api.history(agent, session).catch(() => undefined),
+				api.design(agent, session).catch(() => undefined),
+			]);
 			if (epoch !== this.loadEpoch || !this.tabs.includes(tab) || !raw) return;
+			if (designState && tab.designAgentTick === designTick) {
+				const prev = tab.design;
+				const clean = sanitizeDesignState(designState, EMPTY_DESIGN);
+				if (!sameDesignContent(prev, clean)) {
+					tab.design = clean;
+					if (clean.open && (!prev.open || clean.workspace !== prev.workspace)) {
+						tab.designAgentTick++;
+						if (tab === this.codeTab) {
+							this.pendingCodeViews.delete(tab.key);
+							this.setCodeView("design");
+							if (!this.shown("code")) this.open("code");
+						} else {
+							this.pendingCodeViews.set(tab.key, "design");
+						}
+					}
+					tab.touch();
+					this.dirty.add(this);
+				}
+			}
 			const history = raw.filter((t) => isConversationTurn(t)).reverse();
 			const hasRunning = history.some((t) => t.status === "running");
 			const hasPendingWaiting = tab.items.some((i) => Boolean(i.waits));
@@ -6675,9 +6710,12 @@ export class Store extends Model {
 	 */
 	async refreshDesign(tab: Tab): Promise<void> {
 		if (tab.kind !== "chat" || this.service.status !== "ready") return;
+		const tick = tab.designAgentTick;
 		const state = await api.design(tab.agent, tab.session).catch(() => undefined);
-		if (!state) return;
-		tab.design = sanitizeDesignState(state, EMPTY_DESIGN);
+		if (!state || tab.designAgentTick !== tick) return;
+		const clean = sanitizeDesignState(state, EMPTY_DESIGN);
+		if (sameDesignContent(tab.design, clean)) return;
+		tab.design = clean;
 		tab.touch();
 		this.touch();
 	}
@@ -6685,6 +6723,7 @@ export class Store extends Model {
 	/** Opens the Design view in the code panel for `tab`, optionally focusing a workspace (and frame). */
 	async openDesign(tab: Tab, workspace?: string, file?: string): Promise<void> {
 		if (tab.kind !== "chat") return;
+		this.pendingCodeViews.delete(tab.key);
 		const patch: Omit<Partial<DesignState>, "workspace" | "activeFile" | "preset" | "selection"> & {
 			workspace?: string | null;
 			activeFile?: string | null;
@@ -8160,7 +8199,10 @@ export class Store extends Model {
 	}
 
 	close(which: Beside): void {
-		if (which === "code" && this.codeTab?.design.open) void this.updateDesign(this.codeTab, { open: false });
+		if (which === "code" && this.codeTab) {
+			this.pendingCodeViews.delete(this.codeTab.key);
+			if (this.codeTab.design.open) void this.updateDesign(this.codeTab, { open: false });
+		}
 		if (this.sheets) {
 			if (this.sheet === which) this.sheet = undefined;
 			return this.touch();
@@ -8541,40 +8583,65 @@ export class Store extends Model {
 		}
 		// Design pane state changed (e.g. the agent called the `design` tool to open/update artboards or clear pins).
 		if (e.topic === "pine/design") {
-			const tab = this.tabs.find((t) => t.kind === "chat" && t.agent === p.agent && t.session === p.session);
-			if (tab && p.state) {
+			const agent = typeof p.agent === "string" ? p.agent : "";
+			const session = typeof p.session === "string" ? p.session : "";
+			const key = agent && session ? `${agent}:${session}` : "";
+			const tab = this.tabs.find((t) => t.kind === "chat" && t.agent === agent && t.session === session);
+			if (p.state) {
 				const clean = sanitizeDesignState(p.state, EMPTY_DESIGN);
 				const fromAgent = p.source === "agent";
-				const changed = fromAgent || !sameDesignContent(tab.design, clean);
-				if (changed) {
-					tab.design = clean;
-					if (fromAgent) tab.designAgentTick++;
-					tab.touch();
-				}
-				if (fromAgent && tab === this.codeTab) {
-					if (tab.design.open) {
-						this.setCodeView("design");
-						if (!this.shown("code")) this.open("code");
-					} else if (this.isOpen("code") && this.codeView === "design") {
-						this.close("code");
+				if (tab) {
+					const changed = fromAgent || !sameDesignContent(tab.design, clean);
+					if (changed) {
+						tab.design = clean;
+						if (fromAgent) tab.designAgentTick++;
+						tab.touch();
 					}
-					this.dirty.add(this);
-				} else if (changed) {
-					this.dirty.add(this);
+					if (fromAgent) {
+						if (tab === this.codeTab) {
+							if (key) this.pendingCodeViews.delete(key);
+							if (tab.design.open) {
+								this.setCodeView("design");
+								if (!this.shown("code")) this.open("code");
+							} else if (this.isOpen("code") && this.codeView === "design") {
+								this.close("code");
+							}
+							this.dirty.add(this);
+						} else if (key) {
+							if (tab.design.open) this.pendingCodeViews.set(key, "design");
+							else if (this.pendingCodeViews.get(key) === "design") this.pendingCodeViews.delete(key);
+							if (changed) this.dirty.add(this);
+						} else if (changed) {
+							this.dirty.add(this);
+						}
+					} else if (changed) {
+						this.dirty.add(this);
+					}
+				} else if (fromAgent && key) {
+					if (clean.open) this.pendingCodeViews.set(key, "design");
+					else if (this.pendingCodeViews.get(key) === "design") this.pendingCodeViews.delete(key);
 				}
 			}
 			return;
 		}
 		// Agent asked to open a file in the side panel's Files view (the `open_file` tool).
 		if (e.topic === "pine/file") {
-			const tab = this.tabs.find((t) => t.kind === "chat" && t.agent === p.agent && t.session === p.session);
-			if (tab && typeof p.file === "string" && p.file) {
-				this.setCodeFile(tab.key, p.file);
-				tab.codeTick++;
-				tab.touch();
-				if (tab === this.codeTab) {
+			const agent = typeof p.agent === "string" ? p.agent : "";
+			const session = typeof p.session === "string" ? p.session : "";
+			const key = agent && session ? `${agent}:${session}` : "";
+			const tab = this.tabs.find((t) => t.kind === "chat" && t.agent === agent && t.session === session);
+			if (key && typeof p.file === "string" && p.file) {
+				this.setCodeFile(key, p.file);
+				if (tab) {
+					tab.codeTick++;
+					tab.touch();
+				}
+				if (tab && tab === this.codeTab) {
+					this.pendingCodeViews.delete(key);
 					this.setCodeView("files");
 					if (!this.shown("code")) this.open("code");
+				} else {
+					this.pendingCodeViews.set(key, "files");
 				}
 				this.dirty.add(this);
 			}
@@ -8953,6 +9020,8 @@ export class Store extends Model {
 			}
 			const ended = this.ended.get(`${agent}:${session}`);
 			if (ended) this.ended.delete(`${agent}:${session}`), this.ended.set(`${agent}:${p.to}`, ended);
+			const pendingView = this.pendingCodeViews.get(`${agent}:${session}`);
+			if (pendingView) this.pendingCodeViews.delete(`${agent}:${session}`), this.pendingCodeViews.set(`${agent}:${p.to}`, pendingView);
 			const bg = this.backgrounds.get(`${agent}:${session}`);
 			if (bg) {
 				this.backgrounds.delete(`${agent}:${session}`);
@@ -8962,6 +9031,7 @@ export class Store extends Model {
 			void this.refreshTaints();
 		} else if (p.change === "remove") {
 			const key = `${agent}:${session}`;
+			this.pendingCodeViews.delete(key);
 			if (this.backgrounds.delete(key)) this.backgroundsV++;
 			const queue = this.ownRemoves.get(key);
 			const mark = queue?.shift();
@@ -9310,7 +9380,15 @@ export class Store extends Model {
 				const key = `${p.task}:${p.call}`;
 				if (p.phase === "start") {
 					// The agent wants its owner to see the browser: it is a part of the side panel.
-					if (!replay && /(^|_)browser_show$/.test(String(p.tool)) && tab === this.active && depth === 0) (this.setCodeView("browser"), this.open("code"));
+					if (!replay && /(^|_)browser_show$/.test(String(p.tool)) && depth === 0) {
+						if (tab === this.codeTab) {
+							this.pendingCodeViews.delete(tab.key);
+							this.setCodeView("browser");
+							this.open("code");
+						} else {
+							this.pendingCodeViews.set(tab.key, "browser");
+						}
+					}
 					tab.toolCalls++;
 					if (depth === 0) this.foldWords(tab, p.task, at);
 					// A question to the owner is not work: it stands in the thread as what was asked. What it asked comes with
