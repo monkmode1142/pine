@@ -76,7 +76,7 @@ function prIcon(state: NonNullable<PreviewMetadata["pr"]>["state"]) {
 	return GitPullRequestIcon;
 }
 
-function PreviewMessageRow({ message, timeLabel }: { message: PreviewMessage; timeLabel?: string }) {
+function PreviewMessageRow({ message, timeLabel, first }: { message: PreviewMessage; timeLabel?: string; first?: boolean }) {
 	const timeFooter =
 		timeLabel && message.at !== undefined ? (
 			<MessageFooter className={cn("text-[11px] font-normal", message.role === "assistant" && "px-0")}>
@@ -105,7 +105,7 @@ function PreviewMessageRow({ message, timeLabel }: { message: PreviewMessage; ti
 					) : null}
 					{message.text ? (
 						<Bubble align="end" variant="muted" className="max-w-[86%]">
-							<BubbleContent className="text-xs">
+							<BubbleContent className={cn(!first && "text-xs")}>
 								<p className="line-clamp-3 break-words">{message.text}</p>
 							</BubbleContent>
 						</Bubble>
@@ -118,7 +118,7 @@ function PreviewMessageRow({ message, timeLabel }: { message: PreviewMessage; ti
 	return (
 		<Message align="start" data-preview-role="assistant">
 			<MessageContent className="gap-1">
-				<p className="line-clamp-3 break-words text-xs leading-relaxed text-popover-foreground/90">{stripMarkdown(message.text)}</p>
+				<p className={cn("line-clamp-3 break-words leading-relaxed text-popover-foreground/90", first ? "text-sm" : "text-xs")}>{stripMarkdown(message.text)}</p>
 				{timeFooter}
 			</MessageContent>
 		</Message>
@@ -274,7 +274,7 @@ export function ConversationPreview({ data, attention, metadata, header, classNa
 						<div data-slot="preview-messages" className={cn("flex flex-col gap-2.5 px-3 pt-2.5", frontAttention ? "pb-2" : "pb-2.5")}>
 							{slice?.head ? (
 								<>
-									<PreviewMessageRow message={slice.head} timeLabel={timestamps?.get(slice.head.id)} />
+									<PreviewMessageRow message={slice.head} timeLabel={timestamps?.get(slice.head.id)} first />
 									{slice.hiddenCount > 0 ? (
 										<Marker variant="separator" className="text-[10px]">
 											<MarkerContent className="tabular-nums">
@@ -284,8 +284,8 @@ export function ConversationPreview({ data, attention, metadata, header, classNa
 									) : null}
 								</>
 							) : null}
-							{slice?.tail.map((msg) => (
-								<PreviewMessageRow key={msg.id} message={msg} timeLabel={timestamps?.get(msg.id)} />
+							{slice?.tail.map((msg, i) => (
+								<PreviewMessageRow key={msg.id} message={msg} timeLabel={timestamps?.get(msg.id)} first={!slice.head && i === 0} />
 							))}
 						</div>
 					) : null}
