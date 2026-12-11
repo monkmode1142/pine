@@ -49,13 +49,15 @@ const DEFAULT_COOLDOWNS = {
 	device: 4,
 	theme: 4,
 	brand: 2,
-	formFactor: 2,
+	// Only 2 desktop form factors exist (laptop/display); cooldown 1 alternates them without blocking desktop PRs.
+	formFactor: 1,
 };
 
 // Low-cardinality parameters use max consecutive streak instead of a long value ban.
 const STREAK_LIMITS = {
 	polarity: { default: 2 },
-	mode: { "2d": 1, "3d": 3, default: 2 },
+	// Never run two 2D reels back-to-back, but never force a multi-pane 3D showcase into 2D.
+	mode: { "2d": 1, "3d": Infinity, default: 2 },
 };
 
 const LIGHT_THEME_RE = /(light|latte|dawn|day|paper|snow|ivory|cream|solarized-light)/i;
