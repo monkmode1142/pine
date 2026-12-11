@@ -831,6 +831,8 @@ export class Store extends Model {
 	editingAgent?: { id: string; what: "rename" | "color" };
 	/** Pinned projects and worktrees, by folder ("project:<folder>", "worktree:<path>"). */
 	lensPins = new Set<string>(localJson("pine.lensPins", [] as string[], isStringArray));
+	/** When true, pinned conversations are shown only in the Pinned zone and hidden from the list below. */
+	pinnedOnlyHere = localStorage.getItem("pine.pinnedOnlyHere") === "true";
 	/** The names the owner gave folders in the side bar, by folder; a folder without one goes by its own name (`projectName`). */
 	projectNames = new Map<string, string>(Object.entries(localJson("pine.projectNames", {} as Record<string, string>, isStringRecord)));
 	/** The colors the owner gave sidebar collapsible sections (folders and groups), by section key (`#rrggbb`, clamped for readability). */
@@ -1056,6 +1058,7 @@ export class Store extends Model {
 			...(this.lensPins.size ? { pinned: [...this.lensPins] } : {}),
 			...(this.projectNames.size ? { named: Object.fromEntries(this.projectNames) } : {}),
 			...(this.sectionColors.size ? { colored: Object.fromEntries(this.sectionColors) } : {}),
+			...(this.pinnedOnlyHere ? { pinnedOnlyHere: true } : {}),
 			...this.sideView(),
 		};
 	}
@@ -1072,6 +1075,7 @@ export class Store extends Model {
 				.map(([k, v]) => [k, clampSectionColor(v)] as const)
 				.filter((entry): entry is [string, string] => Boolean(entry[1])),
 		);
+		this.pinnedOnlyHere = saved?.pinnedOnlyHere === true;
 	}
 
 	private syncFlatSidebarStorage(): void {
@@ -1082,6 +1086,7 @@ export class Store extends Model {
 			localStorage.setItem("pine.lensPins", JSON.stringify([...this.lensPins]));
 			localStorage.setItem("pine.projectNames", JSON.stringify(Object.fromEntries(this.projectNames)));
 			localStorage.setItem("pine.sectionColors", JSON.stringify(Object.fromEntries(this.sectionColors)));
+			localStorage.setItem("pine.pinnedOnlyHere", this.pinnedOnlyHere ? "true" : "false");
 		} catch {
 			// No writable storage here (e.g. private browsing).
 		}
@@ -2474,6 +2479,14 @@ export class Store extends Model {
 		this.toggleFold(sectionFold(lens, key));
 	}
 
+	/** Show pinned conversations only in the Pinned zone (`true`) or keep them in the list below too (`false`, default). */
+	setPinnedOnlyHere(onlyHere: boolean): void {
+		if (this.pinnedOnlyHere === onlyHere) return;
+		this.pinnedOnlyHere = onlyHere;
+		this.keepSidebar();
+		this.touch();
+	}
+
 	/**
 	 * Every conversation of every agent: the same ones in every grouping of the side bar. An agent's own conversation
 	 * is among them from the start, before anything was said in it, so that no agent is ever without one.
@@ -3035,7 +3048,7 @@ export class Store extends Model {
 		if (!m.agentBodies) m.agentBodies = new Map();
 		const cached = m.agentBodies.get(id);
 		if (cached) return cached;
-		const rows = this.agentRows(id);
+		const rows = this.pinnedOnlyHere ? this.agentRows(id).filter((c) => !isPinned(c)) : this.agentRows(id);
 		const filtered = this.lensView("all").filters.length > 0;
 		const q = this.searchQuery.trim().toLowerCase();
 		const keep =
@@ -3055,6 +3068,7 @@ export class Store extends Model {
 			const byFolder = levels.includes("folder");
 			const q = this.searchQuery.trim().toLowerCase();
 			const entries = this.scopedEntries().filter((e) => {
+				if (this.pinnedOnlyHere && isPinned(e.c)) return false;
 				const folder = e.c.worktree?.repo ?? e.c.folder;
 				const pinned = e.c.pinned || (byFolder && Boolean(folder && this.lensPins.has(projectKey(folder))));
 				return passes(filters, pinned, this.entryStanding(e)) && (!q || this.matchesConversation(e.agent, e.c, q));
@@ -4159,10 +4173,13 @@ export class Store extends Model {
 		const c = this.agentRows(agent).find((x) => x.session === session);
 		const groups = this.groupBys("all");
 		const keys = revealSectionKeys(groups, agent, c, Boolean(this.soleAgent()), Date.now());
-		const holders = [
-			...keys.map((key) => sectionFold("all", key)),
-			...(c?.group && groups.includes("agent") ? [`${agent}:group:${c.group}`] : []),
-		];
+		const holders =
+			this.pinnedOnlyHere && c && isPinned(c)
+				? [sectionFold("all", "pinned")]
+				: [
+						...keys.map((key) => sectionFold("all", key)),
+						...(c?.group && groups.includes("agent") ? [`${agent}:group:${c.group}`] : []),
+					];
 		if (holders.filter((key) => this.folded.delete(key)).length) {
 			this.keepSidebar();
 		}
@@ -4304,6 +4321,7 @@ export class Store extends Model {
 				...(this.lensPins.size ? { pinned: [...this.lensPins] } : {}),
 				...(this.projectNames.size ? { named: Object.fromEntries(this.projectNames) } : {}),
 				...(this.sectionColors.size ? { colored: Object.fromEntries(this.sectionColors) } : {}),
+				...(this.pinnedOnlyHere ? { pinnedOnlyHere: true } : {}),
 				...this.sideView(),
 			};
 			this.tabsSaved = bridge.windowLayout(snapshot).catch(() => {});

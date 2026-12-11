@@ -1,15 +1,20 @@
-import { MessageSquareIcon, MessageSquarePlusIcon, PlusIcon, SearchIcon } from "lucide-react";
+import { ChevronDownIcon, ChevronRightIcon, MessageSquareIcon, MessageSquarePlusIcon, PlusIcon, SearchIcon, StarIcon } from "lucide-react";
 import { type RefObject, useEffect, useRef } from "react";
 import { Listbox } from "@ui-sdk/react/listbox";
 import { Button } from "@/components/ui/button";
-import { SidebarGroup, SidebarMenu, SidebarMenuButton } from "@/components/ui/sidebar";
-import { type ConversationNode, threaded } from "../lenses.ts";
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
+import { SidebarGroup, SidebarGroupContent, SidebarGroupLabel, SidebarMenu, SidebarMenuButton } from "@/components/ui/sidebar";
+import { Switch } from "@/components/ui/switch";
+import { TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { HoverTooltip } from "@/components/hover-tooltip";
+import { StatusMark } from "@/components/status-mark";
+import { type ConversationNode, sectionStanding, threaded } from "../lenses.ts";
 import { LISTBOX } from "../lists.tsx";
 import { store } from "../model.ts";
 import { shortcut } from "../text.ts";
 import { oneAgent, StartWith } from "./add-menu.tsx";
 import { AgentSection, ConversationGroup } from "./agents.tsx";
-import { DROP_TARGET, useDragScroll, useDrop, usePinDrop } from "./drag.ts";
+import { DROP_TARGET, useDragScroll, useDrop, usePinDragActive, usePinDrop } from "./drag.ts";
 import { ProjectLine } from "./projects.tsx";
 import { ConversationRow, ConversationsSkeleton, EntryRows, isLastAtDepth, LensEmpty, rowsPick } from "./rows.tsx";
 import { AgentLabel, LensSection } from "./section.tsx";
@@ -129,17 +134,97 @@ function useRevealed(list: RefObject<HTMLDivElement | null>) {
 	}, [n]);
 }
 
-/** What is pinned, above the list in every grouping: the pinned conversations of the agents shown, as a way to them. The list below is complete, and has them where they belong too. */
+/** Flush animated dashed outline rendered on the Pinned well only while an eligible drag is active. */
+function PinnedDash() {
+	return (
+		<svg data-slot="pinned-dash" aria-hidden="true">
+			<rect x="0" y="0" width="100%" height="100%" rx="9.5" ry="9.5" />
+		</svg>
+	);
+}
+
+/**
+ * What is pinned, above the list in every grouping: a recessed collapsible drop well holding the pinned conversations
+ * of the agents shown. By default (`pinnedOnlyHere` off) they stay in the list below as well; toggling "Only here"
+ * hides them from the list below. When nothing is pinned yet, the well stays hidden at rest and appears during a drag
+ * of an unpinned conversation so it can be dropped straight in.
+ */
 function Pinned() {
 	const s = store;
 	const entries = s.pinnedEntries();
-	// A conversation dropped on Pinned is pinned.
 	const drop = usePinDrop();
-	if (!entries.length) return null;
+	const pinDrag = usePinDragActive();
+	if (!entries.length) {
+		if (!pinDrag) return null;
+		return (
+			<div
+				data-slot="pinned-zone"
+				data-section="pinned"
+				data-pin-drag=""
+				{...drop}
+				className="mx-1.5 mt-0.5 mb-2 flex items-center justify-center gap-1.5 px-3 py-2.5 text-xs font-medium text-muted-foreground data-[drop]:text-foreground"
+			>
+				<PinnedDash />
+				<StarIcon className="size-3.5 shrink-0" />
+				<span>Drop here to pin</span>
+			</div>
+		);
+	}
+	const searching = s.isSearching();
+	const open = searching || s.sectionOpen("pinned");
+	const mark = sectionStanding(s.entriesStanding(entries), open);
+	const container = (
+		<SidebarGroup
+			data-slot="pinned-zone"
+			data-section="pinned"
+			data-state={open ? "open" : "closed"}
+			data-pin-drag={pinDrag ? "" : undefined}
+			{...drop}
+			className="mx-1.5 mt-0.5 mb-2 w-auto p-0.5"
+		/>
+	);
 	return (
-		<LensSection name="pinned" label="Pinned" standing={s.entriesStanding(entries)} {...drop} className={DROP_TARGET}>
-			<EntryRows label="Pinned conversations" entries={entries} showAgent={!s.soleAgent()} />
-		</LensSection>
+		<Collapsible open={open} onOpenChange={() => !searching && s.toggleSection("pinned")} render={container}>
+			{pinDrag ? <PinnedDash /> : null}
+			<div className="relative flex items-center">
+				<SidebarGroupLabel
+					render={<CollapsibleTrigger />}
+					className="w-full gap-1.5 text-left hover:bg-sidebar-accent hover:text-sidebar-accent-foreground"
+				>
+					<StarIcon className="text-faint" />
+					<span>Pinned</span>
+					{open ? <ChevronDownIcon className="text-faint" /> : <ChevronRightIcon className="text-faint" />}
+					{mark ? <StatusMark standing={mark} className={open ? "ml-1" : "ml-auto"} /> : null}
+				</SidebarGroupLabel>
+				{open ? (
+					<HoverTooltip>
+						<TooltipTrigger
+							render={
+								<label className="absolute right-1.5 flex cursor-pointer items-center gap-1.5 rounded-sm px-1 py-0.5 text-xs text-faint transition-colors hover:text-muted-foreground has-data-checked:text-muted-foreground" />
+							}
+						>
+							<span>Only here</span>
+							<Switch
+								size="sm"
+								checked={s.pinnedOnlyHere}
+								onCheckedChange={(checked) => s.setPinnedOnlyHere(checked)}
+								aria-label="Show pinned conversations only in Pinned"
+							/>
+						</TooltipTrigger>
+						<TooltipContent side="bottom">
+							{s.pinnedOnlyHere
+								? "Pinned conversations are hidden from the list below"
+								: "Show pinned conversations only here (hide from the list below)"}
+						</TooltipContent>
+					</HoverTooltip>
+				) : null}
+			</div>
+			<CollapsibleContent>
+				<SidebarGroupContent className="flex flex-col gap-0.5 pt-0.5">
+					<EntryRows label="Pinned conversations" entries={entries} showAgent={!s.soleAgent()} inPinned />
+				</SidebarGroupContent>
+			</CollapsibleContent>
+		</Collapsible>
 	);
 }
 

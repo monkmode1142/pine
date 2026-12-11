@@ -84,6 +84,8 @@ export interface WindowLayout {
 	filtered?: Record<string, string[]>;
 	/** The agents the side bar shows, where it does not show all of them. */
 	shown?: string[];
+	/** When true, pinned conversations appear only in the Pinned zone and are hidden from the list below. */
+	pinnedOnlyHere?: boolean;
 }
 
 /** The sidebar lenses, in tab order ("all" is Agents: the agents and their conversations). Single source of truth for both Electron main and renderer. */
@@ -143,10 +145,10 @@ export function cleanDockItem(raw: unknown): DockItem | undefined {
 }
 
 /** Chrome-only layout preserved as the fallback when reopening after all windows are closed. */
-export type ChromeLayout = Pick<WindowLayout, "sidebar" | "aside" | "view" | "codeView" | "changesRange" | "order" | "widths" | "folded" | "lens" | "pinned" | "named" | "colored" | "grouped" | "sorted" | "filtered" | "shown">;
+export type ChromeLayout = Pick<WindowLayout, "sidebar" | "aside" | "view" | "codeView" | "changesRange" | "order" | "widths" | "folded" | "lens" | "pinned" | "named" | "colored" | "grouped" | "sorted" | "filtered" | "shown" | "pinnedOnlyHere">;
 
 /** Per-environment sidebar configuration kept separately for each pine environment (`host ?? ""`). */
-export type EnvSidebar = Pick<WindowLayout, "lens" | "shown" | "grouped" | "sorted" | "filtered" | "folded" | "pinned" | "named" | "colored">;
+export type EnvSidebar = Pick<WindowLayout, "lens" | "shown" | "grouped" | "sorted" | "filtered" | "folded" | "pinned" | "named" | "colored" | "pinnedOnlyHere">;
 
 /** Options for opening a new desktop window via `bridge.newWindow`. */
 export interface NewWindowOptions {
@@ -389,6 +391,7 @@ export function cleanWindowLayout(raw: unknown): WindowLayout | undefined {
 		...(sorted ? { sorted } : {}),
 		...(filtered ? { filtered } : {}),
 		...(shown ? { shown } : {}),
+		...(r.pinnedOnlyHere === true ? { pinnedOnlyHere: true } : {}),
 	};
 }
 
@@ -424,6 +427,7 @@ export function cleanChromeLayout(raw: unknown): ChromeLayout | undefined {
 		...(sorted ? { sorted } : {}),
 		...(filtered ? { filtered } : {}),
 		...(shown ? { shown } : {}),
+		...(r.pinnedOnlyHere === true ? { pinnedOnlyHere: true } : {}),
 	};
 }
 
@@ -446,6 +450,7 @@ export function chromeOf(layout: WindowLayout): ChromeLayout {
 		...(layout.sorted ? { sorted: { ...layout.sorted } } : {}),
 		...(layout.filtered ? { filtered: Object.fromEntries(Object.entries(layout.filtered).map(([lens, on]) => [lens, [...on]])) } : {}),
 		...(layout.shown ? { shown: [...layout.shown] } : {}),
+		...(layout.pinnedOnlyHere ? { pinnedOnlyHere: true } : {}),
 	};
 }
 
@@ -461,6 +466,7 @@ export function sidebarOf(layout: Pick<ChromeLayout, keyof EnvSidebar>): EnvSide
 		...(layout.sorted ? { sorted: { ...layout.sorted } } : {}),
 		...(layout.filtered ? { filtered: Object.fromEntries(Object.entries(layout.filtered).map(([key, on]) => [key, [...on]])) } : {}),
 		...(layout.shown?.length ? { shown: [...layout.shown] } : {}),
+		...(layout.pinnedOnlyHere ? { pinnedOnlyHere: true } : {}),
 	};
 }
 
@@ -501,6 +507,7 @@ export function cleanEnvSidebar(raw: unknown): EnvSidebar | undefined {
 		...(sorted ? { sorted } : {}),
 		...(filtered ? { filtered } : {}),
 		...(shown ? { shown } : {}),
+		...(r.pinnedOnlyHere === true ? { pinnedOnlyHere: true } : {}),
 	};
 }
 

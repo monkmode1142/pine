@@ -1,4 +1,4 @@
-import { type DragEvent as ReactDragEvent, type RefObject, useEffect, useState } from "react";
+import { type DragEvent as ReactDragEvent, type RefObject, useEffect, useState, useSyncExternalStore } from "react";
 import { store } from "../model.ts";
 import { plural } from "../text.ts";
 
@@ -13,7 +13,23 @@ export interface Held {
 /** The conversations being dragged in the side bar: one, or the selection. One window, one drag: nothing of it rides on the event, which other pages could read. */
 let dragging: Held[] | undefined;
 
+const dragListeners = new Set<() => void>();
+const subscribeDrag = (listener: () => void) => {
+	dragListeners.add(listener);
+	return () => {
+		dragListeners.delete(listener);
+	};
+};
+const emitDrag = () => {
+	for (const listener of dragListeners) listener();
+};
+
 export const dragActive = () => Boolean(dragging);
+
+/** Reactive flag: true while an in-window drag holds at least one unpinned conversation that can be dropped onto Pinned. */
+export function usePinDragActive(): boolean {
+	return useSyncExternalStore(subscribeDrag, () => Boolean(dragging?.some((h) => !h.pinned)), () => false);
+}
 
 /** Conversations currently held in an in-window sidebar drag (read-only view). */
 export const heldDrag = (): readonly Held[] | undefined => dragging;
@@ -23,6 +39,7 @@ export function takeDrag(): Held[] | undefined {
 	const held = dragging;
 	if (!held) return undefined;
 	dragging = undefined;
+	emitDrag();
 	store.clearSelection();
 	return held;
 }
@@ -35,6 +52,7 @@ export function takeDrag(): Held[] | undefined {
 export function startDrag(e: ReactDragEvent, held: Held[], title: string, of?: string): void {
 	if (!held.length) return e.preventDefault();
 	dragging = held;
+	emitDrag();
 	const said = of ? `${of} · ${plural(held.length, "conversation")}` : held.length > 1 ? plural(held.length, "conversation") : title;
 	e.dataTransfer.effectAllowed = "copyMove";
 	e.dataTransfer.setData("text/plain", said);
@@ -48,7 +66,9 @@ export function startDrag(e: ReactDragEvent, held: Held[], title: string, of?: s
 }
 
 export function endDrag(): void {
+	if (!dragging) return;
 	dragging = undefined;
+	emitDrag();
 }
 
 /**
@@ -60,9 +80,10 @@ export const DROP_TARGET = "rounded-md data-[drop]:bg-sidebar-accent data-[drop]
 /** A place a drag can be dropped on: `fits` says whether what is held can go there, `drop` puts it there. */
 function useTarget(fits: (held: Held[]) => boolean, drop: (held: Held[]) => void) {
 	const [over, setOver] = useState(false);
+	const active = useSyncExternalStore(subscribeDrag, dragActive, () => false);
 	const ok = () => Boolean(dragging && fits(dragging));
 	return {
-		"data-drop": over ? "" : undefined,
+		"data-drop": over && active ? "" : undefined,
 		onDragOver: (e: ReactDragEvent) => {
 			if (!ok()) return;
 			e.preventDefault();
@@ -80,6 +101,7 @@ function useTarget(fits: (held: Held[]) => boolean, drop: (held: Held[]) => void
 			e.stopPropagation();
 			const held = dragging!;
 			dragging = undefined;
+			emitDrag();
 			drop(held);
 			// Dropped, the selection has done what it was made for.
 			store.clearSelection();

@@ -267,8 +267,8 @@ export function ConversationsSkeleton() {
 }
 
 export type ConversationRowProps =
-	| { skeleton?: false; agent: string; c: Conv; depth?: number; last?: boolean; hasChild?: boolean; showAgent?: boolean }
-	| { skeleton: true; agent?: string; c?: Conv; depth?: number; last?: boolean; hasChild?: boolean; showAgent?: boolean };
+	| { skeleton?: false; agent: string; c: Conv; depth?: number; last?: boolean; hasChild?: boolean; showAgent?: boolean; inPinned?: boolean }
+	| { skeleton: true; agent?: string; c?: Conv; depth?: number; last?: boolean; hasChild?: boolean; showAgent?: boolean; inPinned?: boolean };
 
 /** Key for a running sub-task row inside a sidebar Listbox (`#` cannot start an agent id, so it never collides with `conversationKey`). */
 export const subtaskKey = (task: number) => `#task:${task}`;
@@ -357,7 +357,7 @@ function ConversationNameInput({ title, onDone }: { title: string; onDone: (to: 
 	);
 }
 
-const Row = memo(function Row({ agent, c, depth = 0, last = false, hasChild = false, showAgent = false, layout }: { agent: string; c: Conv; depth?: number; last?: boolean; hasChild?: boolean; showAgent?: boolean; layout: SidebarLayout }) {
+const Row = memo(function Row({ agent, c, depth = 0, last = false, hasChild = false, showAgent = false, inPinned = false, layout }: { agent: string; c: Conv; depth?: number; last?: boolean; hasChild?: boolean; showAgent?: boolean; inPinned?: boolean; layout: SidebarLayout }) {
 	const s = store;
 	const wide = useContext(WideSlot);
 	const canHover = useCanHover();
@@ -414,7 +414,7 @@ const Row = memo(function Row({ agent, c, depth = 0, last = false, hasChild = fa
 				? "pr-8"
 				: undefined;
 	const subs = s.subtasksOf(agent, c.session);
-	const mark = <span data-slot="row-slot" className={rowSlot(wide && depth === 0)}>{standing ? <StatusMark standing={standing} /> : c.pinned ? <StarIcon className={iconTone} /> : depth || c.worktree ? <GitBranchIcon className={iconTone} /> : <MessageSquareIcon className={iconTone} />}</span>;
+	const mark = <span data-slot="row-slot" className={rowSlot(wide && depth === 0)}>{standing ? <StatusMark standing={standing} /> : c.pinned && !inPinned ? <StarIcon className={iconTone} /> : depth || c.worktree ? <GitBranchIcon className={iconTone} /> : <MessageSquareIcon className={iconTone} />}</span>;
 	const subRows = subs.map((sub, i) => <SubtaskRow key={sub.task} sub={sub} depth={depth + 1} last={i === subs.length - 1 && !hasChild} layout={layout} />);
 	if (renaming)
 		return (
@@ -520,10 +520,10 @@ export function rowsPick() {
 }
 
 /** A cross-agent list of conversation rows with arrow-key navigation, each with its agent's avatar where the lens shows several agents in one list (`showAgent` says so for a list that is across agents whatever the grouping: Pinned). */
-export function EntryRows({ label, entries, showAgent = store.rowShowsAgent() }: { label: string; entries: Entry[]; showAgent?: boolean }) {
+export function EntryRows({ label, entries, showAgent = store.rowShowsAgent(), inPinned = false }: { label: string; entries: Entry[]; showAgent?: boolean; inPinned?: boolean }) {
 	return (
 		<Listbox aria-label={label} className="outline-none" {...LISTBOX} {...rowsPick()} render={<SidebarMenu />}>
-			{entries.map((e) => <ConversationRow key={conversationKey(e.agent, e.c.session)} agent={e.agent} c={e.c} showAgent={showAgent} />)}
+			{entries.map((e) => <ConversationRow key={conversationKey(e.agent, e.c.session)} agent={e.agent} c={e.c} showAgent={showAgent} inPinned={inPinned} />)}
 		</Listbox>
 	);
 }
