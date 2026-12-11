@@ -93,6 +93,8 @@ interface Tab {
 	drawing: Promise<void>;
 	/** Epoch ms until which the glow persists across main-frame navigations. */
 	glowUntil: number;
+	/** Whether Chromium focus emulation is keeping BeginMainFrame/rAF alive while the tab is detached or hidden. */
+	emulatedFocus: boolean;
 }
 
 interface Room {
@@ -126,6 +128,7 @@ export class BrowserHost {
 	private server?: WebSocketServer;
 	private port = 0;
 	private readonly shownByWindow = new Map<BrowserWindow, { view: WebContentsView; key: string }>();
+	private readonly watchedWindows = new WeakSet<BrowserWindow>();
 	/** The last place the panel had: a tab that is made while nothing is shown is laid out for it. */
 	private room: Bounds = { x: 0, y: 0, width: 560, height: 800 };
 	private n = 0;
@@ -163,6 +166,44 @@ export class BrowserHost {
 		return (this.rooms.get(key)?.tabs.length ?? 0) > 0;
 	}
 
+	private tabOf(key: string, view: WebContentsView): Tab | undefined {
+		return this.rooms.get(key)?.tabs.find((t) => t.view === view);
+	}
+
+	/**
+	 * A WebContentsView not attached to a visible BrowserWindow (panel closed, background tab, occluded/minimized window)
+	 * pauses BeginMainFrame even with backgroundThrottling: false, stalling requestAnimationFrame and causing Playwright's
+	 * actionability stability checks (browser_click, browser_hover, etc.) to time out. Emulated focus keeps rAF ticking
+	 * while detached or unfocused, and yields to native OS focus when shown in a focused window.
+	 */
+	private setEmulatedFocus(tab: Tab | undefined, enabled: boolean): void {
+		if (!tab || tab.emulatedFocus === enabled) return;
+		tab.emulatedFocus = enabled;
+		const wc = tab.view.webContents;
+		if (wc.isDestroyed() || !wc.debugger.isAttached()) return;
+		void wc.debugger.sendCommand("Emulation.setFocusEmulationEnabled", { enabled }).catch(() => {});
+	}
+
+	private syncWindowFocus(win: BrowserWindow): void {
+		const entry = this.shownByWindow.get(win);
+		if (!entry) return;
+		const tab = this.tabOf(entry.key, entry.view);
+		const nativeActive = !win.isDestroyed() && win.isVisible() && !win.isMinimized() && win.isFocused();
+		this.setEmulatedFocus(tab, !nativeActive);
+	}
+
+	private watchWindow(win: BrowserWindow): void {
+		if (this.watchedWindows.has(win)) return;
+		this.watchedWindows.add(win);
+		const sync = () => this.syncWindowFocus(win);
+		win.on("focus", sync);
+		win.on("blur", sync);
+		win.on("show", sync);
+		win.on("hide", sync);
+		win.on("minimize", sync);
+		win.on("restore", sync);
+	}
+
 	private detachView(win: BrowserWindow, view: WebContentsView): void {
 		if (!win.isDestroyed()) {
 			try {
@@ -178,6 +219,7 @@ export class BrowserHost {
 		if (!current) return;
 		this.detachView(win, current.view);
 		this.shownByWindow.delete(win);
+		this.setEmulatedFocus(this.tabOf(current.key, current.view), true);
 	}
 
 	/**
@@ -190,6 +232,7 @@ export class BrowserHost {
 		if (current && (current.view !== tab?.view || !win || win.isDestroyed())) {
 			this.detachView(win!, current.view);
 			this.shownByWindow.delete(win!);
+			this.setEmulatedFocus(this.tabOf(current.key, current.view), true);
 		}
 		if (!tab || !win || win.isDestroyed() || !bounds) return false;
 		// A WebContentsView can only belong to one BrowserWindow at a time.
@@ -209,6 +252,8 @@ export class BrowserHost {
 		if (!this.shownByWindow.has(win)) win.contentView.addChildView(tab.view);
 		this.shownByWindow.set(win, { view: tab.view, key: key! });
 		tab.view.setBounds(bounds);
+		this.watchWindow(win);
+		this.syncWindowFocus(win);
 		return true;
 	}
 
@@ -377,13 +422,18 @@ export class BrowserHost {
 			}
 			throw new Error("browser session closed");
 		}
-		const tab: Tab = { id, view, session: `pine-${++this.n}`, drawing: Promise.resolve(), glowUntil: 0 };
+		const tab: Tab = { id, view, session: `pine-${++this.n}`, drawing: Promise.resolve(), glowUntil: 0, emulatedFocus: true };
+		// New tabs start detached: keep BeginMainFrame/rAF ticking until shown in a focused window.
+		await wc.debugger.sendCommand("Emulation.setFocusEmulationEnabled", { enabled: true }).catch(() => {});
 		room.tabs.push(tab);
 		wc.debugger.on("message", (_e, method: string, params: any, sessionId?: string) => {
 			if (method === "Target.attachedToTarget" && params?.sessionId) room.inner.set(params.sessionId, tab);
 			if (method === "Target.detachedFromTarget" && params?.sessionId) room.inner.delete(params.sessionId);
 			if (!sessionId && method === "Page.frameNavigated" && !params?.frame?.parentId) {
 				tab.world = undefined;
+				if (tab.emulatedFocus && !wc.isDestroyed() && wc.debugger.isAttached()) {
+					void wc.debugger.sendCommand("Emulation.setFocusEmulationEnabled", { enabled: true }).catch(() => {});
+				}
 				const left = tab.glowUntil - Date.now();
 				if (left > 200) void this.paintGlow(tab, left, null);
 			}
@@ -391,6 +441,8 @@ export class BrowserHost {
 			if (method === "Runtime.executionContextCreated" && params?.context?.name === WORLD) return;
 			this.send(room, { method, params, sessionId: sessionId || tab.session });
 		});
+		// If Chromium detaches the debugger unexpectedly, drop the tab cleanly so Playwright does not hang on a dead session.
+		wc.debugger.once("detach", () => this.forget(room, tab));
 		// The page closed itself (window.close()), or its renderer is gone for good.
 		wc.once("destroyed", () => this.forget(room, tab));
 		if (room.auto) this.announce(room, tab);
@@ -434,7 +486,18 @@ export class BrowserHost {
 		const wc = tab.view.webContents;
 		if (wc.isDestroyed() || !wc.debugger.isAttached()) return;
 		const args = [{ value: glowMs }, { value: mask }];
-		const call = (executionContextId: number) => wc.debugger.sendCommand("Runtime.callFunctionOn", { functionDeclaration: PAINT_GLOW, executionContextId, arguments: args, silent: true });
+		// Bound overlay CDP calls so a JS dialog or stalled renderer never wedges Page.captureScreenshot behind tab.drawing.
+		const send = <T>(method: string, params?: Record<string, unknown>) =>
+			new Promise<T>((resolve, reject) => {
+				const timer = setTimeout(() => reject(new Error("overlay timeout")), 1000);
+				wc.debugger
+					.sendCommand(method, params)
+					.then(
+						(v) => (clearTimeout(timer), resolve(v as T)),
+						(e) => (clearTimeout(timer), reject(e)),
+					);
+			});
+		const call = (executionContextId: number) => send("Runtime.callFunctionOn", { functionDeclaration: PAINT_GLOW, executionContextId, arguments: args, silent: true });
 		if (tab.world !== undefined) {
 			try {
 				await call(tab.world);
@@ -444,8 +507,8 @@ export class BrowserHost {
 			}
 		}
 		if (mask !== null) return;
-		const { frameTree } = await wc.debugger.sendCommand("Page.getFrameTree");
-		const { executionContextId } = await wc.debugger.sendCommand("Page.createIsolatedWorld", { frameId: frameTree.frame.id, worldName: WORLD });
+		const { frameTree } = await send<{ frameTree: { frame: { id: string } } }>("Page.getFrameTree");
+		const { executionContextId } = await send<{ executionContextId: number }>("Page.createIsolatedWorld", { frameId: frameTree.frame.id, worldName: WORLD });
 		tab.world = executionContextId;
 		await call(executionContextId);
 	}

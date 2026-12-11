@@ -1011,7 +1011,7 @@ export class AgentManager {
 	 * while it runs). While that holds, browser_show opens no window: the owner is looking already.
 	 */
 	browserEmbedded(host?: unknown): void {
-		this.embedUntil = Date.now() + 90_000;
+		this.embedUntil = Date.now() + 120_000;
 		if (host !== undefined) this.views.host(host, this.embedUntil);
 	}
 
@@ -1065,6 +1065,9 @@ export class AgentManager {
 		if (key !== "main" && !fs.existsSync(path.join(agent.dir, "sessions", key))) return false;
 		// An agent without the bundled browser has none to start, and its session is not started to find that out.
 		if (!Object.values(effectiveMcp(this.cfg, agent, key)).some((server) => server.pine === "browser")) return false;
+		// If an idle session is still cached after its browser MCP server exited, recycle it so the browser restarts.
+		const existing = this.lives.get(perm);
+		if (existing && !existing.current && !this.views.has(perm)) await this.dispose(existing);
 		try {
 			const live = await this.live(agent, { id: 0, agent: agentId, session: key, kind: "notify", meta: { trust: "owner" } } as Task);
 			if (!live.current) this.armIdle(live);
@@ -8482,7 +8485,10 @@ export class AgentManager {
 				const browser = server !== undefined && profile.mcp[server]?.pine === "browser" ? ((profile.mcp[server].options ?? {}) as { allowHosts?: string[]; denyHosts?: string[]; allowPrivate?: boolean }) : undefined;
 				// The agent wants the owner to see the browser. Where a window of the owner's own shows it already
 				// (the Pine app), the browser's server is told so, and opens no second one.
-				if (browser && tool.endsWith("__browser_show") && live.trust === "owner" && !profile.leaf) await this.views.embed(live.perm, Date.now() < this.embedUntil);
+				if (browser && tool.endsWith("__browser_show") && live.trust === "owner") {
+					if (profile.leaf && Date.now() < this.embedUntil) return { block: true, reason: "The Pine app is running; sub-agents do not open a separate browser window." };
+					if (!profile.leaf) await this.views.embed(live.perm, Date.now() < this.embedUntil);
+				}
 				const local = browser && !browser.allowPrivate && live.trust === "owner" ? localTarget(input.url) : undefined;
 				if (local && !listed(browser!.denyHosts, local.host) && (!browser!.allowHosts?.length || listed(browser!.allowHosts, local.host)) && !this.grants.get(sessionId)?.local.includes(local.key)) {
 					if (cfg.http && local.port === cfg.http.port) return { block: true, reason: `${local.key} is pine's own control port. It stays closed to the browser; do not ask for it.` };

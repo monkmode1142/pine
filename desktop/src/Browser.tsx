@@ -66,7 +66,7 @@ export function BrowserView({ tab }: { tab: Tab }) {
 	const scale = useRef(1);
 	scale.current = state?.scale ?? 1;
 	/** The app could not lay its own browser over the panel (another machine's pine, or another window owns the tab): pictures, then. */
-	const [noPage, setNoPage] = useState(false);
+	const [noPage, setNoPage] = useState<false | "preempted" | "waiting">(false);
 	/** The browser is the app's own, and this bridge lays its page over the panel: the page itself is there, not pictures. */
 	const inApp = state?.open && state.room && bridge?.browserShow && !noPage && !inspecting ? state.room : undefined;
 	const hosted = Boolean(state?.room);
@@ -83,13 +83,19 @@ export function BrowserView({ tab }: { tab: Tab }) {
 		setNoPage(false);
 	}, [tab.agent, tab.session, state?.room, state?.current]);
 
-	// Re-claim the native browser view when this window regains focus after being preempted.
+	// Re-claim the native browser view when this window regains focus after being preempted, or shortly after a slow tab startup.
 	useEffect(() => {
 		if (!noPage || !state?.room) return;
-		return bridge?.onFocus?.((focused: boolean) => {
+		const unsub = bridge?.onFocus?.((focused: boolean) => {
 			if (focused) setNoPage(false);
 		});
-	}, [noPage, state?.room]);
+		if (noPage !== "waiting") return unsub;
+		const timer = window.setTimeout(() => setNoPage(false), 3000);
+		return () => {
+			window.clearTimeout(timer);
+			unsub?.();
+		};
+	}, [noPage, state?.room, state?.loading]);
 	const front = state?.tabs[state.current];
 	/** What the empty view offers: the ports of the conversation's running programs, and what the agent opened that is not one of those. */
 	const running = tab.programs.flatMap((p) => p.ports.map((port) => ({ port, command: p.command })));
@@ -276,9 +282,14 @@ export function BrowserView({ tab }: { tab: Tab }) {
 		if (!url.trim()) return;
 		setBusy(true);
 		try {
-			took(await api.browserOpen(tab.agent, tab.session, url.trim()));
+			const next = await api.browserOpen(tab.agent, tab.session, url.trim());
+			took(next);
 			setAddress(undefined);
-			canvas.current?.focus();
+			if (next?.open) {
+				line.current?.blur();
+				if (next.room && bridge?.browserFocus) void bridge.browserFocus().catch(() => {});
+				else canvas.current?.focus();
+			}
 		} catch (e) {
 			store.flash(errText(e), "bad");
 		}
@@ -451,7 +462,7 @@ export function BrowserView({ tab }: { tab: Tab }) {
 				</div>
 			) : null}
 			{inApp ? (
-				<HostedPage room={inApp} index={state?.current ?? 0} title={front?.title} refused={() => setNoPage(true)} />
+				<HostedPage room={inApp} index={state?.current ?? 0} title={front?.title} refused={(why) => setNoPage(why)} />
 			) : open ? (
 				<ScrollArea ref={room} className="flex min-h-0 min-w-0 flex-1 flex-col bg-accent *:data-[slot=scroll-area-viewport]:scroll-fade">
 					{/* The page keeps its shape: as wide as the panel, and scrolled down to when it is taller than the room. White under
@@ -603,7 +614,7 @@ function covered(el: HTMLElement, r: DOMRect): boolean {
  * changes size. While something of the app's own lies over it (a dialog, a menu), the page is taken away and a still
  * picture of it stands in its place, so that what the app shows is seen and can be answered.
  */
-function HostedPage({ room, index, title, refused }: { room: string; index: number; title?: string; refused: () => void }) {
+function HostedPage({ room, index, title, refused }: { room: string; index: number; title?: string; refused: (why: "preempted" | "waiting") => void }) {
 	const place = useRef<HTMLDivElement>(null);
 	const [still, setStill] = useState<string>();
 	const [attached, setAttached] = useState(false);
@@ -623,7 +634,7 @@ function HostedPage({ room, index, title, refused }: { room: string; index: numb
 			preempted = true;
 			cancelAnimationFrame(frame);
 			window.clearTimeout(timer);
-			refused();
+			refused("preempted");
 		});
 		const tick = async () => {
 			const el = place.current;
@@ -660,7 +671,7 @@ function HostedPage({ room, index, title, refused }: { room: string; index: numb
 							// The tab is not there yet (the browser is being moved into the app), or another focused window holds it.
 							last = "";
 							wait = 80;
-							if (++misses > 75) return refused();
+							if (++misses > 75) return refused("waiting");
 						}
 					}
 				}
@@ -679,7 +690,7 @@ function HostedPage({ room, index, title, refused }: { room: string; index: numb
 		};
 	}, [room, index]);
 	return (
-		<div ref={place} data-slot="browser-page" title={title} className="relative min-h-0 flex-1 bg-white">
+		<div ref={place} data-slot="browser-page" title={title} className="relative min-h-0 flex-1 bg-white" onMouseDown={() => void bridge?.browserFocus?.().catch(() => {})}>
 			{still ? <img src={still} alt="" className="absolute inset-0 size-full object-cover object-left-top" /> : !attached ? <BrowserSkeleton className="absolute inset-0" /> : null}
 		</div>
 	);

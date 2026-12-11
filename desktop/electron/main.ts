@@ -1,7 +1,7 @@
 // The app's main process. It owns three things the page must not: the daemon's token, the
 // operating system (windows, menus, dialogs, notifications), and the child that is the daemon
 // when this app had to start one. The page gets a narrow bridge (preload.ts) and nothing else.
-import { app, BrowserWindow, clipboard, ClipboardItem, dialog, ipcMain, Menu, type MenuItemConstructorOptions, nativeImage, nativeTheme, Notification, protocol, safeStorage, screen, session, shell, Tray } from "electron";
+import { app, BrowserWindow, clipboard, ClipboardItem, dialog, ipcMain, Menu, type MenuItemConstructorOptions, nativeImage, nativeTheme, Notification, powerMonitor, protocol, safeStorage, screen, session, shell, Tray } from "electron";
 import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
@@ -478,6 +478,7 @@ async function startService(w: ManagedWindow, opts?: { quiet?: boolean }): Promi
 		setWindowState(w, { status: "ready", mode: s.mode, started: s.started, home: s.home, version: s.version, from: host ? (localHomeOf(host) ? (launch?.from ?? "") : host.startsWith("wsl:") ? `wsl ${host.slice(4)}` : `ssh ${host}`) : (launch?.from ?? ""), host: s.host, label: s.label, olderThan: olderThan(s, host) });
 		const entry = ensureStream(envKey, s);
 		sendTo(w, "pine:connection", entry.connected);
+		if (!s.host) void refreshEmbeddedHost();
 	} catch (e) {
 		if (mine !== w.round || w.win.isDestroyed()) return;
 		setWindowState(w, { status: "error", kind: e instanceof ServiceError ? e.kind : "failed", message: e instanceof Error ? e.message : String(e), host });
@@ -486,6 +487,16 @@ async function startService(w: ManagedWindow, opts?: { quiet?: boolean }): Promi
 
 /** The pines this app holds: this computer's ("") and each environment it used, by host. */
 const held = new Map<string, Service>();
+
+/** Keeps the local daemon's embedded browser host lease fresh from the main process, never throttled by background renderers or sleep. */
+async function refreshEmbeddedHost(): Promise<void> {
+	if (quitting) return;
+	const local = held.get("");
+	if (!local || local.host) return;
+	await browsers.start().catch(() => {});
+	if (!browsers.url) return;
+	await callDaemon(local, "POST", "/browser/embedded", { host: browsers.url }).catch(() => {});
+}
 /** In-flight connection attempts keyed by `host ?? ""` so concurrent callers share one connection. */
 const connecting = new Map<string, Promise<Service>>();
 /** Other running local daemons spotted by `pine list --json`, keyed by their `local:<path>` host id. */
@@ -2220,6 +2231,8 @@ else {
 		protocol.handle("pine-media", media);
 		session.defaultSession.setPermissionRequestHandler((wc, permission, done, details) => done(permits(wc, permission, details)));
 		wire();
+		setInterval(() => void refreshEmbeddedHost(), 30_000).unref();
+		powerMonitor.on("resume", () => void refreshEmbeddedHost());
 		ipcMain.on("pine:term-focus", (e, focused) => {
 			const w = windowFromEvent(e);
 			if (w) w.terminalFocused = focused === true;

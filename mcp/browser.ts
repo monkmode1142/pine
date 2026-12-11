@@ -737,19 +737,66 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 	// otherwise the second navigation would abort the first.
 	const waiting: any[] = [];
 	let inFlight: any;
+	let closing = false;
+	let recovering: Promise<void> | undefined;
+	let recentExits: number[] = [];
+
+	const recover = (old?: ChildProcess) => {
+		if (recovering || closing) return;
+		recovering = (async () => {
+			if (old) {
+				retired.add(old);
+				old.kill();
+			}
+			const chrome = wantChrome ? await io.chrome?.().catch(() => undefined) : undefined;
+			const nextHost = chrome ?? (await io.host?.().catch(() => undefined));
+			hosted = nextHost;
+			inChrome = Boolean(chrome);
+			headed = false;
+			page = undefined;
+			lastTabs = undefined;
+			seen = undefined;
+			glowShown = false;
+			maskedGlow = false;
+			navigating = undefined;
+			child = start();
+			if (hello) {
+				await ask("initialize", hello.params, 15_000);
+				write({ jsonrpc: "2.0", method: "notifications/initialized" });
+			}
+		})()
+			.catch(() => {})
+			.finally(() => {
+				recovering = undefined;
+				next();
+			});
+	};
 
 	const start = (): ChildProcess => {
 		const c = io.launch(headed, hosted);
 		c.on("exit", () => {
 			if (retired.delete(c)) return;
 			for (const answer of own.values()) answer({ error: { message: "the browser ended" } });
-			io.ended();
+			if (closing || !hello) return io.ended();
+			const now = Date.now();
+			recentExits = recentExits.filter((t) => now - t < 10_000);
+			recentExits.push(now);
+			if (recentExits.length >= 5) return io.ended();
+			// Respawn the browser child instead of permanently killing this MCP server (and its view door) when Playwright or the app host drops.
+			if (inFlight && !inFlight.job) {
+				const dropped = inFlight;
+				inFlight = undefined;
+				io.send({ jsonrpc: "2.0", id: dropped.id, result: { content: [{ type: "text", text: "The browser restarted unexpectedly. Try that step again." }], isError: true } });
+			}
+			recover();
 		});
 		onLines(c.stdout!, (line) => fromBrowser(c, line));
 		return c;
 	};
 	let child = start();
-	const write = (msg: unknown) => child.stdin!.write(`${JSON.stringify(msg)}\n`);
+	const write = (msg: unknown) => {
+		if (child.stdin && !child.stdin.destroyed && child.stdin.writable) child.stdin.write(`${JSON.stringify(msg)}\n`);
+	};
 
 	/** A request of this server's own; the answer does not go to the client. */
 	const ask = (method: string, params: unknown, ms = 30_000) =>
@@ -785,45 +832,50 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 	 * instead, so it never leaves or changes a page it has not seen.
 	 */
 	const guarded = async (msg: any) => {
-		const now = seen ? await tabsNow() : undefined;
-		const front = now && seen ? changedTab(seen, now) : undefined;
-		const dispatch = async (payload: any) => {
-			if (headed && !hosted) {
-				if (isBrowserSteering(msg.params) && page !== undefined && msg.params?.name !== "browser_navigate") await paintGlow(GLOW_MS, null);
-				else if (msg.params?.name === "browser_take_screenshot" && glowShown) {
-					await paintGlow(null, true);
-					maskedGlow = true;
+		try {
+			const now = seen ? await tabsNow(10_000) : undefined;
+			const front = now && seen ? changedTab(seen, now) : undefined;
+			const dispatch = async (payload: any) => {
+				if (headed && !hosted) {
+					if (isBrowserSteering(msg.params) && page !== undefined && msg.params?.name !== "browser_navigate") await paintGlow(GLOW_MS, null);
+					else if (msg.params?.name === "browser_take_screenshot" && glowShown) {
+						await paintGlow(null, true);
+						maskedGlow = true;
+					}
 				}
+				write(payload);
+			};
+			if (!now || front === undefined) return void (await dispatch(msg));
+			if (front !== now.current) await call("browser_tabs", { action: "select", index: front }, 10_000);
+			const tab = now.tabs[front];
+			const where = `${tab.title || "a page"} (${tab.url})`;
+			if (looksOnly(msg.params)) {
+				// The note is this server's own and stays here: Playwright's server answers only a message
+				// that is exactly a request, and one with a field more it drops without a word.
+				msg.notice = `The browser has changed since you last looked (your owner uses this window too). You are now on: ${where}.`;
+				return void (await dispatch({ jsonrpc: msg.jsonrpc, id: msg.id, method: msg.method, params: msg.params }));
 			}
-			write(payload);
-		};
-		if (!now || front === undefined) return void (await dispatch(msg));
-		if (front !== now.current) await call("browser_tabs", { action: "select", index: front });
-		const tab = now.tabs[front];
-		const where = `${tab.title || "a page"} (${tab.url})`;
-		if (looksOnly(msg.params)) {
-			// The note is this server's own and stays here: Playwright's server answers only a message
-			// that is exactly a request, and one with a field more it drops without a word.
-			msg.notice = `The browser has changed since you last looked (your owner uses this window too). You are now on: ${where}.`;
-			return void (await dispatch({ jsonrpc: msg.jsonrpc, id: msg.id, method: msg.method, params: msg.params }));
+			const snap = await call("browser_snapshot", {}, 15_000);
+			seen = await tabsNow(10_000);
+			answered({
+				jsonrpc: "2.0",
+				id: msg.id,
+				result: {
+					content: [
+						{
+							type: "text",
+							text: `Not done: the browser is not where you left it. Your owner uses the same window and has probably opened this page: ${where}.\nIf what your owner asked for can be done on this page or this site, do it here. For anything else open a new tab (browser_tabs with action "new") instead of leaving their page. This is the page now:\n\n${snap.text}`,
+						},
+					],
+				},
+			});
+		} catch (e) {
+			answered({ jsonrpc: "2.0", id: msg.id, result: { content: [{ type: "text", text: e instanceof Error ? e.message : String(e) }], isError: true } });
 		}
-		const snap = await call("browser_snapshot", {});
-		seen = await tabsNow();
-		answered({
-			jsonrpc: "2.0",
-			id: msg.id,
-			result: {
-				content: [
-					{
-						type: "text",
-						text: `Not done: the browser is not where you left it. Your owner uses the same window and has probably opened this page: ${where}.\nIf what your owner asked for can be done on this page or this site, do it here. For anything else open a new tab (browser_tabs with action "new") instead of leaving their page. This is the page now:\n\n${snap.text}`,
-					},
-				],
-			},
-		});
 	};
 	const next = () => {
 		if (inFlight !== undefined || !waiting.length) return;
+		if (recovering) return void recovering.finally(next);
 		// A picture is taken beside the calls (view.frame). One that may end the page or the browser waits for it:
 		// a picture taken after the browser closed would open it again.
 		if (framing && ends(waiting[0])) return void framing.finally(next);
@@ -993,17 +1045,19 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 		// What the tabs are after the agent's own call is what it has seen. (A closed browser is not asked: asking would open it again.)
 		// Without a window the agent has now seen what the owner's hand left: nothing is compared again until it moves.
 		if ((!headed && !hosted) || closed) return (seen = undefined), (shared = false), answered(msg);
-		void tabsNow().then(async (tabs) => {
-			if (headed && !hosted) {
-				if (maskedGlow) ((maskedGlow = false), await paintGlow(null, false));
-				else if (!msg.result?.isError && isBrowserSteering(current.params) && page !== undefined) await paintGlow(GLOW_MS, null);
-			}
-			// A tab that came or changed while the agent only looked was not its doing, and it was not told (the owner's
-			// hand, between this server's look before the call and the call): what it has seen stays, and its next call is told.
-			const unseen = looksOnly(current.params) && !current.notice && seen !== undefined && tabs !== undefined && changedTab(seen, tabs) !== undefined;
-			if (!unseen) seen = tabs;
-			answered(msg);
-		});
+		void tabsNow(10_000)
+			.then(async (tabs) => {
+				if (headed && !hosted) {
+					if (maskedGlow) ((maskedGlow = false), await paintGlow(null, false));
+					else if (!msg.result?.isError && isBrowserSteering(current.params) && page !== undefined) await paintGlow(GLOW_MS, null);
+				}
+				// A tab that came or changed while the agent only looked was not its doing, and it was not told (the owner's
+				// hand, between this server's look before the call and the call): what it has seen stays, and its next call is told.
+				const unseen = looksOnly(current.params) && !current.notice && seen !== undefined && tabs !== undefined && changedTab(seen, tabs) !== undefined;
+				if (!unseen) seen = tabs;
+			})
+			.catch(() => {})
+			.finally(() => answered(msg));
 	};
 
 	// ---- the owner's own window ------------------------------------------------------------------
@@ -1143,7 +1197,11 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 				// In the Pine app's hosted browser, start loading directly on the tab's WebContentsView once
 				// Playwright has ensured the tab exists — skipping Playwright's 5s load wait and full ARIA snapshot.
 				if (hosted && !inChrome && io.openInHost) {
-					const tabs = await tabsNow(10_000);
+					let tabs = await tabsNow(10_000);
+					if (!tabs?.tabs.length) {
+						await call("browser_tabs", { action: "new" }, 10_000);
+						tabs = await tabsNow(10_000);
+					}
 					const index = tabs?.current ?? 0;
 					const prevUrl = tabs?.tabs[index]?.url;
 					if (tabs?.tabs.length && (await io.openInHost(hosted, index, url).catch(() => false))) {
@@ -1278,17 +1336,37 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 	return {
 		view,
 		child: () => child,
-		close: () => child.stdin!.end(),
+		close: () => {
+			closing = true;
+			child.stdin?.end();
+		},
 		line(line: string) {
 			if (!line.trim()) return;
 			let msg: any;
 			try {
 				msg = JSON.parse(line);
 			} catch {
-				return void child.stdin!.write(`${line}\n`);
+				return void (child.stdin && !child.stdin.destroyed && child.stdin.writable && child.stdin.write(`${line}\n`));
 			}
 			if (msg.method === "initialize") hello = msg;
 			if (msg.method === "tools/list") listIds.add(msg.id);
+			if (msg.method === "notifications/cancelled" && msg.params?.requestId !== undefined) {
+				const reqId = msg.params.requestId;
+				const queued = waiting.findIndex((w) => !w.job && w.id === reqId);
+				if (queued >= 0) return void waiting.splice(queued, 1);
+				if (inFlight && !inFlight.job && inFlight.id === reqId) {
+					const cancelled = inFlight;
+					const stuckChild = child;
+					write(msg);
+					// If Playwright ignores cancellation and stays wedged, recycle the child so subsequent calls are not starved.
+					setTimeout(() => {
+						if (inFlight !== cancelled || closing) return;
+						inFlight = undefined;
+						recover(stuckChild);
+					}, 2500).unref();
+					return;
+				}
+			}
 			if (msg.method === "tools/call" && !toolAllowed(String(msg.params?.name), o)) {
 				return io.send({ jsonrpc: "2.0", id: msg.id, result: { content: [{ type: "text", text: `The tool ${msg.params?.name} is not available.` }], isError: true } });
 			}
