@@ -5,7 +5,7 @@ import { MessageScrollArea, MessageScrollContent, MessageScrollViewport } from "
 import { MessageScrollerButton, MessageScrollerItem, MessageScrollerProvider } from "@/components/ui/message-scroller";
 import type { Approval } from "./api.ts";
 import { Composer } from "./Composer.tsx";
-import { ConversationSkeleton as ConversationSkeletonView, OwnerActions, OwnerTurn, Row, StatusLine, Welcome } from "./Conversation.tsx";
+import { ConversationSkeleton as ConversationSkeletonView, OwnerActions, OwnerTurn, resolveQuestionAnswers, Row, StatusLine, Welcome } from "./Conversation.tsx";
 import { type Item, store, Tab } from "./model.ts";
 
 // A conversation as the app draws it: each item is a Row, the way the transcript lists them.
@@ -19,6 +19,7 @@ function Items({ items, running, turns, folded }: { items: Made[]; /** Tasks at 
 	tab.folded = folded;
 	for (const item of items) tab.add(item as never);
 	const openQTask = store.openQuestions(tab)?.task;
+	const { answers: qAnswers, absorbedInto } = resolveQuestionAnswers(tab.items, tab, openQTask);
 	return (
 		<div className="flex h-160 w-full max-w-160 flex-col">
 			<MessageScrollerProvider defaultScrollPosition="start">
@@ -26,11 +27,15 @@ function Items({ items, running, turns, folded }: { items: Made[]; /** Tasks at 
 				<MessageScrollArea>
 					<MessageScrollViewport>
 						<MessageScrollContent className="gap-3.5">
-							{tab.items.map((item) => (
-								<MessageScrollerItem key={item.id} messageId={String(item.id)}>
-									<Row item={item} v={item.v} tab={tab} openQuestions={item.t === "questions" && item.task === openQTask} />
-								</MessageScrollerItem>
-							))}
+							{tab.items.map((item, i) => {
+								if (absorbedInto.has(i)) return null;
+								const match = item.t === "questions" ? qAnswers.get(item.id) : undefined;
+								return (
+									<MessageScrollerItem key={item.id} messageId={String(item.id)}>
+										<Row item={item} v={item.v} tab={tab} openQuestions={item.t === "questions" && item.task === openQTask} answer={match?.answer} answerV={match?.answer.v} absorbed={match?.absorbed} />
+									</MessageScrollerItem>
+								);
+							})}
 						</MessageScrollContent>
 					</MessageScrollViewport>
 					<MessageScrollerButton />
@@ -91,6 +96,26 @@ const asked: Made[] = [
 export const QuestionsOpen: Story = { args: { items: asked, turns: [1] } };
 export const QuestionsFolded: Story = { args: { items: asked, turns: [1], folded: 1 } };
 export const QuestionsAnswered: Story = { args: { items: [...asked, { t: "user", text: "Which database? the new one", task: 2 }], turns: [1, 2] } };
+export const QuestionsAnsweredFused: Story = {
+	args: {
+		items: [
+			{ t: "user", text: "Set up the cache.", task: 1 },
+			{
+				t: "questions",
+				task: 1,
+				agent: "main",
+				asked: [
+					{ question: "Which cache strategy?", header: "Cache", options: [{ label: "Redis (TTL 5 min)", description: "Shared across workers" }, { label: "In-memory LRU", description: "Zero dependencies" }, { label: "Direct SQL", description: "Always fresh" }] },
+					{ question: "Invalidation triggers?", header: "Invalidation", multiSelect: true, options: [{ label: "Product tags" }, { label: "User session" }, { label: "Hourly cron" }] },
+					{ question: "Custom key prefix?", options: [{ label: "prod:" }, { label: "app:" }] },
+				],
+			},
+			{ t: "user", text: "Q1: Redis (TTL 5 min)\nQ2: Product tags, User session", task: 2, at: now },
+			{ t: "answer", task: 2, agent: "main", live: false, text: "Configured Redis with product-tag and user-session invalidation." },
+		],
+		turns: [1, 2],
+	},
+};
 
 /** A turn at work: its last lines under the head, the call that runs and the thought that goes on. */
 const working: Made[] = [

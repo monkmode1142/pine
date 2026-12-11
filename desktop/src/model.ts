@@ -28,6 +28,32 @@ import { isWorkingBackground, STANDING_WEIGHT, type Standing } from "./standing.
 import { buildPreviewAttention, buildPreviewFromHistory, buildPreviewFromTab, buildPreviewMetadata, type ConversationPreviewData, type PreviewAttentionItem, type PreviewMetadata } from "./conversation-preview.ts";
 import { activity, activityFirst, type AgentBody, agentBody, agentOrder, compareBy, DEFAULT_SORT, defaultGroupBy, formatGroupBy, formatSort, normalizeSortBy, parseSort, sameSort, type Sort, type SortBy, standingWeight, toggleSortByIn, conversationKey, isPinned, type AutomationLists, type AutomationSection, automationSections, type ConversationNode, conversationTree, DEFAULT_LENS, LENSES, type Entry, FILTERS, type Filter, type FolderView, folderView, freshLensViews, GROUP_BY, type GroupBy, groupByOf, groupBysOf, inScope, isLens, type Lens, type LensView, matchesAutomation, matchesWorkItem, mostStanding, normalizeGroupBy, parseGroupBy, passes, projectKey, revealSectionKeys, sameGroupBy, toggleGroupByIn, toggledIn, viewKey, viewKeyAgent, viewKeyLens, WOKE_SHOWN, wokeTargets, woken, type WorkLists, type WorkSection, workSections } from "./lenses.ts";
 import { multiWorktreePicker, singleWorktreePicker, WORKTREE_COMMIT_PROMPT, type WorktreeAction, worktreeSafeToDiscard } from "./worktree-actions.ts";
+import { composeQuestionReply, parseQuestionAnswer, questionAnswerSummary, questionLabel, questionNumbers } from "./questions.ts";
+
+let questionDraftIds = 0;
+
+/** In-progress answers for a turn's open `QuestionsCard`, shared with the composer chip tray. */
+export interface QuestionDraft {
+	task: number;
+	picked: number[][];
+	typed: (string | undefined)[];
+	item: number;
+	focusCard?: boolean;
+	/** Bumped only on external edits (undo, chip jump, chip remove) so `QuestionsCard` syncs without remounting on its own edits. */
+	nonce: number;
+}
+
+/** One answered question chip displayed inside the composer tray. */
+export interface QuestionAnswerChip {
+	task: number;
+	index: number;
+	num: number;
+	several: boolean;
+	question: string;
+	header?: string;
+	title: string;
+	answer: string;
+}
 
 /** A running child task (sub-agent or one-off delegated run) shown under its parent conversation in the side bar while it runs. */
 export interface ActiveSubtask {
@@ -401,6 +427,8 @@ export class Tab extends Model {
 	steps?: Of<"steps">;
 	/** The turn whose questions' card the owner folded away (the chevron in the card's corner, `FoldButton`). The page's alone, not kept. */
 	folded?: number;
+	/** In-progress answers and active step for the turn's open `QuestionsCard` (shared with the composer chip tray). */
+	questionDraft?: QuestionDraft;
 
 	unread = false;
 	startedAt = 0;
@@ -631,7 +659,7 @@ export class Tab extends Model {
 		this.items = [];
 		for (const live of [this.roots, this.running, this.queued, this.answers, this.streamed, this.tools, this.thoughts, this.children, this.approvals]) live.clear();
 		this.awaiting = [];
-		this.work = this.said = this.lastThought = this.steps = this.folded = undefined;
+		this.work = this.said = this.lastThought = this.steps = this.folded = this.questionDraft = undefined;
 		this.thinking = false;
 	}
 }
@@ -6860,9 +6888,20 @@ export class Store extends Model {
 	async submit(tab: Tab, raw: string, whenBusy: "steer" | "queue" = "steer", alone = false): Promise<void> {
 		if (tab.starting) return;
 		const typed0 = raw.trim();
+		const qState = alone ? undefined : this.activeQuestionDraft(tab);
+		const answeredText = qState
+			? composeQuestionReply(
+					qState.questions,
+					qState.draft.picked,
+					qState.draft.typed,
+					qState.numbers,
+					this.shownQuestions(tab)?.task === qState.open.task ? qState.draft.item : undefined,
+					typed0,
+				)
+			: typed0;
 		const pins = alone ? [] : tab.design.pins;
 		const designBlock = !alone && pins.length ? formatDesignPinsForPrompt(pins) : "";
-		const typed = [designBlock, typed0].filter(Boolean).join("\n\n");
+		const typed = [designBlock, answeredText].filter(Boolean).join("\n\n");
 		if ((!typed && (alone || (!tab.quotes.length && !tab.attachments.length && !tab.references.length))) || tab.kind !== "chat") return;
 		// Board task draft: posts the first task directly to the agent's main board and opens it without creating a conversation.
 		if (tab.draftSetup?.loop === "board-task") {
@@ -6942,6 +6981,7 @@ export class Store extends Model {
 		const sentRefs = references.length ? references.map((r): SentReference => ({ ...r })) : undefined;
 		const text = withQuotes(sent ?? [], typed);
 		const files = alone ? [] : tab.attachments.splice(0);
+		tab.questionDraft = undefined;
 		if (!alone && !draftCleared) {
 			tab.draft = "";
 			tab.touchDraft();
@@ -7089,8 +7129,8 @@ export class Store extends Model {
 		}
 	}
 
-	/** Take back the owner's last message, or bring one back; `to`: go back to before that message of theirs, taking back every later one with it. */
-	async undo(tab: Tab, redo: boolean, to?: number): Promise<void> {
+	/** Take back the owner's last message, or bring one back; `to`: go back to before that message of theirs, taking back every later one with it; `questionIndex`: step to focus when reopening a multi-question card. */
+	async undo(tab: Tab, redo: boolean, to?: number, questionIndex?: number): Promise<void> {
 		if (tab.kind !== "chat") return;
 		const r = await this.attempt(() => (redo ? api.redo(tab.agent, tab.session) : api.undo(tab.agent, tab.session, to)));
 		if (!r) return;
@@ -7104,14 +7144,44 @@ export class Store extends Model {
 		if (redo) for (const l of said.lines) tab.note(l.text, l.tone ?? "warn");
 		else tab.note(said.head, "muted", { lines: said.lines, more: said.more, kind: "undo", action: r.redo ? { label: "Redo", aria: `Redo ${said.what}`, run: () => void this.undo(tab, true) } : undefined });
 		if (!redo) {
-			tab.draft = r.quotes?.length ? (r.body ?? "") : r.prompt;
-			tab.quotes = (r.quotes ?? []).map((q) => ({ id: quoteId(), text: q.text, tab: tab.key, source: q.source, ...(q.reply ? { reply: q.reply } : {}) }));
-			tab.references = (r.references ?? []).map((ref) => ({ ...ref }));
+			const rawDraft = r.quotes?.length ? (r.body ?? "") : r.prompt;
+			// `tab.clear()` + `past()` mutated `tab.items` before the final `tab.touch()` bumps `tab.v`.
+			this.openQCache.delete(tab);
+			const open = this.openQuestions(tab);
+			const turn = open ? tab.items.findLast((it) => it.t === "questions" && it.task === open.task) : undefined;
+			const openAsked = open ? open.asked.filter(Boolean) : [];
+			const openNums = open ? questionNumbers(turn?.t === "questions" ? turn.asked : open.asked, openAsked) : [];
+			const parsed = openAsked.length ? parseQuestionAnswer(openAsked, rawDraft, openNums) : undefined;
+			const hasCardAnswer = Boolean(parsed?.picked.some((p) => p.length > 0) || parsed?.typed.some(Boolean));
+			const cardOnly = Boolean(open && parsed?.exact && !r.quotes?.length && !r.references?.length && this.questionCards);
+			const seedDraft = Boolean(open && parsed && this.questionCards && (hasCardAnswer || questionIndex !== undefined));
+			if (seedDraft && open && parsed) {
+				tab.folded = undefined;
+				tab.questionDraft = {
+					task: open.task,
+					picked: parsed.picked,
+					typed: parsed.typed,
+					item: questionIndex !== undefined && questionIndex >= 0 && questionIndex < openAsked.length ? questionIndex : 0,
+					focusCard: cardOnly,
+					nonce: ++questionDraftIds,
+				};
+			}
+			if (cardOnly) {
+				// Answer came strictly from card options: keep the composer clean and let the reopened card + chips hold the picks.
+				tab.draft = "";
+				tab.quotes = [];
+				tab.references = [];
+			} else {
+				tab.draft = seedDraft && hasCardAnswer ? (parsed?.rest ?? "") : rawDraft;
+				tab.quotes = (r.quotes ?? []).map((q) => ({ id: quoteId(), text: q.text, tab: tab.key, source: q.source, ...(q.reply ? { reply: q.reply } : {}) }));
+				tab.references = (r.references ?? []).map((ref) => ({ ...ref }));
+			}
 			tab.replying = undefined;
+			tab.touchDraft();
 			// Later messages that had not started went with it, and nothing brings them back: they wait as stashes, newest first as stashes are.
 			for (const w of r.withdrawn ?? []) tab.stashes.unshift({ id: ++stashIds, at: Date.now(), draft: w.quotes?.length ? (w.body ?? "") : w.prompt, attachments: [], quotes: (w.quotes ?? []).map((q) => ({ id: quoteId(), text: q.text, tab: tab.key, source: q.source, ...(q.reply ? { reply: q.reply } : {}) })), references: (w.references ?? []).map((ref) => ({ ...ref })) });
-			// The text is back to be edited: the input takes the focus, as it does after a click on a message.
-			this.ask_("focus-input");
+			// Focus the composer only when the owner has text to edit there; pure card answers focus the reopened QuestionsCard instead.
+			if (!cardOnly) this.ask_("focus-input");
 		} else if (tab.draft === (r.quotes?.length ? (r.body ?? "") : r.prompt)) {
 			// The message is in the conversation again: what its undo put into the input goes, unless it was edited.
 			tab.draft = "";
@@ -7763,8 +7833,105 @@ export class Store extends Model {
 		return tab.approvals.size > 0 || Boolean(this.openQuestions(tab));
 	}
 
+	/** Open questions + turn numbering for `tab` when `tab.questionDraft` holds at least one answered question for that turn. */
+	private activeQuestionDraft(tab: Tab): { open: Of<"questions">; draft: QuestionDraft; questions: AskedQuestion[]; numbers: number[] } | undefined {
+		const open = this.openQuestions(tab);
+		const draft = tab.questionDraft;
+		if (!open || !draft || draft.task !== open.task) return undefined;
+		const questions = open.asked.filter(Boolean);
+		if (!questions.some((q, i) => Boolean(questionAnswerSummary(q, draft.picked[i], draft.typed[i])))) return undefined;
+		const turn = tab.items.findLast((it) => it.t === "questions" && it.task === open.task);
+		const numbers = questionNumbers(turn?.t === "questions" ? turn.asked : open.asked, questions);
+		return { open, draft, questions, numbers };
+	}
+
+	/** Composer chips representing each currently answered question of `tab`'s open questions turn. */
+	questionAnswerChips(tab: Tab): QuestionAnswerChip[] {
+		const active = this.activeQuestionDraft(tab);
+		if (!active) return [];
+		const { open, draft, questions, numbers } = active;
+		const several = questions.length > 1;
+		const chips: QuestionAnswerChip[] = [];
+		for (let i = 0; i < questions.length; i++) {
+			const q = questions[i];
+			const answer = questionAnswerSummary(q, draft.picked[i], draft.typed[i]);
+			if (!answer) continue;
+			const num = numbers[i] ?? i + 1;
+			const topic = q.header || oneLine(q.question);
+			chips.push({
+				task: open.task,
+				index: i,
+				num,
+				several,
+				question: oneLine(q.question),
+				header: q.header,
+				title: several ? `${questionLabel(num)} · ${topic}` : topic,
+				answer,
+			});
+		}
+		return chips;
+	}
+
+	/** Sync live answers/step from `QuestionsCard` into `tab.questionDraft` without remounting the card. */
+	setQuestionDraft(tab: Tab, task: number, picked: number[][], typed: (string | undefined)[], item: number): void {
+		const open = this.openQuestions(tab);
+		if (!open || open.task !== task) return;
+		const prev = tab.questionDraft?.task === task ? tab.questionDraft : undefined;
+		tab.questionDraft = {
+			task,
+			picked: picked.map((p) => [...p]),
+			typed: [...typed],
+			item,
+			focusCard: prev?.focusCard,
+			nonce: prev?.nonce ?? 0,
+		};
+		tab.touchDraft();
+	}
+
+	/** Unfold `QuestionsCard` (if folded) and jump directly to question `index` (triggered by clicking a composer chip). */
+	focusQuestion(tab: Tab, task: number, index: number): void {
+		const open = this.openQuestions(tab);
+		if (!open || open.task !== task) return;
+		const questions = open.asked.filter(Boolean);
+		const clamped = Math.max(0, Math.min(index, Math.max(0, questions.length - 1)));
+		const prev = tab.questionDraft?.task === task ? tab.questionDraft : undefined;
+		tab.folded = undefined;
+		tab.questionDraft = {
+			task,
+			picked: prev ? prev.picked.map((p) => [...p]) : questions.map(() => []),
+			typed: prev ? [...prev.typed] : questions.map(() => undefined),
+			item: clamped,
+			focusCard: true,
+			nonce: ++questionDraftIds,
+		};
+		tab.touchDraft();
+		tab.touch();
+		this.touch();
+	}
+
+	/** Clear one question's drafted answer (triggered by clicking `×` on its composer chip) and sync `QuestionsCard`. */
+	clearQuestionDraftItem(tab: Tab, task: number, index: number): void {
+		const open = this.openQuestions(tab);
+		const prev = tab.questionDraft;
+		if (!open || open.task !== task || !prev || prev.task !== task) return;
+		const picked = prev.picked.map((p, i) => (i === index ? [] : [...p]));
+		const typed = prev.typed.map((t, i) => (i === index ? undefined : t));
+		tab.questionDraft = {
+			task,
+			picked,
+			typed,
+			item: prev.item,
+			focusCard: false,
+			nonce: ++questionDraftIds,
+		};
+		tab.touchDraft();
+		tab.touch();
+	}
+
 	/** Answer the open questions from their card: an ordinary message of the owner's, which starts the agent's next turn. */
 	async answerQuestions(tab: Tab, text: string): Promise<void> {
+		tab.questionDraft = undefined;
+		tab.touchDraft();
 		await this.submit(tab, text, "steer", true);
 	}
 

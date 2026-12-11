@@ -1,7 +1,7 @@
 // Where the owner writes: the message, the files that go with it, and under it what the
 // conversation runs on (folder, model, reasoning, mode), each a click away.
 import { Combobox as ComboboxPrimitive } from "@base-ui/react";
-import { ArchiveIcon, ArrowUpIcon, ClockIcon, CrosshairIcon, EyeIcon, MapPinIcon, MessageSquareIcon, MicIcon, PlusIcon, ShieldCheckIcon, SquareIcon, XIcon } from "lucide-react";
+import { ArchiveIcon, ArrowUpIcon, ClockIcon, CrosshairIcon, EyeIcon, MapPinIcon, MessageCircleQuestionIcon, MessageSquareIcon, MicIcon, PlusIcon, ShieldCheckIcon, SquareIcon, XIcon } from "lucide-react";
 import { Alert, AlertAction, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Attachment as Chip, AttachmentAction, AttachmentActions, AttachmentGroup, AttachmentContent, AttachmentDescription, AttachmentMedia, AttachmentTitle, AttachmentTrigger } from "@/components/ui/attachment";
 import { Badge } from "@/components/ui/badge";
@@ -25,6 +25,7 @@ import { api } from "./api.ts";
 import { bridge } from "./bridge.ts";
 import { COMMANDS, runSlash } from "./commands.ts";
 import { type Attachment, attachmentMention, PREVIEWS, type SentReference, store, type Tab, useModel, useSignal } from "./model.ts";
+import { questionLabel } from "./questions.ts";
 import { heldDrag, takeDrag } from "./sidebar/drag.ts";
 import { enterInsertsNewline, shortcut, size, submitsOnEnter } from "./text.ts";
 import { isUntrustedSession } from "../../src/references.ts";
@@ -129,6 +130,7 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 	const hearing = useRef(false);
 	const text = tab.draft;
 	const info = store.agent(tab.agent);
+	const questionChips = store.questionAnswerChips(tab);
 
 	const set = (value: string) => {
 		tab.draft = value;
@@ -498,7 +500,7 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 		const value = text.trim();
 		const skillRun = isSkillInvocation(value);
 		const command = value.startsWith("/") && !value.startsWith("//") && !skillRun;
-		if (!value && !tab.quotes.length && !tab.references.length && !tab.attachments.length && !tab.design.pins.length) return;
+		if (!value && !questionChips.length && !tab.quotes.length && !tab.references.length && !tab.attachments.length && !tab.design.pins.length) return;
 		recall.current = -1;
 		close();
 		const above = host?.card;
@@ -762,10 +764,51 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 					</div>
 				) : null}
 				<InputGroup ref={anchor} className={cn("overflow-hidden has-[[data-slot=input-group-control]:focus-visible]:ring-0 md:[&_[data-slot=input-group-control]]:text-read md:[&_[data-slot=composer-ghost]]:text-read", over === "reference" && "ring-2 ring-info/70")}>
-					{tab.attachments.length || tab.quotes.length || tab.references.length || tab.design.pins.length || (tab.design.open && tab.design.selection) || over ? (
+					{questionChips.length || tab.attachments.length || tab.quotes.length || tab.references.length || tab.design.pins.length || (tab.design.open && tab.design.selection) || over ? (
 						<InputGroupAddon align="block-start" className="flex-col items-stretch">
-							{/* The quotes, design pins/selection and files, as a stock row of attachments; the reply being written under them. */}
+							{/* Question answers, design pins/selection, quotes, references and files, as a stock row of attachments; the reply being written under them. */}
 							<AttachmentGroup className="empty:hidden">
+							{questionChips.map((chip) => {
+								const label = chip.several ? questionLabel(chip.num) : chip.header || "question";
+								return (
+									<Chip size="sm" key={`q:${chip.task}:${chip.index}`} data-slot="question-answer-chip" data-question={chip.num}>
+										<HoverTooltip>
+											<TooltipTrigger
+												render={
+													<AttachmentTrigger
+														onMouseDown={(e) => e.preventDefault()}
+														onClick={() => store.focusQuestion(tab, chip.task, chip.index)}
+														aria-label={`Edit answer for ${label}`}
+													/>
+												}
+											/>
+											<TooltipContent>
+												{chip.several ? `${questionLabel(chip.num)} · ` : ""}{chip.question} — click to edit
+											</TooltipContent>
+										</HoverTooltip>
+										<AttachmentMedia><MessageCircleQuestionIcon /></AttachmentMedia>
+										<AttachmentContent>
+											<AttachmentTitle>{chip.title}</AttachmentTitle>
+											<AttachmentDescription>{chip.answer}</AttachmentDescription>
+										</AttachmentContent>
+										<AttachmentActions>
+											<HoverTooltip>
+												<TooltipTrigger
+													render={
+														<AttachmentAction
+															onClick={() => store.clearQuestionDraftItem(tab, chip.task, chip.index)}
+															aria-label={`Clear answer for ${label}`}
+														/>
+													}
+												>
+													<XIcon />
+												</TooltipTrigger>
+												<TooltipContent>Clear {label} answer</TooltipContent>
+											</HoverTooltip>
+										</AttachmentActions>
+									</Chip>
+								);
+							})}
 							{tab.design.open && tab.design.selection ? (
 								<Chip size="sm" data-slot="design-selection-chip">
 									<HoverTooltip>
@@ -1093,7 +1136,7 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 									</TooltipContent>
 								</HoverTooltip>
 							) : null}
-							{(tab.busy || tab.isQueued) && !text.trim() && !tab.quotes.length && !tab.attachments.length && !tab.design.pins.length ? (
+							{(tab.busy || tab.isQueued) && !text.trim() && !questionChips.length && !tab.quotes.length && !tab.attachments.length && !tab.design.pins.length ? (
 								<HoverTooltip>
 									<TooltipTrigger render={<InputGroupButton size="icon-sm" variant="default" className="rounded-full @max-sm/bar:size-7" onClick={() => void store.stop(tab)} data-action="stop" aria-label={tab.busy ? "Stop" : "Cancel queued"} />}><SquareIcon /></TooltipTrigger>
 									<TooltipContent>
@@ -1113,7 +1156,7 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 												className="rounded-full @max-sm/bar:size-7 aria-disabled:opacity-50"
 												onClick={() => void send("steer")}
 												data-action="send"
-												aria-disabled={tab.starting || (!text.trim() && !tab.quotes.length && !tab.references.length && !tab.attachments.length && !tab.design.pins.length) || undefined}
+												aria-disabled={tab.starting || (!text.trim() && !questionChips.length && !tab.quotes.length && !tab.references.length && !tab.attachments.length && !tab.design.pins.length) || undefined}
 												aria-label={tab.starting ? "Starting conversation…" : tab.busy ? `Send to the agent while it works · ${shortcut(newlineByDefault ? "⌥⌘↩" : "⌥↩")} queues it until the agent is done` : "Send"}
 											/>
 										}

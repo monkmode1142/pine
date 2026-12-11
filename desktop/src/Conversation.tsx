@@ -26,7 +26,8 @@ import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTi
 import { Card, CardContent, CardFooter, CardHeader, CardTitle } from "@/components/ui/card";
 import { HoverCard, HoverCardContent, HoverCardTrigger } from "@/components/ui/hover-card";
 import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput, InputGroupText } from "@/components/ui/input-group";
-import { AskedInFull, AskedLines, COMPOSER_QUESTION_CARD_SCROLL, ComposerCardSlot, FoldedQuestionBar, QuestionCard, QuestionCardHost, questionNumbers, QuestionsCard, QuestionTrace } from "@/components/question-card";
+import { AnsweredQuestions, AskedInFull, AskedLines, COMPOSER_QUESTION_CARD_SCROLL, ComposerCardSlot, FoldedQuestionBar, QuestionCard, QuestionCardHost, questionNumbers, QuestionsCard, QuestionTrace } from "@/components/question-card";
+import { parseQuestionAnswer } from "./questions.ts";
 import { WorktreeNudgeBar } from "@/components/worktree-nudge";
 import { Kbd } from "@/components/ui/kbd";
 import { Marker, MarkerContent, MarkerIcon } from "@/components/ui/marker";
@@ -665,17 +666,126 @@ function ApprovalCard({ item }: { item: Extract<Item, { t: "approval" }> }) {
 	);
 }
 
+/** Match settled `questions` items to their answering owner message, and identify pure option replies absorbed into the card. */
+export function resolveQuestionAnswers(
+	items: ReadonlyArray<Item>,
+	tab?: Tab,
+	openQTask?: number,
+): {
+	answers: Map<number, { answer: Extract<Item, { t: "user" }>; absorbed: boolean }>;
+	absorbedInto: Map<number, number>;
+} {
+	const answers = new Map<number, { answer: Extract<Item, { t: "user" }>; absorbed: boolean }>();
+	const absorbedInto = new Map<number, number>();
+	for (let i = 0; i < items.length; i++) {
+		const item = items[i];
+		if (item.t !== "questions" || item.task === openQTask) continue;
+		const all = item.asked.filter(Boolean);
+		if (!all.length) continue;
+		let answerIdx = -1;
+		let absorbableGap = true;
+		for (let j = i + 1; j < items.length; j++) {
+			const next = items[j];
+			if (next.t === "user") {
+				answerIdx = j;
+				break;
+			}
+			if (next.t === "questions") break;
+			if (next.t === "answer" && next.task !== item.task) break;
+			if (
+				next.t !== "note" &&
+				next.t !== "work" &&
+				!(next.t === "answer" && next.task === item.task) &&
+				!(next.t === "steps" && next.task === item.task)
+			) {
+				absorbableGap = false;
+			}
+		}
+		if (answerIdx < 0) continue;
+		const answer = items[answerIdx] as Extract<Item, { t: "user" }>;
+		const parsed = parseQuestionAnswer(all, answer.text, questionNumbers(item.asked, all));
+		const queued = answer.waits !== undefined || (tab && answer.task !== undefined && tab.queued.has(answer.task));
+		const absorbed =
+			absorbableGap &&
+			parsed.exact &&
+			!answer.files?.length &&
+			!answer.images?.length &&
+			!answer.quotes?.length &&
+			!answer.references?.length &&
+			!answer.steer &&
+			!queued;
+		answers.set(item.id, { answer, absorbed });
+		if (absorbed) absorbedInto.set(answerIdx, i);
+	}
+	return { answers, absorbedInto };
+}
+
 /**
  * A turn's questions in the conversation, by the rule of open questions (`openQuestions`): one line
  * each while their card above the composer shows them; in full, read only, while the owner folded the
- * card away or turned it off (Settings > General); one line each again once the owner's next message
- * (which follows) or the agent's next turn closed them. Each is numbered in its turn ("Q2"),
- * whichever of those it is in, and the text is quoted as an answer's is (`data-quote-part="questions"`).
+ * card away or turned it off (Settings > General); inline with option chips and a Change action once
+ * closed. Pure question replies following the questions (even after same-turn closing text or notes)
+ * are absorbed into the card (with their `OwnerActions` attached below) so the chosen answer is not
+ * duplicated in a separate bubble.
  */
-function Questions({ item, tab, open }: { item: Extract<Item, { t: "questions" }>; tab: Tab; open?: boolean }) {
+function Questions({ item, tab, open, answer, absorbed, last }: {
+	item: Extract<Item, { t: "questions" }>;
+	tab: Tab;
+	open?: boolean;
+	answer?: Extract<Item, { t: "user" }>;
+	absorbed?: boolean;
+	last?: boolean;
+}) {
 	if (open) return <LiveQuestions item={item} tab={tab} />;
 	const all = item.asked.filter(Boolean);
-	return <AskedLines data-item="questions" data-state="closed" data-quote-task={item.task} data-quote-part="questions" questions={all} numbers={questionNumbers(item.asked, all)} />;
+	const numbers = questionNumbers(item.asked, all);
+	const parsed = answer ? parseQuestionAnswer(all, answer.text, numbers) : undefined;
+	const task = tab.kind === "chat" ? answer?.task : undefined;
+	const editTip = task !== undefined ? <UndoTip last={last} answer /> : undefined;
+	const card = (
+		<AnsweredQuestions
+			data-item="questions"
+			data-state="closed"
+			data-quote-task={item.task}
+			data-quote-part="questions"
+			questions={all}
+			numbers={numbers}
+			from={`${item.agent} asks`}
+			picked={parsed?.picked}
+			typed={parsed?.typed}
+			exact={parsed?.exact}
+			onEdit={task !== undefined ? (questionIndex) => void store.undo(tab, false, task, questionIndex) : undefined}
+			editTip={editTip}
+		/>
+	);
+	if (!absorbed || !answer) return card;
+	const showFooter = task !== undefined || Boolean(answer.from);
+	return (
+		<div
+			className="group/message flex w-full min-w-0 flex-col gap-1.5"
+			onContextMenu={task === undefined ? undefined : (e) => {
+				if (e.defaultPrevented || window.getSelection()?.toString()) return;
+				e.preventDefault();
+				void branchMenu(tab, task);
+			}}
+		>
+			{card}
+			{showFooter ? (
+				<MessageFooter data-part="actions" className="justify-end gap-2 opacity-0 transition-opacity group-focus-within/message:opacity-100 group-hover/message:opacity-100 [@media(hover:none)]:opacity-100">
+					{answer.from ? <span className="font-normal">via {answer.from}</span> : null}
+					{task !== undefined ? (
+						<OwnerActions
+							at={answer.at}
+							text={answer.text}
+							last={last}
+							onRewind={() => void store.undo(tab, false, task)}
+							onBranch={() => void (tab.folder ? branchMenu(tab, task) : store.branch(tab.agent, tab.session, task))}
+						/>
+					) : null}
+				</MessageFooter>
+			) : null}
+		</div>
+	);
 }
 
 /** Subscribes to `tab` and `store` only while this turn's questions are actually open (avoids subscriptions on historical turns). */
@@ -691,10 +801,10 @@ function LiveQuestions({ item, tab }: { item: Extract<Item, { t: "questions" }>;
 	const state = !asking.length ? "closed" : store.shownQuestions(tab)?.task === item.task ? "open" : "folded";
 	const quote = { "data-quote-task": item.task, "data-quote-part": "questions" };
 	const lines = (questions: AskedQuestion[], state: string) => <AskedLines data-item="questions" data-state={state} {...quote} questions={questions} numbers={questionNumbers(item.asked, questions)} />;
-	if (state === "closed") return lines(all, state);
+	if (state === "closed") return <AnsweredQuestions data-item="questions" data-state="closed" {...quote} questions={all} numbers={questionNumbers(item.asked, all)} from={`${item.agent} asks`} />;
 	return (
 		<>
-			{answered.length > 0 && lines(answered, "closed")}
+			{answered.length > 0 && <AnsweredQuestions data-item="questions" data-state="closed" {...quote} questions={answered} numbers={questionNumbers(item.asked, answered)} from={`${item.agent} asks`} />}
 			{state === "folded" ? <AskedInFull data-item="questions" data-state={state} {...quote} questions={asking} numbers={questionNumbers(item.asked, asking)} from={`${item.agent} asks`} /> : lines(asking, state)}
 		</>
 	);
@@ -720,19 +830,25 @@ function ComposerQuestions({ tab }: { tab: Tab }) {
 	const questions = item.asked.filter(Boolean);
 	// Numbered by the turn's whole record, as the thread numbers them: some may be answered already.
 	const turn = tab.items.findLast((it) => it.t === "questions" && it.task === item.task);
+	const draft = tab.questionDraft?.task === item.task ? tab.questionDraft : undefined;
+	const start = draft && draft.item >= 0 && draft.item < questions.length ? draft.item : 0;
 	return (
 		<Card size="sm" data-slot="composer-question" className="min-h-0">
 			<ScrollArea className={COMPOSER_QUESTION_CARD_SCROLL}>
 				<ScrollContent>
 					<CardContent>
 						<QuestionsCard
-							key={item.task}
+							key={`${item.task}:${draft?.nonce ?? 0}`}
 							questions={questions}
 							numbers={questionNumbers(turn?.t === "questions" ? turn.asked : item.asked, questions)}
 							from={`${item.agent} asks`}
 							outside={store.taints.has(`${tab.agent}:${tab.session}`)}
-							autoFocus={keyboardFree() && Boolean(questions[0]?.options?.length)}
+							autoFocus={(draft?.focusCard !== undefined ? draft.focusCard : keyboardFree()) && Boolean(questions[start]?.options?.length || questions.length > 1)}
+							initialPicked={draft?.picked}
+							initialTyped={draft?.typed}
+							initialItem={draft?.item}
 							fold={<FoldButton label={`Hide ${item.agent}'s ${questions.length > 1 ? "questions" : "question"}`} onClick={() => store.foldQuestions(tab, true)} />}
+							onDraftChange={(picked, typed, step) => store.setQuestionDraft(tab, item.task, picked, typed, step)}
 							onSend={(text) => void store.answerQuestions(tab, text)}
 						/>
 					</CardContent>
@@ -965,12 +1081,12 @@ async function branchMenu(tab: Tab, task: number): Promise<void> {
 }
 
 /** One item of a conversation, drawn as what it is. */
-export const Row = memo(function Row({ item, tab, last, openQuestions }: { item: Item; v: number; tab: Tab; /** The owner's last message that can be taken back: the one the shortcut takes back. */ last?: boolean; openQuestions?: boolean }) {
-	const body = rowContent(item, tab, last, openQuestions);
+export const Row = memo(function Row({ item, tab, last, openQuestions, answer, absorbed }: { item: Item; v: number; tab: Tab; /** The owner's last message that can be taken back: the one the shortcut takes back. */ last?: boolean; openQuestions?: boolean; answer?: Extract<Item, { t: "user" }>; answerV?: number; absorbed?: boolean }) {
+	const body = rowContent(item, tab, last, openQuestions, answer, absorbed);
 	return body ? <LightboxGroupProvider groupId={String(item.id)}>{body}</LightboxGroupProvider> : null;
 });
 
-function rowContent(item: Item, tab: Tab, last?: boolean, openQuestions?: boolean): ReactNode {
+function rowContent(item: Item, tab: Tab, last?: boolean, openQuestions?: boolean, answer?: Extract<Item, { t: "user" }>, absorbed?: boolean): ReactNode {
 	switch (item.t) {
 		case "user": {
 			const task = tab.kind === "chat" ? item.task : undefined;
@@ -1043,7 +1159,7 @@ function rowContent(item: Item, tab: Tab, last?: boolean, openQuestions?: boolea
 		case "approval":
 			return <ApprovalCard item={item} />;
 		case "questions":
-			return <Questions item={item} tab={tab} open={openQuestions} />;
+			return <Questions item={item} tab={tab} open={openQuestions} answer={answer} absorbed={absorbed} last={last} />;
 		case "steps":
 			return <Steps items={item.items} live={item === tab.steps && store.isWorking(tab)} />;
 		case "media":
@@ -1101,23 +1217,25 @@ const ZERO_VERSION = () => 0;
  * updates in place instead of unmounting and remounting the DOM (preserving selection, `<details>`,
  * Mermaid diagrams, and scroll layout with zero flash).
  */
-const TranscriptRow = memo(function TranscriptRow({ item, v, tab, live, last, openQuestions }: { item: Item; v: number; tab: Tab; live: boolean; last: boolean; openQuestions: boolean }) {
+const TranscriptRow = memo(function TranscriptRow({ item, v, tab, live, last, openQuestions, answer, answerV, absorbed }: { item: Item; v: number; tab: Tab; live: boolean; last: boolean; openQuestions: boolean; answer?: Extract<Item, { t: "user" }>; answerV?: number; absorbed?: boolean }) {
 	useSyncExternalStore(live ? tab.streamModel.subscribe : NOOP_SUBSCRIBE, live ? tab.streamModel.version : ZERO_VERSION);
 	return (
 		<ChatScrollItem messageId={String(item.id)}>
-			<Row item={item} v={item.v || v} tab={tab} last={last} openQuestions={openQuestions} />
+			<Row item={item} v={item.v || v} tab={tab} last={last} openQuestions={openQuestions} answer={answer} answerV={answerV} absorbed={absorbed} />
 		</ChatScrollItem>
 	);
 });
 
 /**
  * What undoing a message does, said the same way by both buttons that do it: the wavy line's and a message's own.
- * `last`: the message is the owner's last, which the shortcut undoes too.
+ * `last`: the message is the owner's last, which the shortcut undoes too. `answer`: rewinding a question answer.
  */
-function UndoTip({ last }: { last?: boolean }) {
+function UndoTip({ last, answer }: { last?: boolean; answer?: boolean }) {
 	return (
 		<TooltipContent>
-			Undo this message and everything after it. The files the agent changed go back to how they were, its answers disappear, and your message returns to the message box so you can edit and resend it.
+			{answer
+				? "Undo this answer and everything after it. The files the agent changed go back to how they were, its replies disappear, and the question card reopens with your previous choices."
+				: "Undo this message and everything after it. The files the agent changed go back to how they were, its answers disappear, and your message returns to the message box so you can edit and resend it."}
 			{last ? <Kbd>{shortcut("⇧⌘Z")}</Kbd> : null}
 		</TooltipContent>
 	);
@@ -1127,14 +1245,14 @@ function UndoTip({ last }: { last?: boolean }) {
  * The point the conversation goes back to (Checkpoint), drawn before the owner's last message: a wavy line with
  * the one undo that is always in view. Earlier messages are gone back to from their own actions (`OwnerActions`).
  */
-function Checkpoint({ tab }: { tab: Tab }) {
+function Checkpoint({ tab, answer }: { tab: Tab; answer?: boolean }) {
 	return (
 		<SwirlMarker>
 			<MarkerContent className="inline-flex items-center gap-2">
-				before your last message
+				{answer ? "before your last answer" : "before your last message"}
 				<HoverTooltip>
 					<TooltipTrigger render={<Button size="xs" variant="outline" onClick={() => void store.undo(tab, false)} />}>Undo</TooltipTrigger>
-					<UndoTip last />
+					<UndoTip last answer={answer} />
 				</HoverTooltip>
 			</MarkerContent>
 		</SwirlMarker>
@@ -1908,23 +2026,26 @@ export function Conversation({ tab }: { tab: Tab }) {
 		before.current = new Set(tab.items.map((item) => item.id));
 	}
 	scrolled.current = scroll;
+	const chat = tab.kind === "chat";
+	const openQTask = chat ? store.openQuestions(tab)?.task : undefined;
+	const { answers: qAnswers, absorbedInto } = resolveQuestionAnswers(tab.items, tab, openQTask);
 	const owner = lastOwnerMessage(tab.items);
+	const ownerAnchor = owner >= 0 ? (absorbedInto.get(owner) ?? owner) : -1;
 	// The owner's last message that can be taken back: the one ⇧⌘Z takes back, whose tooltip says so.
 	const lastOwner = tab.items.findLast((it) => it.t === "user" && it.task !== undefined)?.id;
-	const sent = owner >= 0 && before.current && !before.current.has(tab.items[owner].id) ? tab.items[owner].id : undefined;
-	const chat = tab.kind === "chat";
+	const sent = owner >= 0 && before.current && !before.current.has(tab.items[owner].id) ? tab.items[ownerAnchor].id : undefined;
 	const initialScroll = useRef<number | undefined>(undefined);
 	if (loaded && initialScroll.current === undefined) initialScroll.current = chat ? store.scrollOf(`chat:${tab.key}`) : 0;
 	const savedScroll = initialScroll.current ?? 0;
 	const hasPendingJump = store.pendingQuote?.key === tab.key || store.pendingBookmark?.key === tab.key || store.pendingFind?.key === tab.key || finding;
 	const setupTab = store.isSetup(tab);
 	const above = store.cardAbove(tab);
-	const openQTask = chat ? store.openQuestions(tab)?.task : undefined;
 	// What the card above the composer tells the composer (`HostedCard`): one for this view of the conversation.
 	const [slot] = useState(() => new ComposerCardSlot());
 	// The wavy line before the owner's last message, always shown, so that taking it back is in view without a
 	// hover; any earlier message is gone back to from its own actions.
-	const checkpoint = chat && !tab.busy ? owner : -1;
+	const checkpointIsAnswer = owner >= 0 && absorbedInto.has(owner);
+	const checkpoint = chat && !tab.busy ? (checkpointIsAnswer && ownerAnchor < owner - 1 ? owner : ownerAnchor) : -1;
 	// Only chunk massive transcripts (200+ items) when opening at the bottom; typical threads render in one pass with zero prepend shift.
 	const wantAll = hasPendingJump || savedScroll > 0;
 	const [shownCount, setShownCount] = useState(() => (wantAll || tab.items.length <= 200 ? Infinity : 120));
@@ -1938,7 +2059,14 @@ export function Conversation({ tab }: { tab: Tab }) {
 		});
 		return () => window.cancelAnimationFrame(id);
 	}, [loaded, shownCount, tab.items.length]);
-	const visibleStart = shownCount >= tab.items.length ? 0 : Math.max(0, tab.items.length - shownCount);
+	const rawStart = shownCount >= tab.items.length ? 0 : Math.max(0, tab.items.length - shownCount);
+	// Never split an absorbed user reply from the questions card it fused into.
+	let visibleStart = rawStart;
+	if (visibleStart > 0) {
+		for (const [ansIdx, qIdx] of absorbedInto) {
+			if (ansIdx >= visibleStart && qIdx < visibleStart) visibleStart = qIdx;
+		}
+	}
 	const visibleItems = visibleStart === 0 ? tab.items : tab.items.slice(visibleStart);
 	const firstPrompt = chat ? tab.items.find((it): it is Extract<Item, { t: "user" }> => it.t === "user") : undefined;
 	const [jumpPromptId, setJumpPromptId] = useState<number | undefined>();
@@ -2007,16 +2135,35 @@ export function Conversation({ tab }: { tab: Tab }) {
 								) : (
 									visibleItems.map((item, idx) => {
 										const i = visibleStart + idx;
+										if (absorbedInto.has(i)) {
+											return i === checkpoint ? (
+												<ChatScrollItem key={item.id}>
+													<Checkpoint tab={tab} answer={checkpointIsAnswer} />
+												</ChatScrollItem>
+											) : null;
+										}
 										const isLive = (item.t === "answer" && item.live) || (item.t === "work" && !item.done);
 										const openQ = item.t === "questions" && item.task === openQTask;
+										const match = item.t === "questions" ? qAnswers.get(item.id) : undefined;
+										const isLast = (match?.absorbed ? match.answer.id : item.id) === lastOwner;
 										return (
 											<Fragment key={item.id}>
 												{i === checkpoint ? (
 													<ChatScrollItem>
-														<Checkpoint tab={tab} />
+														<Checkpoint tab={tab} answer={checkpointIsAnswer} />
 													</ChatScrollItem>
 												) : null}
-												<TranscriptRow item={item} v={item.v} tab={tab} live={isLive} last={item.id === lastOwner} openQuestions={openQ} />
+												<TranscriptRow
+													item={item}
+													v={item.v}
+													tab={tab}
+													live={isLive}
+													last={isLast}
+													openQuestions={openQ}
+													answer={match?.answer}
+													answerV={match?.answer.v}
+													absorbed={match?.absorbed}
+												/>
 											</Fragment>
 										);
 									})
