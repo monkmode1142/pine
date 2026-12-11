@@ -112,6 +112,13 @@ export const mcpFetch: typeof fetch = (input, init) => {
 	return fetch(input, { ...init, headers, redirect: "error" });
 };
 
+/** The header values that may be a key, for the redactor. Plain ones such as `Accept` are left out: their values would be scrubbed from every log. */
+const PLAIN_HEADERS = ["accept", "accept-encoding", "accept-language", "content-type", "user-agent", "mcp-protocol-version"];
+export const keyHeaders = (headers: Record<string, string> | undefined): string[] =>
+	Object.entries(headers ?? {})
+		.filter(([name]) => !PLAIN_HEADERS.includes(name.toLowerCase()))
+		.map(([, value]) => value);
+
 /** The event type as the server's events/list describes it, read only as far as needed. */
 async function describe(client: McpClient, event: string, signal: AbortSignal): Promise<Record<string, unknown>> {
 	let cursor: unknown;
@@ -137,7 +144,7 @@ export default function mcpSource(source: SourceApi): void {
 	const address = () => {
 		const found = source.mcpServer(server);
 		if (!found?.url) throw new Plain(found ? `MCP server "${server}" has no url (only HTTP MCP servers are supported)` : `MCP server "${server}" is not configured or not enabled for this source`);
-		for (const value of Object.values(found.headers ?? {})) source.secret(value);
+		for (const value of keyHeaders(found.headers)) source.secret(value);
 		return { url: found.url, headers: found.headers };
 	};
 	const host = new URL(address().url).hostname;

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { PineConfig } from "../src/config.ts";
 import { mcpServerFor } from "../src/sources.ts";
-import { mcpFetch, occurrence, skipped } from "../src/sources/mcp.ts";
+import { keyHeaders, mcpFetch, occurrence, skipped } from "../src/sources/mcp.ts";
 
 test("mcp source boundaries: the topic is the configured event's, only configured servers, no redirects", async () => {
 	// The server cannot put anything on another topic: an occurrence under another name is dropped.
@@ -30,6 +30,9 @@ test("mcp source boundaries: the topic is the configured event's, only configure
 	assert.equal(mcpServerFor(cfg, "other", "shared"), undefined);
 	assert.equal(mcpServerFor(cfg, undefined, "off"), undefined);
 	assert.equal(mcpServerFor(cfg, "gone", "mine"), undefined);
+
+	// A server's key goes to the redactor, its plain headers do not: "application/json" would be scrubbed from every log.
+	assert.deepEqual(keyHeaders({ Accept: "application/json", "Content-Type": "application/json", Authorization: "Bearer x", "X-Api-Key": "k" }), ["Bearer x", "k"]);
 
 	// Requests never follow a redirect (Rule 6), and carry the event's name as MCP's Streamable HTTP wants it.
 	const seen: RequestInit[] = [];
