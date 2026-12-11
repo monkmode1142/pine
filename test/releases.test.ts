@@ -1,7 +1,7 @@
 // Security boundary tests for GitHub release notes parsing and media URL allowlisting (src/releases.ts).
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { isAllowedReleaseMediaUrl, parseRelease } from "../src/releases.ts";
+import { isAllowedReleaseMediaUrl, isValidReleaseTag, parseRelease, parseReleases } from "../src/releases.ts";
 
 test("isAllowedReleaseMediaUrl allows only clean https URLs on GitHub media hosts", () => {
 	assert.equal(isAllowedReleaseMediaUrl("https://gist.githubusercontent.com/abernier/abc/raw/preview.gif"), true);
@@ -59,4 +59,21 @@ test("parseRelease builds fixed GitHub links, rejects foreign media hosts, and p
 	assert.equal(parsed.changes.length, 2);
 	assert.equal(parsed.changes[1].kind, "fix");
 	assert.equal(parsed.changes[1].prNumber, 325);
+});
+
+test("parseReleases and isValidReleaseTag accept only clean stable non-empty releases", () => {
+	assert.equal(isValidReleaseTag("v0.88.1"), true);
+	for (const bad of ["", "v0.89.0-next.1", "0.88.1", "../v0.88.1", "v0.88.1?foo=1"]) {
+		assert.equal(isValidReleaseTag(bad), false, `must reject tag ${bad}`);
+	}
+
+	const list = parseReleases([
+		{ tag_name: "v0.89.0-next.1", prerelease: true, body: "* feat: preview" },
+		{ tag_name: "v0.88.2", draft: true, body: "* fix: draft" },
+		{ tag_name: "v0.88.1", prerelease: false, draft: false, body: "* fix: patch (#359)" },
+		{ tag_name: "v0.88.1", prerelease: false, draft: false, body: "* fix: duplicate" },
+		{ tag_name: "v0.88.0", prerelease: false, draft: false, body: "" },
+		{ tag_name: "v0.87.0", prerelease: false, draft: false, body: "* feat: highlights (#346)" },
+	]);
+	assert.deepEqual(list.map((r) => r.tag), ["v0.88.1", "v0.87.0"]);
 });

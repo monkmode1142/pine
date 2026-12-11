@@ -1,4 +1,5 @@
 import type { Meta, StoryObj } from "@storybook/react-vite";
+import { useState } from "react";
 import type { ReleaseSummary } from "@/api";
 import { WhatsNewView } from "./whats-new.tsx";
 
@@ -39,7 +40,52 @@ export default meta;
 
 type Story = StoryObj<typeof meta>;
 
+const HISTORY: ReleaseSummary[] = [
+	{
+		...SAMPLE,
+		version: "0.88.1",
+		tag: "v0.88.1",
+		name: "v0.88.1",
+		publishedAt: new Date().toISOString(),
+		url: "https://github.com/pmndre/pine/releases/tag/v0.88.1",
+		highlights: [],
+		changes: [{ kind: "fix", text: "Fix installing coding agents failing with fetch failed in the Pine app", prNumber: 359, prUrl: "https://github.com/pmndre/pine/pull/359" }],
+		totalChanges: 1,
+	},
+	{
+		...SAMPLE,
+		version: "0.88.0",
+		tag: "v0.88.0",
+		name: "v0.88.0",
+		publishedAt: new Date(Date.now() - 86_400_000).toISOString(),
+		url: "https://github.com/pmndre/pine/releases/tag/v0.88.0",
+		highlights: SAMPLE.highlights.slice(0, 1),
+		totalChanges: 10,
+	},
+	{
+		...SAMPLE,
+		publishedAt: new Date(Date.now() - 2 * 86_400_000).toISOString(),
+	},
+	{
+		...SAMPLE,
+		version: "0.86.0",
+		tag: "v0.86.0",
+		name: "v0.86.0",
+		publishedAt: new Date(Date.now() - 3 * 86_400_000).toISOString(),
+		url: "https://github.com/pmndre/pine/releases/tag/v0.86.0",
+		highlights: SAMPLE.highlights.slice(0, 3),
+		totalChanges: 32,
+	},
+];
+
 export const BentoFull: Story = {};
+export const VersionSwitcher: Story = {
+	render: (args) => {
+		const [tag, setTag] = useState(HISTORY[0].tag);
+		const active = HISTORY.find((r) => r.tag === tag) ?? HISTORY[0];
+		return <WhatsNewView {...args} release={active} releases={HISTORY} onSelectTag={setTag} />;
+	},
+};
 export const SingleHighlight: Story = { args: { release: { ...SAMPLE, highlights: SAMPLE.highlights.slice(0, 1), totalChanges: 4 } } };
 export const ThreeHighlights: Story = { args: { release: { ...SAMPLE, highlights: SAMPLE.highlights.slice(0, 3), totalChanges: 9 } } };
 export const PatchRelease: Story = { args: { release: { ...SAMPLE, version: "0.87.1", tag: "v0.87.1", highlights: [], totalChanges: 3 } } };

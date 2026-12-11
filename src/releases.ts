@@ -17,6 +17,7 @@ function sniffMedia(head: Buffer): string | null {
 
 export const RELEASES_PAGE = "https://github.com/pmndre/pine/releases";
 export const LATEST_RELEASE_API = "https://api.github.com/repos/pmndre/pine/releases/latest";
+export const RELEASES_API = "https://api.github.com/repos/pmndre/pine/releases";
 
 export const ALLOWED_RELEASE_MEDIA_HOSTS = new Set([
 	"gist.githubusercontent.com",
@@ -27,12 +28,16 @@ export const ALLOWED_RELEASE_MEDIA_HOSTS = new Set([
 ]);
 
 const RELEASE_CACHE_TTL_MS = 30 * 60 * 1000;
-const RELEASE_CACHE_VERSION = 2;
+const RELEASE_CACHE_VERSION = 3;
 const MAX_MEDIA_BYTES = 20 * 1024 * 1024;
 const MAX_CACHED_MEDIA_FILES = 96;
+const MAX_RELEASES = 15;
+const MIN_RELEASES_PAGE1 = 10;
+const MAX_RELEASE_PAGES = 2;
 const MAX_HIGHLIGHTS = 60;
 const MAX_CHANGES = 120;
 const MAX_VIDEO_ENRICH = 5;
+const STABLE_TAG_RE = /^v(\d{1,5}\.\d{1,5}\.\d{1,5})$/;
 
 export interface ReleaseHighlight {
 	prNumber?: number;
@@ -131,12 +136,18 @@ function extractChanges(body: string): ReleaseChange[] {
 	return out;
 }
 
+/** Whether a release tag is a clean stable semver tag (`vX.Y.Z`). */
+export function isValidReleaseTag(raw: unknown): raw is string {
+	return typeof raw === "string" && STABLE_TAG_RE.test(raw);
+}
+
 /** Parse a GitHub release JSON payload into a clean, link-sanitized ReleaseSummary. */
 export function parseRelease(raw: unknown): ReleaseSummary | undefined {
 	if (!raw || typeof raw !== "object") return undefined;
 	const rec = raw as Record<string, unknown>;
+	if (rec.draft === true || rec.prerelease === true) return undefined;
 	const tag = typeof rec.tag_name === "string" ? rec.tag_name.trim() : "";
-	const version = /^v(\d{1,5}\.\d{1,5}\.\d{1,5})$/.exec(tag)?.[1];
+	const version = STABLE_TAG_RE.exec(tag)?.[1];
 	if (!version) return undefined;
 	const url = `${RELEASES_PAGE}/tag/v${version}`;
 	const body = typeof rec.body === "string" ? rec.body : "";
@@ -159,9 +170,26 @@ export function parseRelease(raw: unknown): ReleaseSummary | undefined {
 	};
 }
 
-interface DiskReleaseCache { v?: number; fetchedAt: number; release: ReleaseSummary }
-const memRelease = new Map<string, DiskReleaseCache>();
-const inFlightRelease = new Map<string, Promise<ReleaseSummary | null>>();
+/** Parse a GitHub releases list payload into stable, non-empty, deduplicated releases (newest first). */
+export function parseReleases(raw: unknown, limit = MAX_RELEASES): ReleaseSummary[] {
+	if (!Array.isArray(raw)) return [];
+	const out: ReleaseSummary[] = [];
+	const seen = new Set<string>();
+	for (const item of raw) {
+		if (out.length >= limit) break;
+		const parsed = parseRelease(item);
+		if (!parsed || seen.has(parsed.tag)) continue;
+		if (!parsed.highlights.length && !parsed.changes.length) continue;
+		seen.add(parsed.tag);
+		out.push(parsed);
+	}
+	return out;
+}
+
+interface DiskReleasesCache { v?: number; fetchedAt: number; releases: ReleaseSummary[]; enriched?: string[] }
+const memReleases = new Map<string, DiskReleasesCache>();
+const inFlightReleases = new Map<string, Promise<ReleaseSummary[]>>();
+const inFlightEnrich = new Map<string, Promise<ReleaseSummary | null>>();
 const inFlightMedia = new Map<string, Promise<{ mime: string; bytes: Buffer } | undefined>>();
 
 const writeAtomic = (file: string, data: string | Buffer) => {
@@ -197,44 +225,141 @@ async function resolveGistVideo(imageUrl: string): Promise<string | undefined> {
 	return undefined;
 }
 
-export async function latestRelease(home: string, opts: { fresh?: boolean; apiUrl?: string; ttlMs?: number } = {}): Promise<ReleaseSummary | null> {
-	const apiUrl = opts.apiUrl ?? LATEST_RELEASE_API;
-	const cacheFile = path.join(home, "cache", "latest-release.json");
-	let cached = memRelease.get(cacheFile);
+function readReleasesCache(cacheFile: string): DiskReleasesCache | undefined {
+	let cached = memReleases.get(cacheFile);
 	if (!cached) {
 		try {
-			const raw = JSON.parse(fs.readFileSync(cacheFile, "utf8")) as DiskReleaseCache;
-			if (raw?.v === RELEASE_CACHE_VERSION && typeof raw?.fetchedAt === "number" && typeof raw?.release?.version === "string") {
+			const raw = JSON.parse(fs.readFileSync(cacheFile, "utf8")) as DiskReleasesCache;
+			if (raw?.v === RELEASE_CACHE_VERSION && typeof raw?.fetchedAt === "number" && Array.isArray(raw?.releases)) {
 				cached = raw;
-				memRelease.set(cacheFile, raw);
+				memReleases.set(cacheFile, raw);
 			}
 		} catch { /* absent */ }
 	}
-	if (!opts.fresh && cached && Date.now() - cached.fetchedAt < (opts.ttlMs ?? RELEASE_CACHE_TTL_MS)) return cached.release;
+	return cached;
+}
+
+async function enrichReleaseVideos(release: ReleaseSummary): Promise<void> {
+	for (const h of release.highlights.slice(0, MAX_VIDEO_ENRICH)) {
+		if (h.videoUrl) continue;
+		const videoUrl = await resolveGistVideo(h.imageUrl);
+		if (videoUrl) h.videoUrl = videoUrl;
+	}
+}
+
+export async function recentReleases(home: string, opts: { fresh?: boolean; apiUrl?: string; ttlMs?: number } = {}): Promise<ReleaseSummary[]> {
+	const apiUrl = opts.apiUrl ?? RELEASES_API;
+	const cacheFile = path.join(home, "cache", "releases.json");
+	const cached = readReleasesCache(cacheFile);
+	if (!opts.fresh && cached && Date.now() - cached.fetchedAt < (opts.ttlMs ?? RELEASE_CACHE_TTL_MS)) return cached.releases;
 	const key = `${cacheFile}:${apiUrl}`;
-	const running = inFlightRelease.get(key);
+	const running = inFlightReleases.get(key);
+	if (running) return running;
+	const task = (async (): Promise<ReleaseSummary[]> => {
+		try {
+			const collected: ReleaseSummary[] = [];
+			const seen = new Set<string>();
+			for (let page = 1; page <= MAX_RELEASE_PAGES; page++) {
+				const sep = apiUrl.includes("?") ? "&" : "?";
+				const res = await fetch(`${apiUrl}${sep}per_page=100&page=${page}`, {
+					headers: { accept: "application/vnd.github+json", "user-agent": "Pine" },
+					signal: AbortSignal.timeout(10_000),
+				});
+				if (!res.ok) break;
+				const raw = await res.json();
+				if (!Array.isArray(raw) || !raw.length) break;
+				for (const item of parseReleases(raw, MAX_RELEASES)) {
+					if (seen.has(item.tag)) continue;
+					seen.add(item.tag);
+					collected.push(item);
+					if (collected.length >= MAX_RELEASES) break;
+				}
+				if (collected.length >= MIN_RELEASES_PAGE1 || raw.length < 100) break;
+			}
+			if (!collected.length) return cached?.releases ?? [];
+			// Carry forward previously resolved gist MP4 URLs so TTL refreshes never re-query GitHub gists.
+			const prevByTag = new Map((cached?.releases ?? []).map((r) => [r.tag, r]));
+			const prevEnriched = new Set(cached?.enriched ?? []);
+			const nextEnriched = new Set<string>();
+			for (const rel of collected) {
+				const prev = prevByTag.get(rel.tag);
+				if (prev) {
+					const videoByImage = new Map(prev.highlights.filter((h) => h.videoUrl).map((h) => [h.imageUrl, h.videoUrl!]));
+					for (const h of rel.highlights) {
+						const v = videoByImage.get(h.imageUrl);
+						if (v) h.videoUrl = v;
+					}
+					if (prevEnriched.has(rel.tag)) nextEnriched.add(rel.tag);
+				}
+			}
+			const latest = collected[0];
+			if (latest && !nextEnriched.has(latest.tag)) {
+				await enrichReleaseVideos(latest);
+				nextEnriched.add(latest.tag);
+			}
+			const entry: DiskReleasesCache = { v: RELEASE_CACHE_VERSION, fetchedAt: Date.now(), releases: collected, enriched: [...nextEnriched] };
+			memReleases.set(cacheFile, entry);
+			writeAtomic(cacheFile, `${JSON.stringify(entry)}\n`);
+			return collected;
+		} catch {
+			return cached?.releases ?? [];
+		} finally {
+			inFlightReleases.delete(key);
+		}
+	})();
+	inFlightReleases.set(key, task);
+	return task;
+}
+
+/** Return one cached release by stable tag, lazily enriching its highlight gist videos once. */
+export async function releaseByTag(home: string, tag: string): Promise<ReleaseSummary | null> {
+	if (!isValidReleaseTag(tag)) return null;
+	const list = await recentReleases(home);
+	const cacheFile = path.join(home, "cache", "releases.json");
+	const cached = readReleasesCache(cacheFile);
+	const target = (cached?.releases ?? list).find((r) => r.tag === tag);
+	if (!target) return null;
+	const enriched = new Set(cached?.enriched ?? []);
+	if (enriched.has(tag) || !target.highlights.length) return target;
+	const key = `${cacheFile}:${tag}`;
+	const running = inFlightEnrich.get(key);
 	if (running) return running;
 	const task = (async (): Promise<ReleaseSummary | null> => {
 		try {
-			const res = await fetch(apiUrl, { headers: { accept: "application/vnd.github+json", "user-agent": "Pine" }, signal: AbortSignal.timeout(10_000) });
-			const parsed = res.ok ? parseRelease(await res.json()) : undefined;
-			if (!parsed) return cached?.release ?? null;
-			for (const h of parsed.highlights.slice(0, MAX_VIDEO_ENRICH)) {
-				const videoUrl = await resolveGistVideo(h.imageUrl);
-				if (videoUrl) h.videoUrl = videoUrl;
+			await enrichReleaseVideos(target);
+			const current = readReleasesCache(cacheFile);
+			if (current) {
+				const tags = new Set(current.enriched ?? []);
+				tags.add(tag);
+				const updated: DiskReleasesCache = { ...current, enriched: [...tags] };
+				memReleases.set(cacheFile, updated);
+				writeAtomic(cacheFile, `${JSON.stringify(updated)}\n`);
 			}
-			const entry: DiskReleaseCache = { v: RELEASE_CACHE_VERSION, fetchedAt: Date.now(), release: parsed };
-			memRelease.set(cacheFile, entry);
-			writeAtomic(cacheFile, `${JSON.stringify(entry)}\n`);
-			return parsed;
+			return target;
 		} catch {
-			return cached?.release ?? null;
+			return target;
 		} finally {
-			inFlightRelease.delete(key);
+			inFlightEnrich.delete(key);
 		}
 	})();
-	inFlightRelease.set(key, task);
+	inFlightEnrich.set(key, task);
 	return task;
+}
+
+export async function latestRelease(home: string, opts: { fresh?: boolean; apiUrl?: string; ttlMs?: number } = {}): Promise<ReleaseSummary | null> {
+	if (!opts.apiUrl) {
+		const list = await recentReleases(home, opts);
+		return list[0] ?? null;
+	}
+	try {
+		const res = await fetch(opts.apiUrl, { headers: { accept: "application/vnd.github+json", "user-agent": "Pine" }, signal: AbortSignal.timeout(10_000) });
+		const parsed = res.ok ? parseRelease(await res.json()) : undefined;
+		if (!parsed) return null;
+		await enrichReleaseVideos(parsed);
+		return parsed;
+	} catch {
+		return null;
+	}
 }
 
 async function fetchAllowedMedia(rawUrl: string): Promise<Buffer | undefined> {
@@ -294,10 +419,16 @@ export async function releaseMedia(home: string, rawUrl: string): Promise<{ mime
 	return task;
 }
 
-/** Control-API fallback when connected to an older daemon that predates `/releases/latest` and `/releases/media`. */
+/** Control-API fallback when connected to an older daemon that predates `/releases/*` endpoints. */
 export async function handleReleaseFallback(cacheHome: string, url: string): Promise<{ ok: boolean; status: number; data: unknown } | undefined> {
 	let parsed: URL;
 	try { parsed = new URL(url, "http://daemon"); } catch { return undefined; }
+	if (parsed.pathname === "/releases/list") {
+		return { ok: true, status: 200, data: { releases: await recentReleases(cacheHome, { fresh: parsed.searchParams.get("fresh") === "1" }) } };
+	}
+	if (parsed.pathname === "/releases/tag") {
+		return { ok: true, status: 200, data: { release: await releaseByTag(cacheHome, parsed.searchParams.get("tag") ?? "") } };
+	}
 	if (parsed.pathname === "/releases/latest") {
 		return { ok: true, status: 200, data: { release: await latestRelease(cacheHome, { fresh: parsed.searchParams.get("fresh") === "1" }) } };
 	}

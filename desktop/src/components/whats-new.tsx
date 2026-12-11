@@ -8,6 +8,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardAction, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Item, ItemActions, ItemContent, ItemGroup, ItemTitle } from "@/components/ui/item";
+import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
 
 const DISMISSED_KEY = "pine.whatsNew.dismissed";
@@ -16,8 +17,9 @@ const CARD_HOVER = "h-full transition-colors group-hover/tile:bg-accent/40";
 interface ResolvedMedia { src: string; isVideo: boolean }
 type MediaResolver = (url: string) => string | Promise<ResolvedMedia | null>;
 
-let cachedRelease: ReleaseSummary | undefined;
-let releaseRequest: Promise<ReleaseSummary | null> | undefined;
+let cachedReleases: ReleaseSummary[] | undefined;
+let releasesRequest: Promise<ReleaseSummary[]> | undefined;
+const enrichedTags = new Set<string>();
 const mediaCache = new Map<string, ResolvedMedia>();
 const mediaRequests = new Map<string, Promise<ResolvedMedia | null>>();
 
@@ -54,7 +56,14 @@ function formatReleaseDate(iso: string): string | undefined {
 	return days < 14 ? `${days}d ago` : new Date(ts).toLocaleDateString(undefined, { month: "short", day: "numeric" });
 }
 
-function HighlightMedia({ url, alt, playing, resolveImage, className }: { url: string; alt: string; playing: boolean; resolveImage: MediaResolver; className?: string }) {
+function formatReleaseMeta(release: ReleaseSummary): string {
+	return [
+		formatReleaseDate(release.publishedAt),
+		release.totalChanges ? `${release.totalChanges} ${release.totalChanges === 1 ? "change" : "changes"}` : undefined,
+	].filter(Boolean).join(" · ");
+}
+
+function HighlightMedia({ url, fallbackUrl, alt, playing, resolveImage, className }: { url: string; fallbackUrl?: string; alt: string; playing: boolean; resolveImage: MediaResolver; className?: string }) {
 	const videoRef = useRef<HTMLVideoElement | null>(null);
 	const [state, setState] = useState<{ url: string; media: ResolvedMedia | null; loading: boolean }>(() => {
 		const hit = mediaCache.get(url) ?? null;
@@ -70,8 +79,10 @@ function HighlightMedia({ url, alt, playing, resolveImage, className }: { url: s
 		return () => { cancelled = true; };
 	}, [url, resolveImage]);
 
-	const media = state.url === url ? state.media : null;
-	const loading = state.url === url ? state.loading : true;
+	const resolved = state.url === url ? state.media : null;
+	const fallback = !resolved && fallbackUrl ? (mediaCache.get(fallbackUrl) ?? null) : null;
+	const media = resolved ?? fallback;
+	const loading = !media && (state.url === url ? state.loading : true);
 
 	useEffect(() => {
 		const v = videoRef.current;
@@ -111,7 +122,7 @@ function CompactTile({ item, onClick, resolveImage, className }: { item: Release
 			{(playing) => (
 				<Card size="sm" className={cn(CARD_HOVER, "flex-row items-center gap-2.5 p-2")}>
 					<div className="w-20 shrink-0 overflow-hidden rounded-md border border-border/60">
-						<HighlightMedia url={item.videoUrl ?? item.imageUrl} alt={item.title} playing={playing} resolveImage={resolveImage} />
+						<HighlightMedia url={item.videoUrl ?? item.imageUrl} fallbackUrl={item.videoUrl ? item.imageUrl : undefined} alt={item.title} playing={playing} resolveImage={resolveImage} />
 					</div>
 					<div className="flex min-w-0 flex-1 flex-col gap-0.5">
 						<div className="flex items-center justify-between gap-1.5">
@@ -128,6 +139,9 @@ function CompactTile({ item, onClick, resolveImage, className }: { item: Release
 
 export interface WhatsNewViewProps {
 	release: ReleaseSummary | null;
+	/** Available releases (newest first); when 2+ are present with `onSelectTag`, renders a version Select in the header. */
+	releases?: ReleaseSummary[];
+	onSelectTag?: (tag: string) => void;
 	loading?: boolean;
 	dismissed?: boolean;
 	onDismiss?: () => void;
@@ -137,14 +151,14 @@ export interface WhatsNewViewProps {
 }
 
 /** Responsive Bento What's new section: borderless on background, hover-only video playback, stock shadcn primitives. */
-export function WhatsNewView({ release, loading = false, dismissed = false, onDismiss, onRestore, onOpenUrl, resolveImage = defaultResolveMedia }: WhatsNewViewProps) {
+export function WhatsNewView({ release, releases, onSelectTag, loading = false, dismissed = false, onDismiss, onRestore, onOpenUrl, resolveImage = defaultResolveMedia }: WhatsNewViewProps) {
 	const openUrl = useCallback((url: string) => (onOpenUrl ? onOpenUrl(url) : void bridge.open(url)), [onOpenUrl]);
 
 	if (loading) {
 		return (
 			<div data-slot="whats-new-skeleton" className="flex w-full max-w-4xl flex-col gap-3" aria-busy="true" aria-label="Loading release highlights">
 				<div className="flex items-center justify-between gap-2">
-					<div className="flex items-center gap-2"><Skeleton className="h-4 w-20" /><Skeleton className="h-5 w-14 rounded-full" /></div>
+					<div className="flex items-center gap-2"><Skeleton className="h-4 w-20" /><Skeleton className="h-7 w-20 rounded-md" /></div>
 					<Skeleton className="h-6 w-20" />
 				</div>
 				<div className="grid grid-cols-2 gap-2 @lg/notab:gap-3 @3xl/notab:grid-cols-3">
@@ -163,11 +177,12 @@ export function WhatsNewView({ release, loading = false, dismissed = false, onDi
 		);
 	}
 	if (!release) return null;
+	const latest = releases?.[0] ?? release;
 	if (dismissed) {
 		return (
 			<div data-slot="whats-new-dismissed" className="flex w-full max-w-4xl justify-center">
 				<Button variant="ghost" size="sm" className="text-muted-foreground" onClick={onRestore}>
-					<SparklesIcon data-icon="inline-start" />What&apos;s new in {release.tag}
+					<SparklesIcon data-icon="inline-start" />What&apos;s new in {latest.tag}
 				</Button>
 			</div>
 		);
@@ -176,10 +191,9 @@ export function WhatsNewView({ release, loading = false, dismissed = false, onDi
 	const highlights = release.highlights;
 	if (!highlights.length && !release.changes.length) return null;
 
-	const meta = [
-		formatReleaseDate(release.publishedAt),
-		release.totalChanges ? `${release.totalChanges} ${release.totalChanges === 1 ? "change" : "changes"}` : undefined,
-	].filter(Boolean).join(" · ");
+	const versions = releases && releases.length > 1 && onSelectTag ? releases : undefined;
+	const versionItems = versions?.map((r) => ({ value: r.tag, label: r.tag }));
+	const meta = formatReleaseMeta(release);
 
 	const [hero, ...rest] = highlights;
 	const medium = rest.slice(0, 2);
@@ -192,7 +206,35 @@ export function WhatsNewView({ release, loading = false, dismissed = false, onDi
 			<div className="flex items-center justify-between gap-3">
 				<div className="flex min-w-0 flex-wrap items-center gap-2">
 					<span className="font-medium text-foreground">What&apos;s new</span>
-					<Badge variant="secondary"><code className="font-mono text-primary">{release.tag}</code></Badge>
+					{versions && versionItems ? (
+						<Select items={versionItems} value={release.tag} onValueChange={(v) => v && v !== release.tag && onSelectTag?.(String(v))}>
+							<SelectTrigger size="sm" aria-label="Release version" data-slot="whats-new-version">
+								<SelectValue>
+									{(value: string | null) => <code className="font-mono text-primary">{value ?? release.tag}</code>}
+								</SelectValue>
+							</SelectTrigger>
+							<SelectContent alignItemWithTrigger={false} align="start" className="w-auto min-w-64 max-w-(--available-width)">
+								<SelectGroup>
+									{versions.map((r, idx) => {
+										const itemMeta = formatReleaseMeta(r);
+										return (
+											<SelectItem key={r.tag} value={r.tag}>
+												<span className="flex w-full min-w-0 items-center justify-between gap-4">
+													<span className="flex items-center gap-2">
+														<code className="font-mono">{r.tag}</code>
+														{idx === 0 ? <Badge variant="secondary"><span className="text-primary">Latest</span></Badge> : null}
+													</span>
+													{itemMeta ? <span className="truncate text-xs text-muted-foreground tabular-nums">{itemMeta}</span> : null}
+												</span>
+											</SelectItem>
+										);
+									})}
+								</SelectGroup>
+							</SelectContent>
+						</Select>
+					) : (
+						<Badge variant="secondary"><code className="font-mono text-primary">{release.tag}</code></Badge>
+					)}
 					{meta ? <span className="hidden text-xs text-muted-foreground @sm/notab:inline">{meta}</span> : null}
 				</div>
 				{!hasBottomRow || onDismiss ? (
@@ -203,7 +245,7 @@ export function WhatsNewView({ release, loading = false, dismissed = false, onDi
 							</Button>
 						) : null}
 						{onDismiss ? (
-							<Button variant="ghost" size="icon-xs" className="text-muted-foreground" aria-label={`Dismiss What's new for ${release.tag}`} onClick={onDismiss}>
+							<Button variant="ghost" size="icon-xs" className="text-muted-foreground" aria-label={`Dismiss What's new for ${latest.tag}`} onClick={onDismiss}>
 								<XIcon />
 							</Button>
 						) : null}
@@ -214,11 +256,11 @@ export function WhatsNewView({ release, loading = false, dismissed = false, onDi
 			{hero ? (
 				<div className="flex flex-col gap-2.5 @lg/notab:gap-3">
 					<div className={cn("grid gap-2 @lg/notab:gap-3", highlights.length === 1 ? "grid-cols-1" : highlights.length === 2 ? "grid-cols-1 @sm/notab:grid-cols-2" : "grid-cols-2 @3xl/notab:grid-cols-3")}>
-						<TileButton onClick={() => openUrl(hero.prUrl)} className={cn(highlights.length >= 3 && "col-span-2 @3xl/notab:row-span-2")}>
+						<TileButton key={hero.imageUrl} onClick={() => openUrl(hero.prUrl)} className={cn(highlights.length >= 3 && "col-span-2 @3xl/notab:row-span-2")}>
 							{(playing) => (
 								<Card size="sm" className={cn(CARD_HOVER, "gap-0 py-0", highlights.length === 1 ? "@lg/notab:flex-row @lg/notab:items-stretch" : highlights.length >= 3 && "@lg/notab:flex-row @lg/notab:items-stretch @3xl/notab:flex-col")}>
 									<div className={cn("shrink-0 overflow-hidden border-b border-border/60", highlights.length === 1 && "@lg/notab:w-1/2 @lg/notab:border-r @lg/notab:border-b-0", highlights.length >= 3 && "@lg/notab:w-1/2 @lg/notab:border-r @lg/notab:border-b-0 @3xl/notab:w-full @3xl/notab:border-r-0 @3xl/notab:border-b")}>
-										<HighlightMedia url={hero.videoUrl ?? hero.imageUrl} alt={hero.title} playing={playing} resolveImage={resolveImage} />
+										<HighlightMedia url={hero.videoUrl ?? hero.imageUrl} fallbackUrl={hero.videoUrl ? hero.imageUrl : undefined} alt={hero.title} playing={playing} resolveImage={resolveImage} />
 									</div>
 									<div className={cn("flex min-w-0 flex-1 flex-col justify-between gap-2 p-3", highlights.length >= 3 && "@lg/notab:p-4 @3xl/notab:p-3.5")}>
 										<CardHeader className="p-0">
@@ -239,7 +281,7 @@ export function WhatsNewView({ release, loading = false, dismissed = false, onDi
 								{(playing) => (
 									<Card size="sm" className={cn(CARD_HOVER, "gap-0 py-0")}>
 										<div className="overflow-hidden border-b border-border/60">
-											<HighlightMedia url={item.videoUrl ?? item.imageUrl} alt={item.title} playing={playing} resolveImage={resolveImage} />
+											<HighlightMedia url={item.videoUrl ?? item.imageUrl} fallbackUrl={item.videoUrl ? item.imageUrl : undefined} alt={item.title} playing={playing} resolveImage={resolveImage} />
 										</div>
 										<div className="flex items-center justify-between gap-2 px-2.5 py-2 @lg/notab:px-3 @lg/notab:py-2.5">
 											<span className="truncate text-xs font-medium text-foreground">{item.title}</span>
@@ -317,27 +359,53 @@ export function WhatsNewView({ release, loading = false, dismissed = false, onDi
 	);
 }
 
-/** Connected What's new section for <NoTab />: fetches once per session from the daemon and persists per-version dismissal. */
+/** Connected What's new section for <NoTab />: fetches recent releases once per session from the daemon and persists per-latest dismissal. */
 export function WhatsNew() {
 	const ready = useModel(store).service.status === "ready";
-	const [release, setRelease] = useState<ReleaseSummary | null | undefined>(() => cachedRelease);
+	const [releases, setReleases] = useState<ReleaseSummary[] | undefined>(() => cachedReleases);
+	const [selectedTag, setSelectedTag] = useState<string | null>(null);
 	const [dismissedTag, setDismissedTag] = useState<string | null>(() => readDismissed());
 
 	useEffect(() => {
 		if (!ready) return;
-		if (cachedRelease) { setRelease(cachedRelease); return; }
+		if (cachedReleases) { setReleases(cachedReleases); return; }
 		let cancelled = false;
-		releaseRequest ??= api.latestRelease().then((res) => { if (res) cachedRelease = res; releaseRequest = undefined; return res; });
-		void releaseRequest.then((res) => !cancelled && setRelease(res));
+		releasesRequest ??= api.releases().then((res) => {
+			if (res.length) {
+				cachedReleases = res;
+				enrichedTags.add(res[0].tag);
+			}
+			releasesRequest = undefined;
+			return res;
+		});
+		void releasesRequest.then((res) => !cancelled && setReleases(res));
 		return () => { cancelled = true; };
 	}, [ready]);
 
+	const handleSelectTag = useCallback((tag: string) => {
+		setSelectedTag(tag);
+		const target = (cachedReleases ?? releases)?.find((r) => r.tag === tag);
+		if (!target?.highlights.length || enrichedTags.has(tag)) return;
+		enrichedTags.add(tag);
+		void api.releaseByTag(tag).then((enriched) => {
+			if (!enriched) return;
+			const merge = (list: ReleaseSummary[] | undefined) => list?.map((r) => (r.tag === tag ? enriched : r));
+			cachedReleases = merge(cachedReleases);
+			setReleases((prev) => merge(prev));
+		});
+	}, [releases]);
+
+	const latest = releases?.[0] ?? null;
+	const active = (selectedTag ? releases?.find((r) => r.tag === selectedTag) : undefined) ?? latest;
+
 	return (
 		<WhatsNewView
-			release={release ?? null}
-			loading={release === undefined}
-			dismissed={Boolean(release && dismissedTag === release.tag)}
-			onDismiss={() => release && (writeDismissed(release.tag), setDismissedTag(release.tag))}
+			release={active}
+			releases={releases}
+			onSelectTag={handleSelectTag}
+			loading={releases === undefined}
+			dismissed={Boolean(latest && dismissedTag === latest.tag)}
+			onDismiss={() => latest && (writeDismissed(latest.tag), setDismissedTag(latest.tag))}
 			onRestore={() => (writeDismissed(null), setDismissedTag(null))}
 		/>
 	);

@@ -7,7 +7,7 @@ import { type AcpProgress, AcpSignIns, available as acpAvailable, install as acp
 import { checkAgentId } from "./admin.ts";
 import { checkNewAgent, instructionsWith } from "./agent-admin.ts";
 import { chromeState, connectChrome, disconnectChrome } from "./chrome.ts";
-import { latestRelease, releaseMedia } from "./releases.ts";
+import { latestRelease, recentReleases, releaseByTag, releaseMedia } from "./releases.ts";
 import type { Notices } from "./notices.ts";
 import type { AgentManager } from "./agents.ts";
 import { mainAgentId, type PineConfig, purposeOf, RESERVED_TOPICS } from "./config.ts";
@@ -290,7 +290,9 @@ export class HttpServer {
 				if (url.pathname === "/chrome") return send(200, chromeState(this.cfg));
 				// What pine has to tell or ask at a start, for every UI the same list (src/notices.ts).
 				if (url.pathname === "/notices") return send(200, { notices: (await this.notices?.open()) ?? [] });
-				// Latest GitHub release highlights & cached reel thumbnails for the 0-tab What's new section.
+				// GitHub release highlights & cached reel thumbnails for the 0-tab What's new section.
+				if (url.pathname === "/releases/list") return send(200, { releases: await recentReleases(this.cfg.home, { fresh: q.get("fresh") === "1" }) });
+				if (url.pathname === "/releases/tag") return send(200, { release: await releaseByTag(this.cfg.home, q.get("tag") ?? "") });
 				if (url.pathname === "/releases/latest") return send(200, { release: await latestRelease(this.cfg.home, { fresh: q.get("fresh") === "1" }) });
 				if (url.pathname === "/releases/media") {
 					const target = q.get("url") ?? "";

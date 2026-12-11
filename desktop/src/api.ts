@@ -1229,6 +1229,24 @@ export const api = {
 	turn: (agent: string, session: string) => get<{ task?: number; prompt?: string; root?: string; files: Change[]; more: boolean; note?: string }>(`${a(agent)}/view/turn${s(session)}`),
 	turnDiff: (agent: string, session: string, file: string) => get<{ diff: string; truncated: boolean }>(`${a(agent)}/view/turndiff${s(session)}&path=${e(file)}`),
 	fetchImage: (url: string) => post<{ mime: string; base64: string }>("/images/fetch", { url }),
+	/** Recent stable GitHub release summaries (newest first, cached on the daemon); falls back to latestRelease on older daemons. */
+	releases: async (fresh = false): Promise<ReleaseSummary[]> => {
+		try {
+			const res = await get<{ releases: ReleaseSummary[] }>(`/releases/list${fresh ? "?fresh=1" : ""}`);
+			if (Array.isArray(res?.releases)) return res.releases;
+		} catch { /* fall back to single latest release */ }
+		const latest = await api.latestRelease(fresh);
+		return latest ? [latest] : [];
+	},
+	/** Lazily enrich one cached release's gist highlight videos by tag (`vX.Y.Z`). */
+	releaseByTag: async (tag: string): Promise<ReleaseSummary | null> => {
+		try {
+			const res = await get<{ release: ReleaseSummary | null }>(`/releases/tag?tag=${e(tag)}`);
+			return res?.release ?? null;
+		} catch {
+			return null;
+		}
+	},
 	/** Latest stable GitHub release summary (cached on the daemon), or null when unavailable/unsupported. */
 	latestRelease: async (fresh = false): Promise<ReleaseSummary | null> => {
 		try {
