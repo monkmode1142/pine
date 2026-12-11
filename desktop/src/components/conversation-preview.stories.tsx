@@ -76,3 +76,20 @@ export const InlineChipHeader: Story = {
 		metadata: { branch: "feat/oauth-singleflight", added: 214, removed: 68, messageCount: 14 },
 	},
 };
+
+export const WithSteps: Story = {
+	args: {
+		data: {
+			...LONG_DATA,
+			runningStep: "bash: npm test -- auth.test.ts",
+			steps: [
+				{ text: "Inspect oauth-refresh.ts and map callers", status: "done" },
+				{ text: "Wire single-flight refresh guard", status: "done" },
+				{ text: "Handle 401 invalid_grant revocation", status: "done" },
+				{ text: "Run auth regression suite and verify CI", status: "in_progress" },
+				{ text: "Clean up scratch files", status: "pending" },
+			],
+		},
+		metadata: PR_METADATA,
+	},
+};

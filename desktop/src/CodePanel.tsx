@@ -23,7 +23,6 @@ import { isMarkdownFile } from "./markdown-clean.ts";
 import { BoardTab } from "./Board.tsx";
 import { bridge } from "./bridge.ts";
 import { onMediaContextMenu } from "./media-menu.ts";
-import { Steps } from "./Conversation.tsx";
 import { changeRanges, changesRange, type ChangesRange, type CodeView, DISK, mediaKind, ROOM, store, type Tab, useModel, useSignal } from "./model.ts";
 import { ciDotTone, ciLabel, ciTextTone, prTone } from "./sidebar/git.tsx";
 import { clock, errText, oneLine, plural, short, size, tilde, took } from "./text.ts";
@@ -947,7 +946,6 @@ export function CodePanel({ tab }: { tab: Tab }) {
 	const range = changesRange(view, tab);
 	const openFile = store.codeFile(tab.key);
 	const setFile = (file?: string) => (store.setCodeFile(tab.key, file), redraw((n) => n + 1));
-	const steps = tab.steps?.items.some((s) => s.status !== "done") ? tab.steps.items : undefined;
 	// The tasks of its boards that are not settled yet: what the tab's number says.
 	const unsettled = tab.boards.reduce((n, b) => n + b.counts.open + b.counts.taken + b.counts.blocked, 0);
 	// In a window narrower than that there is no room beside the conversation: the panel is a stock sheet over it,
@@ -1006,7 +1004,6 @@ export function CodePanel({ tab }: { tab: Tab }) {
 				</>
 			}
 		>
-			{steps ? <ScrollArea className="flex max-h-48 min-h-0 min-w-0 flex-none flex-col border-b border-line-soft *:data-[slot=scroll-area-viewport]:scroll-fade"><ScrollContent className="px-3 py-2.5"><Steps items={steps} live={store.isWorking(tab)} /></ScrollContent></ScrollArea> : null}
 			{view === "agent" ? (
 				<AgentView tab={tab} />
 			) : range ? (

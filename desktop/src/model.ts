@@ -5576,11 +5576,14 @@ export class Store extends Model {
 		this.conversationPreviewPending.add(key);
 		this.conversationPreviews.set(key, { loading: true, messages: [], totalMessages: 0 });
 		try {
-			const tasks = await api.history(agent, session, 60);
+			const [tasks, todos] = await Promise.all([
+				api.history(agent, session, 60),
+				api.todos(agent, session).catch(() => [] as Todo[]),
+			]);
 			const conv = this.conversations.get(agent)?.find((c) => c.session === session);
 			const hasRunning = tasks.some((t) => isConversationTurn(t) && t.status === "running");
 			const liveRes = hasRunning ? await api.live(agent, session).catch(() => undefined) : undefined;
-			const preview = buildPreviewFromHistory(tasks, conv, liveRes?.events);
+			const preview = buildPreviewFromHistory(tasks, conv, liveRes?.events, todos);
 			this.conversationPreviews.set(key, preview);
 			PREVIEWS.touch();
 			return preview;
@@ -8832,12 +8835,18 @@ export class Store extends Model {
 			WORK.touch();
 			if (typeof p.agent === "string" && typeof p.session === "string") {
 				const key = `${p.agent}:${p.session}`;
+				const items = Array.isArray(p.items) ? (p.items as Todo[]) : [];
 				const existing = this.backgrounds.get(key);
 				if (existing?.length) {
-					const inProg = Array.isArray(p.items) && p.items.some((t: { status?: string }) => t.status === "in_progress");
+					const inProg = items.some((t) => t.status === "in_progress");
 					this.backgrounds.set(key, existing.map((j) => ({ ...j, stepsInProgress: inProg })));
 					this.backgroundsV++;
 					this.dirty.add(this);
+				}
+				const cached = this.conversationPreviews.get(key);
+				if (cached && !cached.loading) {
+					this.conversationPreviews.set(key, items.length ? { ...cached, steps: items } : { ...cached, steps: undefined });
+					PREVIEWS.touch();
 				}
 			}
 		}

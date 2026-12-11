@@ -1,5 +1,5 @@
 import { stripReferencesNote } from "../../src/references.ts";
-import type { AskedQuestion, Conversation, GitBrief, GitPrBrief, PineEvent, Task } from "./api.ts";
+import type { AskedQuestion, Conversation, GitBrief, GitPrBrief, PineEvent, Task, Todo } from "./api.ts";
 import type { ActiveSubtask, Tab } from "./model.ts";
 import { ago, baseName, childKind, isConversationTurn, oneLine, short } from "./text.ts";
 
@@ -61,6 +61,7 @@ export interface ConversationPreviewData {
 	missing?: boolean;
 	messages: PreviewMessage[];
 	totalMessages: number;
+	steps?: readonly Todo[];
 	failed?: { taskId: number; error: string };
 	openQuestions?: AskedQuestion[];
 	runningStep?: string;
@@ -177,6 +178,7 @@ export function buildPreviewFromHistory(
 	rawTasks: readonly Task[],
 	conv?: Conversation,
 	liveEvents?: readonly PineEvent[],
+	todos?: readonly Todo[],
 ): ConversationPreviewData {
 	const turns = rawTasks.filter((t) => isConversationTurn(t) && !t.meta?.compact).reverse();
 	if (!conv && !turns.length) return { missing: true, messages: [], totalMessages: 0 };
@@ -232,6 +234,7 @@ export function buildPreviewFromHistory(
 	return {
 		messages,
 		totalMessages: messages.length,
+		...(todos?.length ? { steps: todos } : {}),
 		...(failed ? { failed } : {}),
 		...(openQuestions ? { openQuestions } : {}),
 		...(runningStep ? { runningStep } : {}),
@@ -276,6 +279,7 @@ export function buildPreviewFromTab(tab: Tab, openQuestions?: readonly AskedQues
 	return {
 		messages,
 		totalMessages: messages.length,
+		...(tab.steps?.items.length ? { steps: tab.steps.items } : {}),
 		...(failed ? { failed } : {}),
 		...(openQuestions?.length ? { openQuestions: [...openQuestions] } : {}),
 		...(runningStep ? { runningStep } : {}),

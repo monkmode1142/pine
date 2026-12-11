@@ -43,6 +43,7 @@ import { SwirlMarker } from "@/components/swirl-marker";
 import { ConversationChip } from "@/components/conversation-chip";
 import { QuoteChip } from "@/components/quote-chip";
 import { BookmarkList } from "@/components/bookmark-list";
+import { StepsCapsule } from "@/components/steps-capsule";
 import { SelectionToolbar, SelectionToolbarButton, useTextSelection } from "@/components/selection-toolbar";
 import { TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { Trace, TraceCollapsible, TraceCollapsibleContent, TraceCollapsibleTrigger, TraceDescription, TraceIcon, TraceLine, TraceTitle } from "@/components/ui/trace";
@@ -937,7 +938,7 @@ function ComposerChoice({ tab }: { tab: Tab }) {
 }
 
 /** The agent's list of steps (its todo tool, Plan): how far it is, and each step. */
-export function Steps({ items, live }: { items: Array<{ text: string; status: string }>; live: boolean }) {
+function Steps({ items, live }: { items: Array<{ text: string; status: string }>; live: boolean }) {
 	const done = items.filter((t) => t.status === "done").length;
 	// A step in work that nobody works on (the turn was stopped, pine was restarted) is drawn still, not running.
 	const doing = (t: { status: string }) => t.status === "in_progress" && live;
@@ -1685,11 +1686,12 @@ function above(tab: Tab): Array<{ key: string; label: string; known: boolean; ti
 
 /**
  * What a conversation is, in one line at its top, as a path from general to specific: its group (if
- * any), what it branched from, and which conversation or task it is; plus bookmarks and context
- * usage on the right. Whose it is, its tab says; where it works, the composer footer bar says.
+ * any), what it branched from, and which conversation or task it is; plus steps, bookmarks, and
+ * context usage on the right. Whose it is, its tab says; where it works, the composer footer bar says.
  */
 function ConvHead({ tab, firstPrompt, onJumpToFirstPrompt }: { tab: Tab; firstPrompt?: Extract<Item, { t: "user" }>; onJumpToFirstPrompt?: () => void }) {
 	useModel(store);
+	useModel(tab);
 	const chat = tab.kind === "chat";
 	const conv = chat ? (store.conversations.get(tab.agent) ?? []).find((c) => c.session === tab.session) : undefined;
 	const group = conv?.group;
@@ -1703,10 +1705,12 @@ function ConvHead({ tab, firstPrompt, onJumpToFirstPrompt }: { tab: Tab; firstPr
 				? store.titleOf(tab.agent, tab.session)
 				: `task #${tab.task}`;
 	const leadButton = Boolean(!group && !ancestors.length && chat && titleKnown && firstPrompt);
+	const pinned = chat && store.pins.has(tab.key);
+	const stepItems = tab.steps?.items;
 	return (
-		<div data-slot="conversation-head" data-agent={tab.agent} data-session={tab.session} className={cn("flex h-10 min-w-0 shrink-0 items-center gap-2 pr-2 text-xs", leadButton ? "pl-2" : "pl-4")}>
-			<Breadcrumb className="min-w-0 shrink">
-				<BreadcrumbList className="flex-nowrap text-xs">
+		<div data-slot="conversation-head" data-agent={tab.agent} data-session={tab.session} className={cn("@container flex h-10 min-w-0 shrink-0 items-center gap-2 pr-2 text-xs", leadButton ? "pl-2" : "pl-4")}>
+			<Breadcrumb className="min-w-0 flex-1">
+				<BreadcrumbList className="min-w-0 flex-nowrap text-xs">
 					{group ? (
 						<>
 							<BreadcrumbItem className="max-w-40 shrink-0">
@@ -1737,17 +1741,22 @@ function ConvHead({ tab, firstPrompt, onJumpToFirstPrompt }: { tab: Tab; firstPr
 								onClick={onJumpToFirstPrompt}
 							>
 								<span className="truncate">{title}</span>
+								{pinned ? <StarIcon data-icon="inline-end" className="text-faint" /> : null}
 							</Button>
 						) : (
-							<BreadcrumbPage className="truncate">{title}</BreadcrumbPage>
+							<>
+								<BreadcrumbPage className="truncate">{title}</BreadcrumbPage>
+								{pinned ? <StarIcon className="size-3 shrink-0 text-faint" /> : null}
+							</>
 						)}
 					</BreadcrumbItem>
 				</BreadcrumbList>
 			</Breadcrumb>
-			{chat && store.pins.has(tab.key) ? <StarIcon className="size-3 shrink-0 text-faint" /> : null}
-			<span className="min-w-0 flex-1" />
-			{chat ? <BookmarkList bookmarks={tab.bookmarks} onOpen={(b) => store.showBookmark(tab.key, b)} onRemove={(b) => void store.removeBookmark(tab, b.id)} /> : null}
-			{tab.context !== undefined || tab.cost !== undefined ? <ContextUsage tab={tab} /> : null}
+			<div className="flex shrink-0 items-center gap-1">
+				{stepItems?.length ? <StepsCapsule items={stepItems} live={store.isWorking(tab)} /> : null}
+				{chat ? <BookmarkList bookmarks={tab.bookmarks} onOpen={(b) => store.showBookmark(tab.key, b)} onRemove={(b) => void store.removeBookmark(tab, b.id)} /> : null}
+				{tab.context !== undefined || tab.cost !== undefined ? <ContextUsage tab={tab} /> : null}
+			</div>
 		</div>
 	);
 }
