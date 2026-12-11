@@ -814,6 +814,36 @@ test("acp: multi-tool usage_update occupancy does not inflate uncached input, dr
 	await h.close();
 });
 
+test("acp: cachedWriteTokens count as uncached input in stats and cache share", { skip }, async () => {
+	const h = await harness({
+		files: acpFiles(),
+		agents: { main: { agent: { model: "acp-standin/default", mode: "auto" } } },
+	});
+	const liveMsgs: any[] = [];
+	const unsub = h.pine.bus.subscribe("agent/main/message", (ev) => {
+		liveMsgs.push(ev.payload);
+	});
+	const r = await h.pine.agents.run({
+		agent: "main",
+		session: "s",
+		trust: "owner",
+		prompt: acp([
+			{ promptUsage: { inputTokens: 10, cachedWriteTokens: 50_000, cachedReadTokens: 100, outputTokens: 200, totalTokens: 50_310 } },
+			{ say: "COLD" },
+		]),
+	});
+	unsub();
+	assert.equal(r.status, "done", r.error ?? "");
+	const stats = h.pine.tasks.get(r.id)!.meta.stats!;
+	assert.equal(stats.input, 50_010);
+	assert.equal(stats.cached, 100);
+	assert.equal(stats.output, 200);
+	assert.equal(Math.round((100 * (stats.cached ?? 0)) / (stats.input + (stats.cached ?? 0))), 0);
+	assert.equal(liveMsgs.at(-1)?.input, 50_010);
+	assert.equal(liveMsgs.at(-1)?.cached, 100);
+	await h.close();
+});
+
 test("acp: Antigravity spilled .system_generated output is read-only in safe and auto, while sibling sessions and harness secrets stay closed", { skip }, async () => {
 	const files = {
 		"acp/acp.json": JSON.stringify({

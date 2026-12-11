@@ -6115,8 +6115,9 @@ export class AgentManager {
 						}
 					}
 					flush(true);
+					const stepInput = (e.message.usage?.input ?? 0) + (e.message.usage?.cacheWrite ?? 0);
 					if (e.message.usage) {
-						stats.input += e.message.usage.input ?? 0;
+						stats.input += stepInput;
 						stats.output += e.message.usage.output ?? 0;
 						stats.cached = (stats.cached ?? 0) + (e.message.usage.cacheRead ?? 0);
 						if (e.message.usage.reasoning) stats.reasoning = (stats.reasoning ?? 0) + e.message.usage.reasoning;
@@ -6135,7 +6136,7 @@ export class AgentManager {
 					// span the final step after the last tool result, so skip per-step speed rather than skewing it.
 					const took = this.isAcp(live!) && (stats.tools.length > 0 || stats.turns > 0)
 						? { readTokens: 0, readMs: 0, writeTokens: 0, writeMs: 0 }
-						: callTiming(e.message.usage?.input ?? 0, e.message.usage?.output ?? 0, callAt, firstAt, Date.now());
+						: callTiming(stepInput, e.message.usage?.output ?? 0, callAt, firstAt, Date.now());
 					callAt = 0;
 					const sum = (stats.timing ??= { readTokens: 0, readMs: 0, writeTokens: 0, writeMs: 0 });
 					for (const k of ["readTokens", "readMs", "writeTokens", "writeMs"] as const) sum[k] += took[k];
@@ -8276,10 +8277,10 @@ export class AgentManager {
 					this.finishPrefixWarm(live, true);
 					// The slot held this conversation and the server kept nothing of it: the server was started anew, and
 					// its other slots are as empty as this one was.
-					if (live.slot && live.slot.held >= 2048 && (u.input ?? 0) > 0 && !(u.cacheRead ?? 0)) this.slots.lost(live.slot.server, live.slot.slot);
+					if (live.slot && live.slot.held >= 2048 && (u.input ?? 0) + (u.cacheWrite ?? 0) > 0 && !(u.cacheRead ?? 0)) this.slots.lost(live.slot.server, live.slot.slot);
 					// A request that went out without a slot: how much the server holds of it now, to find its slot by later.
-					if (!live.slot) live.loose = (u.input ?? 0) + (u.cacheRead ?? 0) + (u.output ?? 0);
-					this.giveSlot(live, (u.input ?? 0) + (u.cacheRead ?? 0) + (u.output ?? 0));
+					if (!live.slot) live.loose = (u.input ?? 0) + (u.cacheWrite ?? 0) + (u.cacheRead ?? 0) + (u.output ?? 0);
+					this.giveSlot(live, (u.input ?? 0) + (u.cacheWrite ?? 0) + (u.cacheRead ?? 0) + (u.output ?? 0));
 				});
 				pi.on("agent_end", () => {
 					this.finishPrefixWarm(live, false);
