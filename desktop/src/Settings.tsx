@@ -282,7 +282,11 @@ function Choose<T extends string>({ id, items, value, onChange, row, placeholder
 }
 
 /** The models a form offers: the default first (named where it is known), then each; one the thing is set to that is no longer offered stays in the list. */
-const modelChoices = (models: string[] | undefined, fallback?: string, current?: string) => [{ value: "", label: fallback ? `The default (${fallback})` : "The default model" }, ...(current && !(models ?? []).includes(current) ? [current] : []).concat(models ?? []).map((m) => ({ value: m, label: m }))];
+const modelChoices = (models: string[] | undefined, fallback?: string, current?: string) => [
+	{ value: "", label: fallback ? `The default (${fallback})` : "The default model" },
+	...(current && !(models ?? []).includes(current) ? [{ value: current, label: `${current} (unavailable)` }] : []),
+	...(models ?? []).map((m) => ({ value: m, label: m })),
+];
 
 // ---- general ----------------------------------------------------------------------------------------
 
@@ -467,7 +471,11 @@ function SettingRow({ s, models, reload }: { s: Setting; models?: string[]; relo
 	else if (k === "model" || (typeof k === "object" && "one" in k)) {
 		const items =
 			k === "model"
-				? [{ value: "", label: unset ? s.now.replace(/^not set \((.+)\)$/, "$1") : "pine's default" },...(!unset && !models!.includes(s.now) ? [s.now] : []).concat(models!).map((m) => ({ value: m, label: m }))]
+				? [
+						{ value: "", label: unset ? s.now.replace(/^not set \((.+)\)$/, "$1") : "pine's default" },
+						...(!unset && !models!.includes(s.now) ? [{ value: s.now, label: `${s.now} (unavailable)` }] : []),
+						...models!.map((m) => ({ value: m, label: m })),
+					]
 				: [...(k.one.includes(s.now) ? [] : [{ value: "", label: s.now }]), ...k.one.map((v) => ({ value: v, label: s.labels?.[v] ?? v }))];
 		const value = k === "model" ? (unset ? "" : s.now) : k.one.includes(s.now) ? s.now : "";
 		control = (
@@ -1811,20 +1819,32 @@ function SignIn({ provider, type, reload }: { provider: string; type?: "api_key"
 	);
 }
 
-/** One provider: whether you are signed in, and the way in (a sign-in in the browser, or an API key). */
+/** One provider: whether you are signed in, whether it is hidden from pickers, and the way in (a sign-in in the browser, or an API key). */
 function ProviderRow({ p, reload }: { p: Provider; reload: () => void }) {
 	const name = providerName(p);
-	const about = p.signedIn ? `Signed in · ${plural(p.models, "model")}` : providerAbout(p) ?? (p.oauth ? (p.apiKey === false ? "Sign in with your account" : "Sign in with your account or paste an API key") : "Paste an API key to connect");
+	const baseAbout = p.signedIn ? `Signed in · ${plural(p.models, "model")}` : providerAbout(p) ?? (p.oauth ? (p.apiKey === false ? "Sign in with your account" : "Sign in with your account or paste an API key") : "Paste an API key to connect");
+	const about = p.hidden ? `${baseAbout} · Hidden from model pickers` : baseAbout;
+	const toggleHidden = () =>
+		void store.attempt(() => api.setProviderHidden(p.id, !p.hidden)).then((r) => {
+			if (!r) return;
+			store.flash(p.hidden ? `Showing ${name} in model pickers.` : `Hidden ${name} from model pickers.`, "good", 3000);
+			reload();
+		});
 	return (
 		<SettingsItem
 			variant="default"
 			data-provider={p.id}
+			data-hidden={p.hidden ? "true" : undefined}
 			title={<>
 					{name}
 					{p.signedIn ? <Badge>signed in</Badge> : null}
+					{p.hidden ? <Badge variant="secondary">hidden</Badge> : null}
 				</>}
 			description={about}
 			actions={<>
+				<Button variant="outline" size="sm" data-action={p.hidden ? "show-provider" : "hide-provider"} onClick={toggleHidden}>
+					{p.hidden ? "Show" : "Hide"}
+				</Button>
 				{p.signedIn ? (
 					<ConfirmButton label="Sign out" action="sign-out" title={`Sign out of ${name}?`} confirmLabel="Sign out" onConfirm={() => store.attempt(() => api.logout(p.id)).then((r) => r && reload())} />
 				) : null}
@@ -1917,27 +1937,39 @@ const RUNS = [1, 2, 3, 4, 6, 8, 12, 16];
  * who uses it, and for each model how many runs it takes at a time: pine's own limit unless it was given a number.
  * A model on one's own computer serves one or two requests at once, and one server's models are set up differently.
  */
-function ModelServerCard({ server: x, inUse, fallback, reload }: { server: ModelServer; inUse: string[]; fallback?: string; reload: () => void }) {
+function ModelServerCard({ server: x, inUse, fallback, hidden, reload }: { server: ModelServer; inUse: string[]; fallback?: string; hidden?: boolean; reload: () => void }) {
 	const runs = x.runs ?? 8;
 	const numbers = (own?: number) => [...new Set([...RUNS, ...(own ? [own] : [])])].sort((a, b) => a - b).map((n) => ({ value: String(n), label: `${n} at a time` }));
 	const set = (v: string, model: string) => void store.attempt(() => api.limitModel(x.name, model, v === "default" ? null : Number(v))).then((r) => r && reload());
+	const toggleHidden = () =>
+		void store.attempt(() => api.setProviderHidden(x.name, !hidden)).then((r) => {
+			if (!r) return;
+			store.flash(hidden ? `Showing ${x.name} in model pickers.` : `Hidden ${x.name} from model pickers.`, "good", 3000);
+			reload();
+		});
 	return (
-		<ItemGroup data-find={`model-server:${x.name}`} data-server={x.name} className={cn(FLUSH_LIST, "overflow-hidden rounded-lg border")}>
+		<ItemGroup data-find={`model-server:${x.name}`} data-server={x.name} data-hidden={hidden ? "true" : undefined} className={cn(FLUSH_LIST, "overflow-hidden rounded-lg border")}>
 			<SettingsItem
 				variant="muted"
 				className="rounded-none border-0 px-4 py-3"
 				media={<ServerIcon />}
 				mediaVariant="icon"
-				title={x.name}
+				title={<>
+					{x.name}
+					{hidden ? <Badge variant="secondary">hidden</Badge> : null}
+				</>}
 				description={<span className="font-mono">{x.baseUrl}</span>}
-				actions={
+				actions={<>
+					<Button variant="outline" size="sm" data-action={hidden ? "show-provider" : "hide-provider"} onClick={toggleHidden}>
+						{hidden ? "Show" : "Hide"}
+					</Button>
 					<ConfirmButton
 						label="Remove"
 						title={`Remove the model server ${x.name}?`}
 						confirmLabel="Remove"
 						onConfirm={() => store.attempt(() => api.removeModelServer(x.name)).then((r) => r && (store.flash(`Removed ${x.name}.`), reload()))}
 					/>
-				}
+				</>}
 			>
 				{inUse.length ? <ItemDescription>Used by {inUse.join(", ")}.</ItemDescription> : null}
 				{x.models.length ? null : <ItemDescription>This server lists no models.</ItemDescription>}
@@ -1989,10 +2021,10 @@ function Models() {
 	const mine = new Set((servers.data ?? []).map((x) => x.name));
 	const hosted = (providers.data ?? []).filter((p) => !mine.has(p.id) && p.id !== "mock");
 	const q = query.trim().toLowerCase();
-	// Without a search: what you are signed in to, then the subscriptions people have. With one: each provider whose
-	// name, id or what people call it has the words ("gemini" finds Google).
-	const rank = (p: Provider) => (p.signedIn ? 0 : SUBSCRIPTIONS[p.id] ? 1 : p.oauth ? 2 : 3);
-	const listed = (q ? hosted.filter((p) => providerWords(p).includes(q)) : hosted.filter((p) => rank(p) < 2)).sort((a, b) => rank(a) - rank(b) || providerName(a).localeCompare(providerName(b)));
+	// Without a search: what you are signed in to, any provider you hid (so it stays easy to unhide), then the subscriptions people have.
+	// With one: each provider whose name, id or what people call it has the words ("gemini" finds Google).
+	const rank = (p: Provider) => (p.signedIn ? 0 : p.hidden ? 1 : SUBSCRIPTIONS[p.id] ? 2 : p.oauth ? 3 : 4);
+	const listed = (q ? hosted.filter((p) => providerWords(p).includes(q)) : hosted.filter((p) => rank(p) < 3)).sort((a, b) => rank(a) - rank(b) || providerName(a).localeCompare(providerName(b)));
 	const more = hosted.length - listed.length;
 	const anyModel = Boolean(fallback.data && fallback.data !== "none") && !stuck.some((a) => !a.model);
 	const fallbackWorks = anyModel && !stuck.some((a) => !a.ownModel);
@@ -2079,7 +2111,7 @@ function Models() {
 						{servers.data?.length ? (
 							<div className="flex flex-col gap-4">
 								{servers.data.map((x) => (
-									<ModelServerCard key={x.name} server={x} inUse={s.agents.filter((a) => (a.model ?? fallback.data ?? "").startsWith(`${x.name}/`)).map((a) => a.id)} fallback={fallback.data} reload={reload} />
+									<ModelServerCard key={x.name} server={x} inUse={s.agents.filter((a) => (a.model ?? fallback.data ?? "").startsWith(`${x.name}/`)).map((a) => a.id)} fallback={fallback.data} hidden={Boolean(providers.data?.find((p) => p.id === x.name)?.hidden)} reload={reload} />
 								))}
 							</div>
 						) : servers.error ? (

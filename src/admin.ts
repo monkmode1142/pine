@@ -1134,7 +1134,7 @@ interface Setting {
 	/** What it does, in a sentence or two that need no other page to be understood. One that takes one of a few words says each on a line of its own. */
 	about: string;
 	/** What a value has to be. */
-	kind: "model" | "theme" | "view" | "boolean" | "duration" | { one: string[] } | { from: number; to: number };
+	kind: "model" | "theme" | "view" | "boolean" | "duration" | "providers" | { one: string[] } | { from: number; to: number };
 	labels?: Record<string, string>;
 	/** What is in force now, in the words the setting is written in. */
 	now(cfg: PineConfig): string;
@@ -1301,9 +1301,16 @@ export const SETTINGS: Record<string, Setting> = {
 		now: (c) => c.ui.toolCalls,
 		live: true,
 	},
+	"providers.hidden": {
+		title: "Hidden model providers",
+		about: "Model providers kept out of model pickers, /model, pine model list, and the models tool, even when signed in or set via an environment variable. Comma-separated provider ids (for example openrouter), or none.",
+		kind: "providers",
+		now: (c) => (c.providers.hidden.length ? c.providers.hidden.join(", ") : "none"),
+		live: true,
+	},
 };
 
-const kindText = (k: Setting["kind"]) => (k === "model" ? "a model, as provider/model" : k === "theme" ? "the name of a theme in the themes folder" : k === "view" ? "the name of a view in the views folder, or off" : k === "boolean" ? "true or false" : k === "duration" ? "a time such as 90s or 5m" : "one" in k ? k.one.join(", ") : `a number from ${k.from} to ${k.to}`);
+const kindText = (k: Setting["kind"]) => (k === "model" ? "a model, as provider/model" : k === "theme" ? "the name of a theme in the themes folder" : k === "view" ? "the name of a view in the views folder, or off" : k === "boolean" ? "true or false" : k === "duration" ? "a time such as 90s or 5m" : k === "providers" ? 'comma-separated provider ids (for example openrouter), or "none"' : "one" in k ? k.one.join(", ") : `a number from ${k.from} to ${k.to}`);
 
 /** The settings as a list for the agent: name, what is in force, what it is. */
 export function settingsText(cfg: PineConfig): string {
@@ -1350,6 +1357,17 @@ export function checkSetting(cfg: PineConfig, key: string, given: unknown, model
 		}
 		if (!(n >= 1000)) throw new Error(`${key} is a time of at least a second, for example 90s or 5m`);
 		value = String(raw);
+	} else if (k === "providers") {
+		const items = Array.isArray(raw)
+			? raw.map((x) => String(x ?? "").trim()).filter(Boolean)
+			: typeof raw === "string"
+				? raw.split(",").map((x) => x.trim()).filter(Boolean)
+				: null;
+		if (!items) throw new Error(`${key} is a list of provider ids (for example "openrouter"), or "none"`);
+		if (!items.length || (items.length === 1 && items[0].toLowerCase() === "none")) return { key, setting, value: undefined, text: "none" };
+		for (const id of items) if (!SERVER_KEY.test(id)) throw new Error(`"${id}" is not a valid provider id (letters, digits, ., _ and -)`);
+		const list = [...new Set(items)].sort();
+		return { key, setting, value: list, text: list.join(", ") };
 	} else if ("one" in k) {
 		if (!k.one.includes(String(raw))) throw new Error(`${key} is one of: ${k.one.join(", ")}`);
 		value = String(raw);
@@ -1373,8 +1391,10 @@ export function applySetting(cfg: PineConfig, checked: { key: string; setting: S
 	try {
 		editJson(file, (raw) => {
 			raw[section] = typeof raw[section] === "object" && raw[section] ? raw[section] : {};
-			if (checked.value === undefined) delete raw[section][name];
-			else raw[section][name] = checked.value;
+			if (checked.value === undefined) {
+				delete raw[section][name];
+				if (!Object.keys(raw[section]).length) delete raw[section];
+			} else raw[section][name] = checked.value;
 		});
 		fresh = loadConfig(cfg.home);
 	} catch (e) {
@@ -1386,6 +1406,7 @@ export function applySetting(cfg: PineConfig, checked: { key: string; setting: S
 	Object.assign(cfg.limits, fresh.limits);
 	Object.assign(cfg.cleanup, fresh.cleanup);
 	Object.assign(cfg.ui, fresh.ui);
+	cfg.providers = fresh.providers;
 	// What a question to the owner waits is read once at the start: it keeps its value until then.
 	Object.assign(cfg.security, { ...fresh.security, approvalTimeoutMs: cfg.security.approvalTimeoutMs });
 	// What an agent takes from the defaults when it does not say.
@@ -1394,6 +1415,15 @@ export function applySetting(cfg: PineConfig, checked: { key: string; setting: S
 	if (checked.key === "defaults.standardSkills") for (const a of Object.values(cfg.agents)) Object.assign(a, { standardSkills: fresh.agents[a.id]?.standardSkills ?? a.standardSkills, ownStandardSkills: fresh.agents[a.id]?.ownStandardSkills });
 	if (checked.key === "limits.maxSubagents") for (const a of Object.values(cfg.agents)) a.subagents.maxParallel = fresh.agents[a.id]?.subagents.maxParallel ?? a.subagents.maxParallel;
 	if (checked.key === "defaults.mode") for (const a of Object.values(cfg.agents)) Object.assign(a, { mode: fresh.agents[a.id]?.mode ?? a.mode, level: fresh.agents[a.id]?.level ?? a.level, modeSet: fresh.agents[a.id]?.modeSet ?? a.modeSet });
+}
+
+/** Hide or unhide one model provider in `pine.json` (`providers.hidden`). Survives sign-out and re-sign-in. */
+export function setProviderHidden(cfg: PineConfig, provider: string, hidden: boolean): string[] {
+	const id = provider.trim();
+	if (!SERVER_KEY.test(id)) throw new Error(`"${provider}" is not a valid provider id`);
+	const next = hidden ? [...new Set([...cfg.providers.hidden, id])].sort() : cfg.providers.hidden.filter((x) => x !== id);
+	applySetting(cfg, checkSetting(cfg, "providers.hidden", next, []));
+	return cfg.providers.hidden;
 }
 
 /**
@@ -1460,21 +1490,21 @@ export function clearBrokenMainModel(cfg: PineConfig, manager: AgentManager, kno
 export async function settleModel(cfg: PineConfig, manager: AgentManager, log: Logger, provider?: string): Promise<string | undefined> {
 	try {
 		const available = await manager.availableModels();
-		const known = new Set(available);
+		const allAvailable = new Set(await manager.availableModels({ includeHidden: true }));
 		const claude = onPath("claude");
-		if (!manager.modelProblem(cfg.defaults.model, known, claude)) {
-			if (!clearBrokenMainModel(cfg, manager, known, claude)) return undefined;
+		if (!manager.modelProblem(cfg.defaults.model, allAvailable, claude)) {
+			if (!clearBrokenMainModel(cfg, manager, allAvailable, claude)) return undefined;
 			await manager.refreshSessions();
 			manager.settingChanged("defaults.model");
 			log.info(`${mainAgentId(cfg)} now uses the default model (${cfg.defaults.model}): its own model could not answer`);
 			return undefined;
 		}
-		const usable = available.filter((m) => !manager.modelProblem(m, known, claude));
+		const usable = available.filter((m) => !manager.modelProblem(m, allAvailable, claude));
 		const choices = await piDefaults();
 		const chosen = suggestModel(usable, choices, provider) ?? suggestModel(usable, choices);
 		if (!chosen) return undefined;
 		applySetting(cfg, checkSetting(cfg, "defaults.model", chosen, available));
-		clearBrokenMainModel(cfg, manager, known, claude);
+		clearBrokenMainModel(cfg, manager, allAvailable, claude);
 		await manager.refreshSessions();
 		manager.settingChanged("defaults.model");
 		log.info(`agents now run on ${chosen} by default: the model before could not answer`);
@@ -1504,7 +1534,7 @@ async function rewriteModels(cfg: PineConfig, manager: AgentManager, write: () =
 	const before = fs.existsSync(file) ? fs.readFileSync(file, "utf8") : undefined;
 	write();
 	await manager.reloadModels();
-	if (expect && !(await manager.availableModels()).includes(expect)) {
+	if (expect && !(await manager.availableModels({ includeHidden: true })).includes(expect)) {
 		if (before === undefined) fs.rmSync(file, { force: true });
 		else fs.writeFileSync(file, before, { mode: 0o600 });
 		await manager.reloadModels();
@@ -1563,7 +1593,7 @@ async function planProviderModelAdd(cfg: PineConfig, manager: AgentManager, name
 	if (all.some((m) => m.id === id)) throw new Error(added.has(id) ? `"${full}" is there already. To change how it is set up: configure_model` : `"${full}" came with pine already: choose it with /model ${full} or update_agent`);
 	const own = all.filter((m) => !added.has(m.id));
 	if (!own.length) throw new Error(`pine has no model of "${name}" to set a new one up like, so it cannot add one there. A server that speaks OpenAI's API is added with add_model_server`);
-	if (!(await manager.availableModels()).some((r) => r.startsWith(`${name}/`))) throw new Error(`pine is not signed in to "${name}". Your owner signs in first (sign_in, Settings > Models, or pine login ${name}); then the model can be added with that sign-in`);
+	if (!(await manager.availableModels({ includeHidden: true })).some((r) => r.startsWith(`${name}/`))) throw new Error(`pine is not signed in to "${name}". Your owner signs in first (sign_in, Settings > Models, or pine login ${name}); then the model can be added with that sign-in`);
 	if (context === undefined) throw new Error(`give "context": the tokens of context ${name} gives ${id}, as the provider's page for the model says or your owner tells you; never a guess`);
 	let base = own[0];
 	if (like !== undefined && like !== null && like !== "") {
@@ -1627,7 +1657,7 @@ export async function planModelChange(cfg: PineConfig, manager: AgentManager, re
 	}
 	let limit: ReturnType<typeof checkModelLimit> | undefined;
 	if (runs !== undefined) {
-		const known = [...new Set([...listModelServers(cfg.home).flatMap((x) => x.models.map((m) => `${x.name}/${m.id}`)), ...(await manager.availableModels())])];
+		const known = [...new Set([...listModelServers(cfg.home).flatMap((x) => x.models.map((m) => `${x.name}/${m.id}`)), ...(await manager.availableModels({ includeHidden: true }))])];
 		limit = checkModelLimit(known, name, id, runs === 0 ? undefined : runs);
 		const was = cfg.limits.models[full];
 		const pine = `pine's own limit (${cfg.limits.maxConcurrentRuns}, shared with every model without a number)`;

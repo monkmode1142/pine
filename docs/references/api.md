@@ -20,7 +20,7 @@ HTTP API served by the pine daemon (default `http://127.0.0.1:7463`, configured 
 | `GET /approvals` | Pending approvals (including `critical`, `tainted`, `holds`, `remember`, `inputs`) |
 | `GET /work` | Active and queued work summary across agents |
 | `GET /git/status` | Git/PR/CI status for active conversation folders (`?fresh=1` bypasses cache) |
-| `GET /models` | Available models with credentials as `provider/id` |
+| `GET /models` | Available models with credentials as `provider/id`, excluding hidden providers (`?all=1` returns the full catalog) |
 | `POST /models/refresh` | `{ provider? }`: reload `models.json` and `.env`; returns `{ ok, chosen? }` |
 | `GET /acp` | Installed ACP programs (`id`, `name`, `version`, `models`, `auth`, `running`, `users`, `login`, `sha256?`, `local?`, `signIn?`, `limit?`), `offered`, `progress?`, `signIn` map, `cannot?` |
 | `GET /acp/available` | Registry programs pine supports (`?any=1` lists all) |
@@ -253,6 +253,7 @@ Owner-only administration routes (`src/owner.ts`) reuse the same validators as m
 | `POST /models/servers/limit` | `{ name, model, limit }`: per-model concurrency limit (`1`–`64` or `null`) |
 | `POST /models/model`, `/models/model/set`, `/models/model/remove` | Add `{ model, context?, like? }`, configure `{ model, context?, maxTokens?, images?, reasoning?, runs? }`, or remove `{ model }` |
 | `GET /models/local` | Probe local servers (llama.cpp 8080, Ollama 11434, LM Studio 1234, Pinecone 8080/8090) |
-| `GET /models/providers` | Providers with `signedIn`, `via` (`oauth\|api_key`), `models` count, `oauth` boolean |
+| `GET /models/providers` | Providers with `signedIn`, `via` (`oauth\|api_key`), `models` count, `oauth`, and `hidden` booleans |
+| `POST /models/providers/hidden` | Hide or unhide one provider `{ provider, hidden }` in `providers.hidden` |
 | `POST /models/login`, `GET /models/login/<id>`, `POST /models/login/<id>`, `POST /models/logout` | Interactive provider sign-in (`{ provider, type?: "api_key" \| "oauth" }` → `{ id }`; poll state; post `{ answer }` or `{ cancel: true }`; up to 4 concurrent sign-ins) and logout `{ provider }` |
 | `GET /mcp/states`, `POST /mcp/login` | Live MCP connection states; run remote MCP OAuth sign-in `{ name, agent? }` (`{ code, out }`) |

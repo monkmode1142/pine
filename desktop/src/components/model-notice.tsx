@@ -27,9 +27,15 @@ export function ModelNotice({ agent, model, problem, retry, onSetup, actionLabel
 			<TriangleAlertIcon className="text-warn!" />
 			<AlertDescription>
 				{model ? (
-					<>
-						<b>{agent}</b> cannot answer: {problem} Sign in to the model's provider, install an agent CLI, add your own model server, or choose another model.
-					</>
+					/\bwhich is hidden\.$/.test(problem) ? (
+						<>
+							<b>{agent}</b> uses a hidden provider: {problem} Unhide it in Settings › Models or choose another model.
+						</>
+					) : (
+						<>
+							<b>{agent}</b> cannot answer: {problem} Sign in to the model's provider, install an agent CLI, add your own model server, or choose another model.
+						</>
+					)
 				) : (
 					"Connect a model first: sign in to a subscription, install an agent CLI, or add your own model server."
 				)}

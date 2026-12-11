@@ -1381,9 +1381,9 @@ export class AgentManager {
 	async sessionModelInfo(agentId: string, session: string): Promise<{ model?: string; override?: string; modelProblem?: string }> {
 		const agent = this.cfg.agents[agentId];
 		if (!agent) throw new Error(`unknown agent "${agentId}"`);
-		const available = new Set(await this.availableModels());
 		const override = this.sessionModel(agentId, session);
 		const model = override ?? agent.model ?? this.cfg.defaults.model;
+		const available = new Set(await this.availableModels({ includeHidden: true }));
 		const problem = this.modelProblem(model, available);
 		return { ...(model ? { model } : {}), ...(override ? { override } : {}), ...(problem ? { modelProblem: problem } : {}) };
 	}
@@ -1535,10 +1535,21 @@ export class AgentManager {
 		return model;
 	}
 
-	/** Models that have credentials (or need none), as "provider/id". */
-	async availableModels(): Promise<string[]> {
+	/** Models that have credentials (or need none), as "provider/id". Excludes hidden providers unless `includeHidden` is true. */
+	async availableModels(opts?: { includeHidden?: boolean }): Promise<string[]> {
 		await this.ensureModelsFresh();
-		return [...(await this.modelRuntime.getAvailable())].map((m: any) => `${m.provider}/${m.id}`).sort();
+		const rt = this.modelRuntime;
+		const hidden = opts?.includeHidden ? undefined : new Set(this.cfg.providers.hidden);
+		return [...(await rt.getAvailable())]
+			.filter((m: any) => rt.hasConfiguredAuth(m.provider) && (!hidden || !hidden.has(m.provider)))
+			.map((m: any) => `${m.provider}/${m.id}`)
+			.sort();
+	}
+
+	/** All known chat models across every provider (including signed-out and hidden), as "provider/id". */
+	async catalogModels(): Promise<string[]> {
+		await this.ensureModelsFresh();
+		return [...this.modelRuntime.getModels()].map((m: any) => `${m.provider}/${m.id}`).sort();
 	}
 
 	/**
@@ -1548,7 +1559,7 @@ export class AgentManager {
 	 * the first message fails, and says where a model is chosen.
 	 */
 	async modelProblems(): Promise<Record<string, string>> {
-		const available = new Set(await this.availableModels());
+		const available = new Set(await this.availableModels({ includeHidden: true }));
 		const claude = onPath("claude");
 		const problems: Record<string, string> = {};
 		for (const agent of Object.values(this.cfg.agents)) {
@@ -1567,13 +1578,15 @@ export class AgentManager {
 				? `${ref} is not a model pine knows.`
 				: !available.has(ref)
 					? `${ref} needs a sign-in to ${provider} or a key for it, and there is none.`
-					: provider.startsWith(ACP_PREFIX) && acpCannotRun()
-						? `${ref} is an ACP program, and ${acpCannotRun()}.`
-						: provider.startsWith(ACP_PREFIX) && this.acp.installed.harnesses[provider.slice(ACP_PREFIX.length)]?.signIn
-							? `${ref} needs a sign-in (${this.acp.installed.harnesses[provider.slice(ACP_PREFIX.length)]!.signIn}).`
-							: provider === "dev" && !(claude === undefined ? onPath("claude") : claude)
-						? `${ref} is Claude through the "claude" command of Claude Code, and this computer has no such command.`
-						: undefined;
+					: this.cfg.providers.hidden.includes(provider)
+						? `${ref} belongs to ${provider}, which is hidden.`
+						: provider.startsWith(ACP_PREFIX) && acpCannotRun()
+							? `${ref} is an ACP program, and ${acpCannotRun()}.`
+							: provider.startsWith(ACP_PREFIX) && this.acp.installed.harnesses[provider.slice(ACP_PREFIX.length)]?.signIn
+								? `${ref} needs a sign-in (${this.acp.installed.harnesses[provider.slice(ACP_PREFIX.length)]!.signIn}).`
+								: provider === "dev" && !(claude === undefined ? onPath("claude") : claude)
+									? `${ref} is Claude through the "claude" command of Claude Code, and this computer has no such command.`
+									: undefined;
 	}
 
 	/** Whether this pine has moved past initial onboarding (at least one owner prompt answered). */
@@ -4143,6 +4156,7 @@ export class AgentManager {
 	settingChanged(key: string): void {
 		this.limiter.setMax(this.cfg.limits.maxConcurrentRuns);
 		this.bus.publish("pine/settings", { key }, { persist: false, source: "pine" });
+		if (key === "providers.hidden") this.bus.publish("pine/models", {}, { persist: false, source: "pine" });
 	}
 
 	/** Tell running UIs that an agent's configuration changed so they refresh their agent list immediately. */

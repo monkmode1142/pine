@@ -2993,8 +2993,13 @@ export class PineTui {
 		const t = this.active;
 		if (t.kind !== "chat") return;
 		const info = this.agents.find((a) => a.id === t.agent)!;
-		const models = (await this.client.models()).map((m) => ({ value: m, label: m }));
-		await this.pickSetting("Model", t.model, info.model, models, this.modelOf(t), async (_t, model) => this.run(`model ${model}`));
+		const available = await this.client.models();
+		const current = this.modelOf(t);
+		const models = [
+			...(current && !available.includes(current) ? [{ value: current, label: current, description: !t.model && info.modelProblem ? info.modelProblem : "hidden or unavailable" }] : []),
+			...available.map((m) => ({ value: m, label: m })),
+		];
+		await this.pickSetting("Model", t.model, info.model, models, current, async (_t, model) => this.run(`model ${model}`));
 	}
 
 	private async pickReasoning(): Promise<void> {

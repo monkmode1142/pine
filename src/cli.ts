@@ -27,7 +27,7 @@ Start here
   pine model add <name> <address> [--context tokens] [--images | --no-images] [--reasoning | --no-reasoning]
                                   add a model server of your own (llama.cpp, vLLM, LM Studio, ...): pine asks
                                   the server which models it has, and for a key if it wants one
-  pine model list | pine model remove <name>
+  pine model list [--all] | pine model remove <name>
 
 Daemon
   pine init [dir] [--yes]         set pine up: a home directory (default ~/.pine) from the example, the browser
@@ -766,12 +766,22 @@ async function main(): Promise<void> {
 			}
 		};
 		if (sub === "list") {
-			const servers = listModelServers(cfg.home);
-			if (!servers.length) return out("no model servers of your own. Add one with: pine model add <name> <address>   (for example: pine model add studio http://127.0.0.1:8080)");
+			const showAll = flags.all === true;
+			const hidden = new Set(cfg.providers.hidden);
+			const allServers = listModelServers(cfg.home);
+			const servers = showAll ? allServers : allServers.filter((s) => !hidden.has(s.name));
+			if (!servers.length) {
+				if (allServers.length && !showAll) {
+					return out(`all model servers are hidden (${cfg.providers.hidden.join(", ")}). Pass --all to show them.`);
+				}
+				const extra = !showAll && cfg.providers.hidden.length ? `\nhidden providers: ${cfg.providers.hidden.join(", ")} (pass --all or update providers.hidden in pine.json)` : "";
+				return out(`no model servers of your own. Add one with: pine model add <name> <address>   (for example: pine model add studio http://127.0.0.1:8080)${extra}`);
+			}
 			for (const s of servers) {
-				out(`${s.name}  ${s.baseUrl}  key: ${s.key}`);
+				out(`${s.name}${hidden.has(s.name) ? " (hidden)" : ""}  ${s.baseUrl}  key: ${s.key}`);
 				for (const m of s.models) out(`    ${s.name}/${m.id}  ${sized(m)}`);
 			}
+			if (!showAll && cfg.providers.hidden.length) out(`hidden providers: ${cfg.providers.hidden.join(", ")} (pass --all to include hidden servers)`);
 			return;
 		}
 		if (sub === "add") {

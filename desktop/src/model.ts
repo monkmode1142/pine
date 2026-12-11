@@ -3896,6 +3896,12 @@ export class Store extends Model {
 		if (go) this.openSettings("models");
 	}
 
+	/** Open Settings › Models focused on one provider (to sign in or unhide it). */
+	openProviderSettings(provider: string): void {
+		this.settingsFind = { tab: "providers", filter: provider, find: `[data-provider="${provider}"]` };
+		this.openSettings("models");
+	}
+
 	/**
 	 * Choose the model of every agent that has none of its own (`defaults.model`), from `among` or
 	 * from all that can be used now. Offered where a model was just made available, and where an
@@ -3911,14 +3917,19 @@ export class Store extends Model {
 		});
 		if (!loaded) return;
 		const { models } = loaded;
-		if (!models.length) {
+		const now = loaded.settings.find((x) => x.key === "defaults.model")?.now;
+		const current = now && now !== "none" ? now : undefined;
+		if (!models.length && !current) {
 			await this.connectModel();
 			return;
 		}
-		const now = loaded.settings.find((x) => x.key === "defaults.model")?.now;
-		const model = await this.pick({ title, items: models.map((m) => ({ value: m, label: m })), current: now, placeholder: "Search models" });
+		const items = [
+			...(!among?.length && current && !models.includes(current) ? [{ value: current, label: current, about: "hidden or unavailable" }] : []),
+			...models.map((m) => ({ value: m, label: m })),
+		];
+		const model = await this.pick({ title, items, current, placeholder: "Search models" });
 		if (!model) return;
-		if (model === now && this.hasModel) return model;
+		if (model === current && this.hasModel) return model;
 		return (await this.setDefaultModel(model)) ? model : undefined;
 	}
 
@@ -7524,10 +7535,12 @@ export class Store extends Model {
 		if (!info) return;
 		const models = await this.loadPick(`Model for ${tab.agent} · ${tab.session}`, () => api.models());
 		if (!models) return;
-		if (!models.length) return void (await this.connectModel());
 		const current = this.modelOf(tab);
+		if (!models.length && !current) return void (await this.connectModel());
+		const problem = this.modelProblemOf(tab);
 		const items = [
 			...(tab.model && info.model ? [{ value: "default", label: `${tab.agent}'s default`, about: info.model }] : []),
+			...(current && !models.includes(current) ? [{ value: current, label: current, about: problem ?? "hidden or unavailable" }] : []),
 			...models.map((m) => ({ value: m, label: m, about: m === info.model ? `${tab.agent}'s default` : undefined })),
 		];
 		const model = await this.pick({ title: `Model for ${tab.agent} · ${tab.session}`, items, current, placeholder: "Search models" });

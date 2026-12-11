@@ -106,8 +106,9 @@ const answers: Record<string, unknown> = {
 	// Signed in to one provider, and two model servers of the owner's own: one with several models and a number of
 	// runs of its own, one as it comes.
 	"/models/providers": [
-		{ id: "anthropic", name: "Anthropic", signedIn: true, oauth: true, models: 6 },
-		{ id: "openai", name: "OpenAI", signedIn: false, oauth: true, models: 12 },
+		{ id: "anthropic", name: "Anthropic", signedIn: true, oauth: true, models: 6, hidden: false },
+		{ id: "openai", name: "OpenAI", signedIn: false, oauth: true, models: 12, hidden: false },
+		{ id: "openrouter", name: "OpenRouter", signedIn: true, oauth: true, models: 412, hidden: true },
 	],
 	"/models/servers": [
 		{ name: "local", baseUrl: "http://127.0.0.1:8080/v1", key: "none", runs: 8, models: [{ id: "qwen3-coder", contextWindow: 65536, images: false, reasoning: true }, { id: "gemma-4-vision", contextWindow: 32768, images: true, reasoning: false, limit: 1 }, { id: "nomic-embed-text-v2-moe-long-name-of-a-model", contextWindow: 8192, images: false, reasoning: false }] },

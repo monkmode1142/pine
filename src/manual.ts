@@ -145,6 +145,7 @@ const SYNONYMS: string[][] = [
 	["agent", "assistant", "bot", "persona"],
 	["subagent", "delegate", "delegation", "handoff", "child", "spawn", "helper", "worker"],
 	["model", "llm", "provider", "inference", "endpoint"],
+	["hide", "hidden", "unhide", "suppress", "mute"],
 	["telegram", "messenger", "phone", "chat", "bot"],
 	["pair", "pairing", "link", "connect", "bind"],
 	["birdseye", "bird", "glance", "overview", "everything", "visualize", "visualise", "office", "house", "pixel", "robot", "plugin", "views", "workshop", "santa", "elf", "elves", "christmas", "diagram", "boxes"],

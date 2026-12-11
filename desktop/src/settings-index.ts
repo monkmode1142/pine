@@ -258,7 +258,8 @@ export function entries(shown: Shown, lists: Lists): Entry[] {
 	const mine = new Set((lists.modelServers ?? []).map((x) => x.name));
 	for (const p of lists.providers ?? []) {
 		if (p.id !== "mock" && !mine.has(p.id)) {
-			add({ id: `provider:${p.id}`, title: providerName(p), path: [LABELS.models, "Subscriptions and API keys"], about: p.signedIn ? "signed in" : undefined, words: `${providerWords(p)} provider sign in api key`, place: { section: "models", tab: "providers", find: `[data-provider="${p.id}"]`, filter: p.id } });
+			const status = [p.signedIn ? "signed in" : "", p.hidden ? "hidden" : ""].filter(Boolean).join(" · ") || undefined;
+			add({ id: `provider:${p.id}`, title: providerName(p), path: [LABELS.models, "Subscriptions and API keys"], about: status, words: `${providerWords(p)} provider sign in api key${p.hidden ? " hidden hide show" : " hide"}`, place: { section: "models", tab: "providers", find: `[data-provider="${p.id}"]`, filter: p.id } });
 		}
 	}
 	for (const x of lists.modelServers ?? []) {

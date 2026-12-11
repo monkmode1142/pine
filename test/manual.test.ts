@@ -148,6 +148,7 @@ test("manual: chapters, chapter lookup, path traversal rejection, and lookUp", (
 	assert.ok(row, "named key row is found");
 	assert.ok(chapter(manual, row!.chapter)!.sections.some((x) => x.id === row!.section));
 	assert.ok(lookUp(manual, "open file viewer markdown").some((h) => h.chapter === "setup" || h.chapter === "desktop"), "plain-language file viewer lookup finds setup/desktop docs");
+	assert.ok(lookUp(manual, "hide provider openrouter").some((h) => h.chapter === "configuration" || h.chapter === "setup"), "plain-language provider hiding lookup finds docs");
 });
 
 test("manual: control API serves chapters and search behind auth and rejects path traversal", async (t) => {

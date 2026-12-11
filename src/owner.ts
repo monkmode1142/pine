@@ -10,7 +10,7 @@ import { ACP_API } from "./acp.ts";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { addRoute, applyAgentChange, replaceRoute, applyModelLimit, applySetting, checkModelLimit, checkRoute, checkSetting, clearBrokenMainModel, dropRoute, type ModelPlan, planModelAdd, planModelChange, planModelRemove, type RouteInput, SETTINGS, settleModel } from "./admin.ts";
+import { addRoute, applyAgentChange, replaceRoute, applyModelLimit, applySetting, checkModelLimit, checkRoute, checkSetting, clearBrokenMainModel, dropRoute, type ModelPlan, planModelAdd, planModelChange, planModelRemove, type RouteInput, setProviderHidden, SETTINGS, settleModel } from "./admin.ts";
 import { AGENT_TOOLS } from "./agent-admin.ts";
 import type { AgentManager } from "./agents.ts";
 import { browserReady } from "./browser-build.ts";
@@ -400,7 +400,8 @@ export class OwnerApi {
 			const via = (id: string) => (rt.hasConfiguredAuth(id) ? (rt.isUsingOAuth(id) ? "oauth" : "api_key") : undefined);
 			// An ACP program is a provider of pi's too, but it has its own list and its own sign-in (GET /acp).
 			const acp = (p: any) => safe(() => p.getModels().some((m: any) => m.api === ACP_API), false);
-			return rt.getProviders().filter((p: any) => !acp(p)).map((p: any) => ({ id: p.id, name: p.name, signedIn: rt.hasConfiguredAuth(p.id), via: via(p.id), models: safe(() => p.getModels().length, 0), oauth: Boolean(p.auth?.oauth), apiKey: Boolean(p.auth?.apiKey) })).sort((a: any, b: any) => Number(b.signedIn) - Number(a.signedIn) || a.id.localeCompare(b.id));
+			const hidden = new Set(cfg.providers.hidden);
+			return rt.getProviders().filter((p: any) => !acp(p)).map((p: any) => ({ id: p.id, name: p.name, signedIn: rt.hasConfiguredAuth(p.id), via: via(p.id), models: safe(() => p.getModels().length, 0), oauth: Boolean(p.auth?.oauth), apiKey: Boolean(p.auth?.apiKey), hidden: hidden.has(p.id) })).sort((a: any, b: any) => Number(b.signedIn) - Number(a.signedIn) || a.id.localeCompare(b.id));
 		}
 		if (at === "mcp/states") return serverStates(cfg);
 		if (at === "search") return searchState(cfg);
@@ -786,7 +787,7 @@ export class OwnerApi {
 		if (at === "models/servers/limit") {
 			// How many runs a model takes at a time: a number, or nothing for pine's own limit.
 			// (By its server's name and "model", the id the server gives it.)
-			const known = [...new Set([...listModelServers(cfg.home).flatMap((x) => x.models.map((m) => `${x.name}/${m.id}`)), ...(await manager.availableModels())])];
+			const known = [...new Set([...listModelServers(cfg.home).flatMap((x) => x.models.map((m) => `${x.name}/${m.id}`)), ...(await manager.availableModels({ includeHidden: true }))])];
 			const checked = checkModelLimit(known, body.name, body.model, body.limit);
 			applyModelLimit(cfg, checked);
 			return { name: checked.name, model: checked.model, ...(checked.limit !== undefined ? { limit: checked.limit } : {}), runs: cfg.limits.maxConcurrentRuns };
@@ -838,6 +839,17 @@ export class OwnerApi {
 			await logout(cfg, String(body.provider ?? ""), () => {});
 			await manager.reloadModels();
 			return { ok: true };
+		}
+		if (at === "models/providers/hidden") {
+			await manager.ensureModelsFresh();
+			const provider = String(body.provider ?? "").trim();
+			if (typeof body.hidden !== "boolean") throw new Refusal(400, '"hidden" must be true or false');
+			if (!provider || (!manager.models.getProvider(provider) && !cfg.providers.hidden.includes(provider))) {
+				throw new Refusal(400, `unknown provider "${provider}". GET /models/providers lists them`);
+			}
+			const providers = setProviderHidden(cfg, provider, body.hidden);
+			manager.settingChanged("providers.hidden");
+			return { provider, hidden: body.hidden, providers };
 		}
 
 		if (at === "mcp/login") {

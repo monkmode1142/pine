@@ -146,6 +146,7 @@ Legacy aliases read when the matching `cleanup.*` key is unset: `limits.conversa
 | `ui.theme` | `pmndre` | Pine app theme: filename in `themes/` without `.json` (max 2 MB; [desktop.md](desktop.md)). |
 | `ui.view` | `overview` | Pine app panel view: filename in `views/` without `.ts` or `.js` (`.ts` wins over `.js`, max 1 MB), or `"off"` to hide the panel. Falls back to first valid view if `overview` is absent ([views.md](views.md)). |
 | `ui.toolCalls` | `standard` | Live tool-call display in TUI, Pine app, and web client: `compact` (summary only), `standard` (summary + last 6), `extended` (summary + all). Folds to one line after the turn ([tui.md](tui.md)). |
+| `providers.hidden` | `[]` | Provider ids (for example `["openrouter"]`) kept out of model pickers, `/model`, `pine model list`, and the `models` tool, even when signed in or set via an environment variable. Survives sign-out and re-sign-in; in-use models stay visible and flagged via `modelProblem`. |
 
 ### HTTP, tools, and automation
 

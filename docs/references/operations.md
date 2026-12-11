@@ -65,7 +65,7 @@ For llama.cpp, vLLM, LM Studio, Ollama, or any OpenAI-compatible server:
 pine model add studio http://127.0.0.1:8080
 ```
 
-Probes models, context, vision, and reasoning; writes `models.json`; stores any required key in `.env`. Override flags: `--context <tokens>`, `--images | --no-images`, `--reasoning | --no-reasoning` (llama.cpp also maps thinking levels; [configuration.md](configuration.md)). Manage with `pine model list` / `pine model remove <name>` (or ask the main agent; [setup.md](setup.md)).
+Probes models, context, vision, and reasoning; writes `models.json`; stores any required key in `.env`. Override flags: `--context <tokens>`, `--images | --no-images`, `--reasoning | --no-reasoning` (llama.cpp also maps thinking levels; [configuration.md](configuration.md)). Manage with `pine model list [--all]` / `pine model remove <name>` (or ask the main agent; [setup.md](setup.md)).
 
 For llama.cpp, start with tool calls enabled:
 

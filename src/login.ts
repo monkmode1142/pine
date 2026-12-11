@@ -148,5 +148,7 @@ export async function logout(cfg: PineConfig, provider: string, say: (line: stri
 	if (!rt.getProvider(provider)) throw new Error(`unknown provider "${provider}". Known: ${rt.getProviders().map((p: any) => p.id).sort().join(", ")}`);
 	await rt.logout(provider);
 	await (rt as any).settleCredentialWrites?.();
-	say(`Removed the stored credential for ${provider}.`);
+	const still = await rt.checkAuth(provider).catch(() => undefined);
+	if (still?.source) say(`Removed the stored credential for ${provider}. Note: ${provider} is still active via ${still.source}; unset it or hide ${provider} in Settings > Models (providers.hidden).`);
+	else say(`Removed the stored credential for ${provider}.`);
 }

@@ -536,7 +536,7 @@ export interface Setting {
 	/** A few words that name it. (A pine older than the app has none: the key stands in.) */
 	title?: string;
 	about: string;
-	kind: "model" | "theme" | "boolean" | "duration" | { one: string[] } | { from: number; to: number };
+	kind: "model" | "theme" | "view" | "boolean" | "duration" | "providers" | { one: string[] } | { from: number; to: number };
 	labels?: Record<string, string>;
 	now: string;
 	live: boolean;
@@ -778,6 +778,8 @@ export interface Provider {
 	models: number;
 	oauth: boolean;
 	apiKey?: boolean;
+	/** Kept out of model pickers and listings (`providers.hidden` in pine.json). */
+	hidden?: boolean;
 }
 
 /** A program of the Agent Client Protocol the owner installed (src/acp.ts): another company's agent, used as a model. */
@@ -1034,7 +1036,7 @@ export const api = {
 	post,
 	agents: () => get<AgentInfo[]>("/agents"),
 	status: () => get<Status>("/status"),
-	models: () => get<string[]>("/models"),
+	models: (opts?: { all?: boolean }) => get<string[]>(opts?.all ? "/models?all=1" : "/models"),
 	sessions: (agent: string) => get<Conversation[]>(`${a(agent)}/sessions?ephemeral=1`),
 	removeSession: (agent: string, session: string) => post<{ removed: boolean; unsubscribed: string[]; sources: string[]; servers: string[] }>(`${a(agent)}/remove`, { session }),
 	renameSession: (agent: string, session: string, to: string) => post<{ session: string; name?: string }>(`${a(agent)}/rename`, { session, to }),
@@ -1354,6 +1356,7 @@ export const api = {
 	limitModel: (name: string, model: string, limit: number | null) => post<{ name: string; model: string; limit?: number; runs: number }>("/models/servers/limit", { name, model, limit }),
 	removeModelServer: (name: string) => post<{ removed: boolean }>("/models/servers/remove", { name }),
 	providers: () => get<Provider[]>("/models/providers"),
+	setProviderHidden: (provider: string, hidden: boolean) => post<{ provider: string; hidden: boolean; providers: string[] }>("/models/providers/hidden", { provider, hidden }),
 	/** The programs of the Agent Client Protocol that are installed. */
 	acp: () => get<AcpPrograms>("/acp"),
 	/** What can be installed: read from the ACP Registry on the web, so only when the owner asks. */

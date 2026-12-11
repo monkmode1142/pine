@@ -605,6 +605,8 @@ export interface PineConfig {
 	/** How pine's UIs look: `theme` names a file in <home>/themes (src/themes.ts). Not set: pmndre. `view` names a
 	 *  view in <home>/views for the Pine app's panel (src/views.ts), or "off"; not set: the first view there is. */
 	ui: { theme?: string; view?: string; toolCalls: ToolCalls };
+	/** Model provider display preferences: `hidden` lists provider ids kept out of pickers and model lists, even when signed in. */
+	providers: { hidden: string[] };
 	/** Values that must never leave the daemon in events or messages. */
 	secrets: string[];
 	/** The keys of the web search engines that take one (src/search.ts), from .env, where giving pine a key puts them. */
@@ -892,6 +894,24 @@ export const modelLimit = (n: unknown): n is number => Number.isInteger(n) && (n
 /** A model's whole name: its server or provider, a "/", and its id as the server names it. */
 export const MODEL_KEY = /^[A-Za-z0-9][A-Za-z0-9._-]{0,60}\/[A-Za-z0-9._:@/+=,()[\]-]{1,160}$/;
 /** `limits.models` as it is used: only what is a model's name and a number that can be one. (What is wrong with the rest, `problems` says.) */
+/** Whether a model provider id is hidden from model pickers and listings. */
+export const isProviderHidden = (cfg: Pick<PineConfig, "providers">, provider: string): boolean => cfg.providers.hidden.includes(provider);
+
+const hiddenProviders = (raw: unknown, problems: string[]): string[] => {
+	if (raw === undefined) return [];
+	if (typeof raw !== "object" || !raw || Array.isArray(raw)) {
+		problems.push('pine.json: providers is an object, for example { "hidden": ["openrouter"] }');
+		return [];
+	}
+	const list = (raw as Record<string, unknown>).hidden;
+	if (list === undefined) return [];
+	if (!Array.isArray(list) || list.some((x) => typeof x !== "string" || !SERVER_KEY.test(x))) {
+		problems.push('pine.json: providers.hidden is a list of provider ids, for example ["openrouter"]');
+		return [];
+	}
+	return [...new Set(list)].sort();
+};
+
 const modelLimits = (raw: unknown): Record<string, number> => Object.fromEntries(Object.entries(raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {}).filter(([name, n]) => MODEL_KEY.test(name) && modelLimit(n))) as Record<string, number>;
 
 /** An agent's own `cleanup`: only what it says itself, and the folders of its workspace that are swept by age. */
@@ -1040,6 +1060,7 @@ export function loadConfig(home = defaultHome()): PineConfig {
 			unattendedApproval: UNATTENDED_APPROVALS.includes(raw.security?.unattendedApproval) ? (raw.security.unattendedApproval as UnattendedApproval) : "deny",
 		},
 		ui: { theme: typeof raw.ui?.theme === "string" && raw.ui.theme ? raw.ui.theme : undefined, view: typeof raw.ui?.view === "string" && raw.ui.view ? raw.ui.view : undefined, toolCalls: TOOL_CALLS.includes(raw.ui?.toolCalls) ? raw.ui.toolCalls : "standard" },
+		providers: { hidden: hiddenProviders(raw.providers, problems) },
 		secrets: Object.values(fileEnv).filter((v) => v.length >= 8),
 		search: { ...(fileEnv.BRAVE_API_KEY ? { brave: fileEnv.BRAVE_API_KEY } : {}), ...(fileEnv.KEENABLE_API_KEY ? { keenable: fileEnv.KEENABLE_API_KEY } : {}) },
 		...(fileEnv.GITHUB_TOKEN ? { githubToken: fileEnv.GITHUB_TOKEN } : {}),

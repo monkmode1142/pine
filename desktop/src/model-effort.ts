@@ -25,12 +25,33 @@ export interface ModelGroup {
 	items: ModelEntry[];
 }
 
+export type ModelAvailability = "usable" | "hidden" | "signed-out";
+
+export interface ProviderVisibility {
+	id: string;
+	signedIn: boolean;
+	hidden?: boolean;
+}
+
+export interface PickerModelEntry extends ModelEntry {
+	status: ModelAvailability;
+}
+
+export interface PickerModelGroup {
+	provider: string;
+	status: ModelAvailability;
+	items: PickerModelEntry[];
+}
+
+const splitModel = (m: string): { provider: string; label: string } => {
+	const slash = m.indexOf("/");
+	return slash > 0 ? { provider: m.slice(0, slash), label: m.slice(slash + 1) } : { provider: "Models", label: m };
+};
+
 /** Split `provider/model` ids, filter with `narrow()`, and group by provider in original order. */
 export function groupModels(models: readonly string[], query: string): ModelGroup[] {
 	const entries: ModelEntry[] = models.map((m) => {
-		const slash = m.indexOf("/");
-		const provider = slash > 0 ? m.slice(0, slash) : "Models";
-		const label = slash > 0 ? m.slice(slash + 1) : m;
+		const { provider, label } = splitModel(m);
 		return { value: m, label, provider, about: provider, words: m };
 	});
 	const matched = narrow(query, entries);
@@ -41,6 +62,67 @@ export function groupModels(models: readonly string[], query: string): ModelGrou
 		else byProvider.set(entry.provider, [entry]);
 	}
 	return [...byProvider.entries()].map(([provider, items]) => ({ provider, items }));
+}
+
+/**
+ * Group models for the picker, preserving an in-use hidden or signed-out model (flagged) and
+ * optionally revealing all catalog providers when `showAll` is enabled.
+ */
+export function groupPickerModels(opts: {
+	models: readonly string[];
+	allModels?: readonly string[];
+	providers?: readonly ProviderVisibility[];
+	showAll?: boolean;
+	current?: string;
+	modelProblem?: string;
+	query: string;
+}): PickerModelGroup[] {
+	const usable = new Set(opts.models);
+	const byProvider = new Map((opts.providers ?? []).map((p) => [p.id, p]));
+	const statusOf = (ref: string, provider: string): ModelAvailability => {
+		if (usable.has(ref)) return "usable";
+		const p = byProvider.get(provider);
+		if (p?.hidden) return "hidden";
+		if (p && !p.signedIn) return "signed-out";
+		if (opts.current === ref && opts.modelProblem && /\bhidden\b/i.test(opts.modelProblem)) return "hidden";
+		return "signed-out";
+	};
+
+	const seen = new Set<string>();
+	const refs: string[] = [];
+	const push = (ref: string) => {
+		if (!ref || seen.has(ref)) return;
+		seen.add(ref);
+		refs.push(ref);
+	};
+	// Keep the currently assigned model visible even when its provider is hidden or signed out.
+	if (opts.current && !usable.has(opts.current)) push(opts.current);
+	for (const m of opts.models) push(m);
+	if (opts.showAll && opts.allModels) {
+		for (const m of opts.allModels) push(m);
+	}
+
+	const entries: PickerModelEntry[] = refs.map((m) => {
+		const { provider, label } = splitModel(m);
+		const status = statusOf(m, provider);
+		return { value: m, label, provider, about: provider, words: m, status };
+	});
+	const matched = narrow(opts.query, entries);
+	const groups = new Map<string, PickerModelGroup>();
+	for (const entry of matched) {
+		const existing = groups.get(entry.provider);
+		if (existing) {
+			existing.items.push(entry);
+			if (entry.status === "usable") existing.status = "usable";
+		} else {
+			groups.set(entry.provider, { provider: entry.provider, status: entry.status, items: [entry] });
+		}
+	}
+	const rank = (g: PickerModelGroup) => {
+		if (opts.current && g.items.some((i) => i.value === opts.current && i.status !== "usable")) return 0;
+		return g.status === "usable" ? 1 : g.status === "hidden" ? 2 : 3;
+	};
+	return [...groups.values()].sort((a, b) => rank(a) - rank(b));
 }
 
 /** Decide what `setSessionModel` call a model pick translates to (`null` clears an override back to the agent default). */

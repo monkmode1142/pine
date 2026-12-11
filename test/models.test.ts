@@ -782,3 +782,98 @@ test("a sign-in to Google AI Ultra (google-ai-ultra) offers Gemini 4 models and 
 	assert.ok(provider?.auth?.oauth && !provider?.auth?.apiKey);
 	await h.close();
 });
+
+test("providers.hidden hides providers from GET /models, models tool, and pine model list, survives restart and re-sign-in, and flags in-use models", async (t) => {
+	const h = await harness({
+		pine: { http: { port: 0 }, providers: { hidden: ["openrouter"] } },
+		agents: { main: { agent: { mode: "bypass" } }, worker: { agent: { model: "openrouter/openai/gpt-4o-mini" } } },
+		start: false,
+	});
+	t.after(() => h.close());
+	const authFile = path.join(h.home, "auth.json");
+	// Start signed in to OpenRouter alongside mock.
+	fs.writeFileSync(authFile, JSON.stringify({ openrouter: { type: "api_key", key: "sk-or-test" } }), { mode: 0o600 });
+	await h.restart();
+
+	const base = `http://127.0.0.1:${h.pine.http!.port}`;
+	const headers = { authorization: `Bearer ${h.pine.token}`, "content-type": "application/json" };
+	const get = async (url: string) => (await fetch(base + url, { headers })).json() as Promise<any>;
+	const post = async (url: string, body: unknown) => {
+		const res = await fetch(base + url, { method: "POST", headers, body: JSON.stringify(body) });
+		return { status: res.status, body: (await res.json()) as any };
+	};
+
+	// 1. GET /models excludes hidden openrouter/* even while signed in; GET /models?all=1 includes catalog.
+	const visible = (await get("/models")) as string[];
+	assert.ok(visible.includes("mock/m"));
+	assert.ok(!visible.some((m) => m.startsWith("openrouter/")), "hidden provider must not appear in GET /models");
+
+	const catalog = (await get("/models?all=1")) as string[];
+	assert.ok(catalog.some((m) => m.startsWith("openrouter/")), "GET /models?all=1 reveals hidden/unconfigured catalog");
+	assert.ok(catalog.some((m) => m.startsWith("openai/")), "GET /models?all=1 reveals signed-out providers too");
+
+	// 2. GET /models/providers reports both signedIn and hidden.
+	const providers = (await get("/models/providers")) as Array<{ id: string; signedIn: boolean; hidden: boolean }>;
+	const or = providers.find((p) => p.id === "openrouter")!;
+	assert.equal(or.signedIn, true);
+	assert.equal(or.hidden, true);
+
+	// 3. An agent left on a hidden provider's model keeps its model and is flagged with modelProblem
+	// on both GET /agents and GET /agents/:id/model.
+	const agents = (await get("/agents")) as Array<{ id: string; model?: string; modelProblem?: string }>;
+	const worker = agents.find((a) => a.id === "worker")!;
+	assert.equal(worker.model, "openrouter/openai/gpt-4o-mini");
+	assert.match(worker.modelProblem ?? "", /openrouter.*hidden/i);
+	const workerModel = (await get("/agents/worker/model")) as { model?: string; modelProblem?: string };
+	assert.equal(workerModel.model, "openrouter/openai/gpt-4o-mini");
+	assert.match(workerModel.modelProblem ?? "", /openrouter.*hidden/i);
+
+	// 4. The models agent tool excludes hidden providers and notes them.
+	const listed = await h.pine.agents.run({
+		agent: "main",
+		prompt: mockMsg([{ tools: [{ name: "models", args: {} }] }, { text: "done" }]),
+		trust: "owner",
+	});
+	assert.equal(listed.status, "done");
+	const toolOut = h.toolResults().at(-1) ?? "";
+	assert.ok(!toolOut.includes("- openrouter/"), "models tool must not list hidden provider models");
+	assert.match(toolOut, /Hidden providers.*openrouter/i);
+
+	// 5. Sign out of OpenRouter, then sign back in and restart: hidden must survive both.
+	await post("/models/logout", { provider: "openrouter" });
+	fs.writeFileSync(authFile, JSON.stringify({ openrouter: { type: "api_key", key: "sk-or-test-2" } }), { mode: 0o600 });
+	await h.restart();
+	const afterRestartBase = `http://127.0.0.1:${h.pine.http!.port}`;
+	const afterRestartModels = (await (await fetch(`${afterRestartBase}/models`, { headers: { authorization: `Bearer ${h.pine.token}` } })).json()) as string[];
+	assert.ok(!afterRestartModels.some((m) => m.startsWith("openrouter/")), "hidden survives restart and re-sign-in");
+
+	// 6. Unhiding via POST /models/providers/hidden brings openrouter/* back and clears worker's modelProblem;
+	// hiding again via set_setting removes them again.
+	const unhide = await fetch(`${afterRestartBase}/models/providers/hidden`, {
+		method: "POST",
+		headers: { authorization: `Bearer ${h.pine.token}`, "content-type": "application/json" },
+		body: JSON.stringify({ provider: "openrouter", hidden: false }),
+	});
+	assert.equal(unhide.status, 200);
+	const unhiddenModels = (await (await fetch(`${afterRestartBase}/models`, { headers: { authorization: `Bearer ${h.pine.token}` } })).json()) as string[];
+	assert.ok(unhiddenModels.some((m) => m.startsWith("openrouter/")));
+	const workerAfter = ((await (await fetch(`${afterRestartBase}/agents`, { headers: { authorization: `Bearer ${h.pine.token}` } })).json()) as any[]).find((a) => a.id === "worker");
+	assert.equal(workerAfter.modelProblem, undefined);
+
+	// Re-hide via main agent set_setting tool.
+	const setRes = await h.pine.agents.run({
+		agent: "main",
+		prompt: mockMsg([{ tools: [{ name: "set_setting", args: { key: "providers.hidden", value: "openrouter, mock" } }] }, { text: "ok" }]),
+		trust: "owner",
+	});
+	assert.equal(setRes.status, "done");
+	assert.deepEqual(loadConfig(h.home).providers.hidden, ["mock", "openrouter"]);
+
+	// 7. pine model list honors providers.hidden by default and shows hidden servers with --all.
+	const cliHidden = await run(process.execPath, [CLI, "--home", h.home, "model", "list"]);
+	assert.match(cliHidden.stdout, /all model servers are hidden/i);
+	assert.ok(!cliHidden.stdout.includes("mock/m"));
+	const cliAll = await run(process.execPath, [CLI, "--home", h.home, "model", "list", "--all"]);
+	assert.match(cliAll.stdout, /mock \(hidden\)/);
+	assert.ok(cliAll.stdout.includes("mock/m"));
+});

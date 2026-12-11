@@ -11,6 +11,20 @@ const MODELS = [
 	"openai-codex/gpt-5.4-mini",
 ];
 
+const ALL_MODELS = [
+	...MODELS,
+	"openrouter/anthropic/claude-3.5-sonnet",
+	"openrouter/google/gemini-2.5-pro",
+	"openai/gpt-5",
+];
+
+const PROVIDERS = [
+	{ id: "anthropic", signedIn: true, hidden: false },
+	{ id: "openai-codex", signedIn: true, hidden: false },
+	{ id: "openrouter", signedIn: true, hidden: true },
+	{ id: "openai", signedIn: false, hidden: false },
+];
+
 function Held(args: ModelEffortPickerProps) {
 	const [model, setModel] = useState<string | undefined>(args.model);
 	const [thinking, setThinking] = useState<string>(args.thinking);
@@ -77,5 +91,26 @@ export const Empty: Story = {
 		model: undefined,
 		defaultModel: undefined,
 		models: [],
+	},
+};
+
+export const FlaggedHidden: Story = {
+	args: {
+		open: true,
+		model: "openrouter/anthropic/claude-3.5-sonnet",
+		defaultModel: "openrouter/anthropic/claude-3.5-sonnet",
+		modelProblem: "openrouter/anthropic/claude-3.5-sonnet belongs to openrouter, which is hidden. Unhide openrouter in Settings > Models or choose another model.",
+		allModels: ALL_MODELS,
+		providers: PROVIDERS,
+		onManageProvider: fn(),
+	},
+};
+
+export const BrowseAllProviders: Story = {
+	args: {
+		open: true,
+		allModels: ALL_MODELS,
+		providers: PROVIDERS,
+		onManageProvider: fn(),
 	},
 };

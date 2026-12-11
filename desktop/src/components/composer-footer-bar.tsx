@@ -162,13 +162,19 @@ export function ComposerFooterBar({ tab }: { tab: Tab }) {
 					model={s.modelOf(tab)}
 					defaultModel={info?.model}
 					modelOverride={Boolean(tab.model)}
+					modelProblem={s.modelProblemOf(tab)}
 					thinking={s.thinkingOf(tab)}
 					defaultThinking={info?.thinking}
 					thinkingOverride={Boolean(tab.reasoning)}
 					loadModels={() => s.attempt(() => api.models())}
+					loadAllModels={() => s.attempt(async () => {
+						const [models, providers] = await Promise.all([api.models({ all: true }), api.providers()]);
+						return { models, providers };
+					})}
 					onPickModel={(next) => void s.setSessionModel(tab, next, { quiet: true })}
 					onPickThinking={(level) => void s.setReasoning(tab, level, { quiet: true })}
 					onConnectModel={() => void s.connectModel()}
+					onManageProvider={(provider) => s.openProviderSettings(provider)}
 					align="end"
 				/>
 				<ModePicker tab={tab} />
