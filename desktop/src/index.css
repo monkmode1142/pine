@@ -751,8 +751,24 @@ button[data-slot="badge"][data-variant="outline"]:hover {
 		inset 0 1.5px 5px rgb(0 0 0 / 0.55),
 		inset 0 0 0 1px color-mix(in srgb, var(--foreground) 4%, transparent);
 }
+/* Near-black dark sidebars (e.g. GitHub Dark #010409) cannot recess darker than `--sunk`;
+   step the well gently above `--sunk` with a subtle hairline and lift header hover above it. */
+html.dark[data-sunk-floor="true"]:not([data-translucent="true"]) [data-slot="pinned-zone"] {
+	background-color: color-mix(in srgb, var(--foreground) 4.5%, var(--sunk));
+	box-shadow:
+		inset 0 1.5px 5px rgb(0 0 0 / 0.55),
+		inset 0 0 0 1px color-mix(in srgb, var(--foreground) 11%, var(--sunk));
+}
+html.dark[data-sunk-floor="true"]:not([data-translucent="true"]) [data-slot="pinned-zone"] [data-slot="sidebar-group-label"] {
+	--sidebar-accent: var(--press);
+}
 html[data-translucent="true"] [data-slot="pinned-zone"] {
 	background-color: color-mix(in srgb, var(--sunk) 55%, transparent);
+}
+html.dark[data-sunk-floor="true"][data-translucent="true"] [data-slot="pinned-zone"] {
+	box-shadow:
+		inset 0 1.5px 5px rgb(0 0 0 / 0.55),
+		inset 0 0 0 1px color-mix(in srgb, var(--foreground) 10%, transparent);
 }
 html[data-translucent="true"] [data-slot="pinned-zone"] [data-slot="sidebar-group-label"] {
 	--sidebar-accent: var(--sidebar);
@@ -760,7 +776,8 @@ html[data-translucent="true"] [data-slot="pinned-zone"] [data-slot="sidebar-grou
 [data-slot="pinned-zone"][data-pin-drag] {
 	box-shadow: inset 0 1px 4px color-mix(in srgb, var(--foreground) 7%, transparent);
 }
-.dark [data-slot="pinned-zone"][data-pin-drag] {
+.dark [data-slot="pinned-zone"][data-pin-drag],
+html.dark[data-sunk-floor="true"] [data-slot="pinned-zone"][data-pin-drag] {
 	box-shadow: inset 0 1.5px 5px rgb(0 0 0 / 0.48);
 }
 [data-slot="pinned-zone"][data-drop] {
@@ -768,6 +785,9 @@ html[data-translucent="true"] [data-slot="pinned-zone"] [data-slot="sidebar-grou
 }
 .dark [data-slot="pinned-zone"][data-drop] {
 	background-color: color-mix(in srgb, var(--foreground) 3.5%, var(--sunk));
+}
+html.dark[data-sunk-floor="true"]:not([data-translucent="true"]) [data-slot="pinned-zone"][data-drop] {
+	background-color: color-mix(in srgb, var(--foreground) 8%, var(--sunk));
 }
 
 @keyframes pinned-dash-march {

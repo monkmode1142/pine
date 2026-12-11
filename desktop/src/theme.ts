@@ -94,8 +94,14 @@ function draw(root: HTMLElement = document.documentElement): void {
 		root.style.setProperty(`--${k}`, v);
 		set.push(`--${k}`);
 	}
-	root.classList.toggle("dark", (look?.kind ?? "dark") === "dark");
+	const dark = (look?.kind ?? "dark") === "dark";
+	root.classList.toggle("dark", dark);
 	root.dataset.theme = look?.id ?? "pmndre";
+	// Dark themes whose sidebar (`--sunk`) sits near pure black (e.g. GitHub Dark's #010409)
+	// have no luminance headroom below `--sunk` to recess darker; flag them for CSS wells.
+	const sunk = colors.sunk?.slice(0, 7);
+	if (dark && isHex(sunk) && luminance(sunk) < 0.005) root.dataset.sunkFloor = "true";
+	else delete root.dataset.sunkFloor;
 }
 
 /** Draws the window in a theme, or in pine's default (index.css) with none. */
