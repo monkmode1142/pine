@@ -5,6 +5,7 @@ import { Agent, Pool, setGlobalDispatcher } from "undici";
 import { AgentManager, NO_MODEL } from "./agents.ts";
 import { Boards } from "./boards.ts";
 import { loadConfig, PINE_ROOT, type PineConfig, sharedFiles } from "./config.ts";
+import { seedBundledMcp } from "./mcp-config.ts";
 import { modelOrigins } from "./models.ts";
 import { HttpServer } from "./http.ts";
 import { settleModel } from "./owner.ts";
@@ -62,7 +63,7 @@ function controlToken(cfg: PineConfig): string {
 	return token;
 }
 
-export async function startPine(opts: { home?: string; config?: PineConfig; log?: Logger; http?: boolean; logFile?: string } = {}): Promise<Pine> {
+export async function startPine(opts: { home?: string; config?: PineConfig; log?: Logger; http?: boolean; logFile?: string; seedMcp?: boolean } = {}): Promise<Pine> {
 	const cfg = opts.config ?? loadConfig(opts.home);
 	// On a Mac: where git and the like are is looked up once, outside the sandbox, so that no sandboxed call has to (`findTools`). Not waited for.
 	void findTools();
@@ -119,6 +120,15 @@ export async function startPine(opts: { home?: string; config?: PineConfig; log?
 	bus.redact = (p) => redactor.deep(p);
 	const state = new State(db, bus);
 	const kv = new Kv(db);
+	// A home from before a bundled MCP server existed (such as `computer`) gets it once on startup.
+	if (opts.seedMcp !== false) {
+		try {
+			const added = seedBundledMcp(cfg, kv);
+			if (added.length) log.info(`added bundled MCP ${added.length === 1 ? "server" : "servers"} to pine.json: ${added.join(", ")}`);
+		} catch (e) {
+			log.warn(`could not add pine's bundled MCP servers to pine.json: ${errText(e)}`);
+		}
+	}
 	// What this start has to tell the owner, beside what is told at every start until it is settled (src/notices.ts).
 	const notices = new Notices(cfg, kv);
 	if (viewNews) notices.views(viewNews);

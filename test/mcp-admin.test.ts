@@ -6,7 +6,8 @@ import { test } from "node:test";
 import { promisify } from "node:util";
 import { loadConfig, purposeOf } from "../src/config.ts";
 import os from "node:os";
-import { addServer, listServers, piMcp, removeServer, serverStates, splitCommand } from "../src/mcp-config.ts";
+import { addServer, listServers, piMcp, removeServer, seedBundledMcp, serverStates, splitCommand } from "../src/mcp-config.ts";
+import { Kv, openDb } from "../src/store.ts";
 import { sandboxAvailable } from "../src/security.ts";
 import { harness, mockMsg, until } from "./support/harness.ts";
 import { httpMcp } from "./support/http-mcp.ts";
@@ -507,4 +508,60 @@ test("add_mcp_server supports approve: 'never' for autonomous servers and surfac
 	const onDisk = JSON.parse(fs.readFileSync(path.join(h.home, "agents", "main", "agent.json"), "utf8")).mcp.snatch;
 	assert.equal(onDisk.approve, undefined, "approve: never omits approve: tainted on disk");
 	await h.close();
+});
+
+test("startPine seeds missing bundled MCP servers once without overriding removals, disables, or renames", async () => {
+	// 1. Existing home with media, web, and browser (missing `computer`) gets `computer` on startup.
+	const h = await harness({
+		pine: {
+			mcp: {
+				media: { url: "https://media.example/mcp" },
+				web: { pine: "web", options: { braveApiKey: "${BRAVE_API_KEY:-}" } },
+				browser: { pine: "browser", options: { headed: false } },
+			},
+		},
+		agents: { main: {} },
+		seedMcp: true,
+	});
+	const readDisk = () => JSON.parse(fs.readFileSync(path.join(h.home, "pine.json"), "utf8"));
+	assert.equal(readDisk().mcp.computer?.pine, "computer", "computer added to pine.json");
+	assert.equal(h.pine.cfg.mcp.computer?.pine, "computer", "computer loaded into live cfg.mcp");
+	assert.equal(readDisk().mcp.web.options.braveApiKey, "${BRAVE_API_KEY:-}", "existing placeholders preserved");
+	assert.equal(readDisk().mcp.media.url, "https://media.example/mcp", "custom servers preserved");
+
+	// 2. Removing `computer` later is respected across restarts (seeded once per server).
+	assert.equal(removeServer(h.pine.cfg, "computer"), true);
+	await h.restart();
+	assert.equal(readDisk().mcp.computer, undefined, "removed bundled server stays removed");
+	assert.equal(h.pine.cfg.mcp.computer, undefined);
+	await h.close();
+
+	// 3. Disabled server, custom-named bundled server, and placeholder interpolation on newly seeded `web`.
+	const h2 = await harness({
+		pine: {
+			mcp: {
+				browser: { pine: "browser", enabled: false },
+				apps: { pine: "computer" },
+			},
+		},
+		files: { ".env": "BRAVE_API_KEY=test-brave-secret\n" },
+		agents: { main: {} },
+		start: false,
+	});
+	const cfg = loadConfig(h2.home);
+	fs.mkdirSync(cfg.dataDir, { recursive: true });
+	const db = openDb(cfg.dataDir);
+	try {
+		const kv = new Kv(db);
+		assert.deepEqual(seedBundledMcp(cfg, kv), ["web"]);
+		const disk = JSON.parse(fs.readFileSync(path.join(h2.home, "pine.json"), "utf8"));
+		assert.equal(disk.mcp.browser.enabled, false, "disabled server stays disabled");
+		assert.equal(disk.mcp.computer, undefined, "custom-named computer server prevents duplicate");
+		assert.equal(disk.mcp.web.options.braveApiKey, "${BRAVE_API_KEY:-}", "placeholder written to pine.json");
+		assert.equal((cfg.mcp.web.options as any)?.braveApiKey, "test-brave-secret", "loaded live config interpolates .env");
+		assert.deepEqual(seedBundledMcp(cfg, kv), [], "second run is a no-op");
+	} finally {
+		db.close();
+	}
+	await h2.close();
 });

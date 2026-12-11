@@ -2,7 +2,7 @@
 
 The bundled `computer` MCP server lets an agent operate apps on the machine running pine—reading windows, pressing controls, setting text, picking menus, clicking, and typing—for apps without a CLI or web interface.
 
-Works on macOS, Windows, and Linux under X11. Unavailable under Wayland or without a display (`pine check` reports this on the agent's `apps` line). `pine init` adds `"computer": { "pine": "computer" }` to `pine.json`; remove it or set `"enabled": false` to disable.
+Works on macOS, Windows, and Linux under X11. Unavailable under Wayland or without a display (`pine check` reports this on the agent's `apps` line). `pine init` adds `"computer": { "pine": "computer" }` to `pine.json`, and existing homes receive it automatically on startup once; remove it or set `"enabled": false` to disable.
 
 ## Who gets it
 

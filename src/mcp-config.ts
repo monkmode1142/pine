@@ -2,8 +2,9 @@ import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { type McpServerConfig, mcpTaints, type PineConfig, toPiMcp } from "./config.ts";
+import { loadConfig, type McpServerConfig, mcpTaints, PINE_ROOT, type PineConfig, toPiMcp } from "./config.ts";
 import { secretName, unsetEnv } from "./env-file.ts";
+import type { Kv } from "./store.ts";
 
 /** Change a JSON configuration file in place, keeping what is not touched (including ${NAME} placeholders). */
 export function editJson(file: string, change: (json: any) => void): void {
@@ -139,6 +140,54 @@ export function removeServer(cfg: PineConfig, name: string, agentId?: string): b
 	unsetEnv(cfg.home, kept);
 	delete target[name];
 	return true;
+}
+
+const SEEDED_MCP_KEY = "seeded:mcp";
+
+/**
+ * A home from before a bundled MCP server existed (such as `computer`) gets pine's bundled set
+ * from `examples/home/pine.json`, once per server. A server the owner already has (under the same
+ * name or the same bundled `pine` kind, even with `enabled: false`) is left untouched and marked
+ * seen; a server the owner later removes stays gone because its name is already recorded in `kv`.
+ */
+export function seedBundledMcp(cfg: PineConfig, kv: Kv): string[] {
+	const target = path.join(cfg.home, "pine.json");
+	const source = path.join(PINE_ROOT, "examples", "home", "pine.json");
+	if (!fs.existsSync(target) || !fs.existsSync(source)) return [];
+	const example = JSON.parse(fs.readFileSync(source, "utf8"));
+	const bundled = Object.entries<McpServerConfig>(example?.mcp ?? {}).filter(([, s]) => Boolean(s && typeof s === "object" && typeof s.pine === "string"));
+	if (!bundled.length) return [];
+
+	const stored = kv.get<unknown>(SEEDED_MCP_KEY);
+	const seen = new Set(Array.isArray(stored) ? stored.filter((x): x is string => typeof x === "string") : []);
+	const beforeSize = seen.size;
+	const add: Array<[string, McpServerConfig]> = [];
+
+	for (const [name, entry] of bundled) {
+		if (seen.has(name)) continue;
+		seen.add(name);
+		const exists = Object.hasOwn(cfg.mcp, name) || Object.values(cfg.mcp).some((s) => s.pine === entry.pine);
+		if (!exists) add.push([name, entry]);
+	}
+
+	if (add.length) {
+		editJson(target, (json) => {
+			json.mcp ??= {};
+			for (const [name, entry] of add) {
+				if (!Object.hasOwn(json.mcp, name)) json.mcp[name] = entry;
+			}
+		});
+		let reloaded: PineConfig | undefined;
+		try {
+			reloaded = loadConfig(cfg.home);
+		} catch {
+			// keep the raw entry if this home has custom in-memory configuration
+		}
+		for (const [name, entry] of add) cfg.mcp[name] = reloaded?.mcp[name] ?? entry;
+	}
+
+	if (seen.size !== beforeSize || !Array.isArray(stored)) kv.set(SEEDED_MCP_KEY, [...seen]);
+	return add.map(([name]) => name);
 }
 
 export interface ServerInfo {

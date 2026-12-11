@@ -18,7 +18,7 @@
     },
     "computer": {
       "pine": "computer",
-      "description": "Operate the apps on this Mac: read their windows, click, type (macOS only; asks you once per app)"
+      "description": "Operate the apps on this computer: read their windows, click, type (asks you once per app)"
     }
   },
   "sources": {},

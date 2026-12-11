@@ -126,7 +126,7 @@ const write = (file: string, content: string) => {
 	fs.writeFileSync(file, content);
 };
 
-export async function harness(spec: { pine?: Record<string, unknown>; agents: Record<string, AgentSpec>; files?: Record<string, string>; model?: Record<string, unknown>; /** More models of the scripted server, beside "m". */ models?: Array<Record<string, unknown>>; mock?: any; mockOptions?: Record<string, unknown>; start?: boolean; /** Read the system's own log for what a sandbox refused (macOS). Off unless a test is about exactly that: see `begin`. */ systemLog?: boolean; /** Let pine ask at a start what this computer gives rise to (src/notices.ts). Off unless a test is about exactly that. */ notices?: boolean }): Promise<Harness> {
+export async function harness(spec: { pine?: Record<string, unknown>; agents: Record<string, AgentSpec>; files?: Record<string, string>; model?: Record<string, unknown>; /** More models of the scripted server, beside "m". */ models?: Array<Record<string, unknown>>; mock?: any; mockOptions?: Record<string, unknown>; start?: boolean; /** Read the system's own log for what a sandbox refused (macOS). Off unless a test is about exactly that: see `begin`. */ systemLog?: boolean; /** Let pine ask at a start what this computer gives rise to (src/notices.ts). Off unless a test is about exactly that. */ notices?: boolean; /** Seed bundled MCP servers from examples/home/pine.json on start. Off unless a test is about exactly that. */ seedMcp?: boolean }): Promise<Harness> {
 	const home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "pine-test-")));
 	const mock =
 		spec.mock ??
@@ -179,7 +179,7 @@ export async function harness(spec: { pine?: Record<string, unknown>; agents: Re
 	 * stand-in for them (test/access.test.ts), and the real log by the one test that asks for it.
 	 */
 	const begin = async (): Promise<Pine> => {
-		const pine = await startPine({ home, log });
+		const pine = await startPine({ home, log, seedMcp: spec.seedMcp === true });
 		if (!spec.systemLog) pine.agents.denials.stop();
 		// What pine asks at a start goes by the computer it runs on (is the browser of the web tools here?). A test's pine
 		// has nothing to ask, wherever it runs, unless the test is about exactly that.
