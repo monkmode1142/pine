@@ -32,7 +32,7 @@ During `device-reel`'s brief step, choose mode, devices, look, and theme to fit 
 
 - **Desktop:** Copy `templates/capture.ts` into `<film>/capture.ts` and adapt the seeded threads, theme, viewport/scale, and scripted beats to the brief.
   - Run Pine desktop (`desktop/scripts/preview.ts`) against a throwaway daemon home and mock model server (`baseline/tests/mock.mjs`) — never touch the contributor's real Pine home or Chrome profile.
-  - Launch **Chrome for Testing** headed and in the background (`open -g -n -a ... --args --use-mock-keychain --password-store=basic --user-data-dir=<tmp> --remote-debugging-port=<port>`), never `bringToFront()`.
+  - Launch **Chrome for Testing** directly in modern headless mode (`.../Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing --headless=new --use-mock-keychain --password-store=basic --user-data-dir=<tmp> --remote-debugging-port=<port>` on macOS; `chrome` on Linux) via `spawn()` so CDP captures render with the full browser engine at 2× DPI without opening a window, Dock icon, or stealing focus (set `PINE_REEL_HEADED=1` only when debugging a capture locally).
   - Seed realistic repositories, sidebar groups, and formatted replies (never `Echo:` or placeholder stubs).
 - **Mobile / Web / TUI:** Capture from the real client on a throwaway daemon home using the same privacy and isolation rules.
 

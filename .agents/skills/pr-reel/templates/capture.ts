@@ -31,10 +31,19 @@ const write = (file: string, content: string) => {
 	fs.writeFileSync(file, content);
 };
 
-/** Locates Chrome for Testing (PINE_REEL_CHROME env var or Playwright Chromium cache). */
+/** Resolves a macOS `.app` bundle path to its inner Chrome for Testing executable. */
+function resolveChromeBinary(p: string): string {
+	if (process.platform === "darwin" && p.endsWith(".app")) {
+		const inner = path.join(p, "Contents", "MacOS", "Google Chrome for Testing");
+		if (fs.existsSync(inner)) return inner;
+	}
+	return p;
+}
+
+/** Locates Chrome for Testing executable (PINE_REEL_CHROME env var or Playwright Chromium cache). */
 function findChromeForTesting(): string {
 	if (process.env.PINE_REEL_CHROME && fs.existsSync(process.env.PINE_REEL_CHROME)) {
-		return process.env.PINE_REEL_CHROME;
+		return resolveChromeBinary(process.env.PINE_REEL_CHROME);
 	}
 	const cacheBase =
 		process.platform === "darwin"
@@ -50,8 +59,8 @@ function findChromeForTesting(): string {
 			const candidates =
 				process.platform === "darwin"
 					? [
-							path.join(cacheBase, d, "chrome-mac-arm64", "Google Chrome for Testing.app"),
-							path.join(cacheBase, d, "chrome-mac-x64", "Google Chrome for Testing.app"),
+							path.join(cacheBase, d, "chrome-mac-arm64", "Google Chrome for Testing.app", "Contents", "MacOS", "Google Chrome for Testing"),
+							path.join(cacheBase, d, "chrome-mac-x64", "Google Chrome for Testing.app", "Contents", "MacOS", "Google Chrome for Testing"),
 						]
 					: [path.join(cacheBase, d, "chrome-linux", "chrome")];
 			for (const c of candidates) {
@@ -224,7 +233,10 @@ try {
 	});
 
 	const chrome = findChromeForTesting();
+	const headed = process.env.PINE_REEL_HEADED === "1";
 	const chromeArgs = [
+		// `--headless=new` runs the full Blink/Skia engine without opening a macOS window or stealing focus.
+		...(headed ? [] : ["--headless=new"]),
 		"--use-mock-keychain",
 		"--password-store=basic",
 		"--no-first-run",
@@ -235,11 +247,7 @@ try {
 		"--window-size=1280,860",
 		`http://localhost:${PREVIEW_PORT}/`,
 	];
-	if (process.platform === "darwin" && chrome.endsWith(".app")) {
-		execFileSync("open", ["-g", "-n", "-a", chrome, "--args", ...chromeArgs]);
-	} else {
-		browserProc = spawn(chrome, chromeArgs, { stdio: "ignore" });
-	}
+	browserProc = spawn(chrome, chromeArgs, { stdio: "ignore" });
 
 	let target: any;
 	for (let i = 0; i < 60; i++) {
