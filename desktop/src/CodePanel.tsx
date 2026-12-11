@@ -18,6 +18,8 @@ import { SideSheet } from "@/components/side-sheet";
 import { api, type Change, type GitBrief, type GitPrBrief, media, type TranscriptEntry } from "./api.ts";
 import { AgentView } from "./AgentView.tsx";
 import { Editor } from "./Editor.tsx";
+import { Markdown, type Where } from "./markdown.tsx";
+import { isMarkdownFile } from "./markdown-clean.ts";
 import { BoardTab } from "./Board.tsx";
 import { bridge } from "./bridge.ts";
 import { onMediaContextMenu } from "./media-menu.ts";
@@ -523,6 +525,8 @@ function Dir({ tab, dir, depth, tick, onLoad, rows }: { tab: Tab; dir: string; d
 	);
 }
 
+export { isMarkdownFile };
+
 /** What a file's text comes with when it is read: how large it is, and why it is not shown or not changed where it is not. */
 export type FileRead = { text?: string; size: number; binary: boolean; truncated: boolean; secret?: true; locked?: "settings" | "pine" };
 
@@ -537,6 +541,8 @@ export interface FileSource {
 	write(file: string, text: string): Promise<unknown>;
 	/** The address a picture, a video or a sound of that place is shown from. */
 	media(file: string): string;
+	/** Conversation context so relative workspace media inside rendered Markdown loads safely. */
+	where?: Where;
 	/** The folder the files lie in, on a computer that can show one in its file manager. */
 	root?: string;
 	/** Download this file when viewing a remote environment (replaces Show in Finder). */
@@ -561,6 +567,7 @@ const conversationFiles = (tab: Tab): FileSource => ({
 	read: (file) => api.file(tab.agent, tab.session, file),
 	write: (file, text) => api.writeFile(tab.agent, tab.session, file, text),
 	media: (file) => media.workspace(tab.agent, file, tab.session),
+	where: { agent: tab.agent, session: tab.session },
 	root: tab.folder ?? tab.workspace,
 	download: (file) => downloadFromView(`/agents/${encodeURIComponent(tab.agent)}/view/download`, { session: tab.session, paths: [file] }, file.slice(file.lastIndexOf("/") + 1)),
 	tick: tab.codeTick,
@@ -582,6 +589,11 @@ export function FileView({ source, at, file, close }: { source: FileSource; at: 
 	const setBase = (base?: string) => edit({ base });
 	const [saving, setSaving] = useState(false);
 	const [downloading, setDownloading] = useState(false);
+	const markdownFile = isMarkdownFile(file);
+	const [mode, setMode] = useState<"preview" | "edit">(markdownFile ? "preview" : "edit");
+	useEffect(() => {
+		setMode(markdownFile ? "preview" : "edit");
+	}, [file, markdownFile]);
 	// By its name a picture, a video or a sound, unless it turned out to be text or to hold a secret.
 	const kind = disk.data && (disk.data.secret || !disk.data.binary) ? undefined : mediaKind(file);
 	const text = disk.data?.text;
@@ -624,6 +636,8 @@ export function FileView({ source, at, file, close }: { source: FileSource; at: 
 		}
 	};
 	const shown = !kind && !disk.error && disk.data && !disk.data.binary && !disk.data.secret;
+	const currentText = dirty ? draft! : (base ?? text ?? "");
+	const previewMarkdown = Boolean(shown && markdownFile && mode === "preview");
 	return (
 		<>
 			<div className={SUB} data-slot="file-view" data-path={file}>
@@ -633,6 +647,12 @@ export function FileView({ source, at, file, close }: { source: FileSource; at: 
 				{disk.data?.truncated ? <Badge variant="secondary">too large to edit</Badge> : null}
 				{locked && shown ? <HoverTooltip><TooltipTrigger render={<Badge variant="secondary" data-locked={locked} />}>read-only</TooltipTrigger><TooltipContent>{LOCKED[locked]}</TooltipContent></HoverTooltip> : null}
 				{kind && disk.data ? <Badge variant="secondary">{size(disk.data.size)}</Badge> : null}
+				{shown && markdownFile ? (
+					<ToggleGroup aria-label="Markdown view" variant="outline" size="sm" value={[mode]} onValueChange={(v) => v[0] && setMode(v[0] as "preview" | "edit")}>
+						<ToggleGroupItem value="preview" data-mode="preview">Preview</ToggleGroupItem>
+						<ToggleGroupItem value="edit" data-mode="edit">{disk.data!.truncated || locked ? "Source" : "Edit"}</ToggleGroupItem>
+					</ToggleGroup>
+				) : null}
 				{root && local ? <HoverTooltip><TooltipTrigger render={<Button variant="ghost" size="icon-xs" onClick={() => void bridge.reveal(`${root}/${file}`)} aria-label={SHOW_IN[store.platform] ?? SHOW_IN.darwin}><ExternalLinkIcon /></Button>} /><TooltipContent>{SHOW_IN[store.platform] ?? SHOW_IN.darwin}</TooltipContent></HoverTooltip> : null}
 				{canDownload ? <HoverTooltip><TooltipTrigger render={<Button variant="ghost" size="icon-xs" data-action="download" disabled={downloading} onClick={() => void doDownload()} aria-label="Download"><DownloadIcon /></Button>} /><TooltipContent>Download</TooltipContent></HoverTooltip> : null}
 				{!shown || locked ? null : <Button variant={dirty ? "default" : "ghost"} size="xs" data-action="save" disabled={!dirty || saving} onClick={() => void save()}><SaveIcon data-icon="inline-start" />Save</Button>}
@@ -648,9 +668,17 @@ export function FileView({ source, at, file, close }: { source: FileSource; at: 
 			{/* The editor scrolls itself (CodeMirror draws only the lines in view): around it nothing scrolls. */}
 			{kind && source.fill ? (
 				<MediaFile kind={kind} src={source.media(file)} name={file} fill />
+			) : previewMarkdown ? (
+				<ScrollArea className="flex min-h-0 min-w-0 flex-1 flex-col *:data-[slot=scroll-area-viewport]:scroll-fade">
+					<ScrollContent className="flex min-h-full flex-col">
+						<article data-slot="file-markdown" className="mx-auto w-full max-w-3xl px-5 py-4 text-read select-text [&_table]:wrap-break-word [&_table_:is(a,code)]:wrap-break-word">
+							<Markdown text={currentText} where={source.where} />
+						</article>
+					</ScrollContent>
+				</ScrollArea>
 			) : shown ? (
 				<div className="flex min-h-0 flex-1 flex-col">
-					<Editor file={file} text={dirty ? draft! : (base ?? text ?? "")} readOnly={disk.data!.truncated || Boolean(locked)} scrollTop={store.scrollOf(`file:${at}:${file}`)} onScroll={(top) => store.setScroll(`file:${at}:${file}`, top)} onChange={setDraft} onSave={() => void save()} />
+					<Editor file={file} text={currentText} readOnly={disk.data!.truncated || Boolean(locked)} scrollTop={store.scrollOf(`file:${at}:${file}`)} onScroll={(top) => store.setScroll(`file:${at}:${file}`, top)} onChange={setDraft} onSave={() => void save()} />
 				</div>
 			) : (
 			<ScrollArea className="flex min-h-0 min-w-0 flex-1 flex-col *:data-[slot=scroll-area-viewport]:scroll-fade"><ScrollContent className="flex min-h-full flex-col">

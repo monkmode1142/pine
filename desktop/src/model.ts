@@ -8380,6 +8380,21 @@ export class Store extends Model {
 			}
 			return;
 		}
+		// Agent asked to open a file in the side panel's Files view (the `open_file` tool).
+		if (e.topic === "pine/file") {
+			const tab = this.tabs.find((t) => t.kind === "chat" && t.agent === p.agent && t.session === p.session);
+			if (tab && typeof p.file === "string" && p.file) {
+				this.setCodeFile(tab.key, p.file);
+				tab.codeTick++;
+				tab.touch();
+				if (tab === this.codeTab) {
+					this.setCodeView("files");
+					if (!this.shown("code")) this.open("code");
+				}
+				this.dirty.add(this);
+			}
+			return;
+		}
 		// A theme chosen in another UI, or by the main agent: the window follows.
 		// The model agents run on: whether it can answer is in what is said about each agent (modelProblem).
 		// A source, schedule or route added or taken away, by an agent, another UI or the CLI: the lists that show them ask again.

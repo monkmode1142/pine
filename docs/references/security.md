@@ -46,7 +46,7 @@ Each agent has a mode that controls both OS sandboxing and owner prompts. Runs t
 
 ### Plan mode
 
-Only calls classified as `look` run; everything else is refused without prompting. `look` includes `read`, `grep`, `find`, `ls`, read-only shell commands (no redirects, subshells, background `&`, or mutating flags like `find -delete`, `git diff --output`), web search/fetch, MCP tools with `readOnlyHint: true`, list/inspection tools (`manual`, `state_get`, `events`, `sources`, `read_source`, `schedules`, `mcp_servers`, `skills`, `models`, `agents`, `settings`, `routes`, `conversations`, `read_conversation`, `boards`, `board_read`, `extensions`, `storage`, `workspace_files` without `ask`, `cleanup` without mutating args, `remove_worktree` without `name`), `question`, `todo`, `stop_program`, unnamed conversation-board writes (`board_post`/`claim`/`done`/`answer`), `design` (except `export`), and `computer` look tools (after app/screen approval). Outside runs also obey `plan`. Plan mode is not a security boundary: shell classification is lexical, MCP `readOnlyHint` is server-declared, and the sandbox stays at the underlying mode.
+Only calls classified as `look` run; everything else is refused without prompting. `look` includes `read`, `grep`, `find`, `ls`, read-only shell commands (no redirects, subshells, background `&`, or mutating flags like `find -delete`, `git diff --output`), web search/fetch, MCP tools with `readOnlyHint: true`, list/inspection tools (`manual`, `state_get`, `events`, `sources`, `read_source`, `schedules`, `mcp_servers`, `skills`, `models`, `agents`, `settings`, `routes`, `conversations`, `read_conversation`, `boards`, `board_read`, `extensions`, `storage`, `workspace_files` without `ask`, `cleanup` without mutating args, `remove_worktree` without `name`), `question`, `todo`, `stop_program`, unnamed conversation-board writes (`board_post`/`claim`/`done`/`answer`), `design` (except `export`), `open_file`, and `computer` look tools (after app/screen approval). Outside runs also obey `plan`. Plan mode is not a security boundary: shell classification is lexical, MCP `readOnlyHint` is server-declared, and the sandbox stays at the underlying mode.
 
 ### Bypass mode, pausing, and exceptions
 
@@ -79,7 +79,7 @@ Every tool call passes through `coreExtension()` (`src/agents.ts`) and is classi
 
 | Class | Meaning | Examples |
 |---|---|---|
-| `look` | Read-only; never prompts unless on `approve` | `read`, `grep`, `find`, `ls`, read-only `bash`, `readOnlyHint` MCP, inspection tools, `question`, `todo`, `stop_program`, conversation's own board |
+| `look` | Read-only; never prompts unless on `approve` | `read`, `grep`, `find`, `ls`, read-only `bash`, `readOnlyHint` MCP, inspection tools, `question`, `todo`, `open_file`, `stop_program`, conversation's own board |
 | `local` | Mutates inside agent's own folders or opened folder | `write`/`edit` in workspace/sandboxHome/folder, sandboxed `bash` without network, `download` from reachable origin, `design` `export`, `give_files`, named-board writes, `board_remove`, `remove_worktree` with `name`, un-watched MCP/app acts |
 | `reach` | Acts beyond agent folders | Unsandboxed/networked `bash`, `write`/`edit` outside own folders, `download` needing network |
 | `send` | Sends data out or wakes another agent/conversation | `publish_event`, non-owner `send`, `approveWhenTainted` matches, `delegate`, `start_conversation`, `ask_conversation`, MCP tools with `approve: "tainted"` |

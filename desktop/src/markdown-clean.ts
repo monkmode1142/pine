@@ -29,3 +29,6 @@ export const CLEAN: Schema = {
 	clobber: [],
 	clobberPrefix: "",
 };
+
+/** Whether a file path is Markdown and can be shown rendered in the file viewer. */
+export const isMarkdownFile = (file: string): boolean => /\.(?:md|markdown|mdx)$/i.test(file);

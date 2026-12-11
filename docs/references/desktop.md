@@ -279,7 +279,7 @@ agent steps show at the top. Tabs appear in this order:
 | Tab | Contents |
 |---|---|
 | `Changes` | **Since base** (worktrees only, default: everything the branch changed since its base, committed or not), **Uncommitted** (git diff since HEAD), and **Last turn** diff with **Undo**. |
-| `Files` | Directory tree, filename/full-text search (respects `.gitignore`, skips `node_modules`), and code editor. Git-modified files are color-coded; workspace instruction files (`AGENTS.md`, `SOUL.md`, `TOOLS.md`, `MEMORY.md`) appear grey and cannot be deleted, cut, or renamed. |
+| `Files` | Directory tree, filename/full-text search (respects `.gitignore`, skips `node_modules`), rendered Markdown preview (`.md`/`.markdown`/`.mdx`, with Preview/Edit toggle), and code editor. Agents can open files directly here via `open_file`. Git-modified files are color-coded; workspace instruction files (`AGENTS.md`, `SOUL.md`, `TOOLS.md`, `MEMORY.md`) appear grey and cannot be deleted, cut, or renamed. |
 | `Terminal` | Local login shell (`$SHELL`, PowerShell on Windows) in the folder. Hidden on remote pines. |
 | `Browser` | Conversation's embedded browser (`⇧⌘B`; "The browser"). |
 | `Design` | Multi-frame HTML/image design canvas (`⇧⌘U`; [design.md](design.md)). |
@@ -296,9 +296,7 @@ agent steps show at the top. Tabs appear in this order:
 - **Remote downloads**: On remote environments and the web client, **Download…** saves a single
   file directly, or packs a folder or multi-file selection into a `.zip` archive (up to `100 MB` /
   `2,000` files). Secret files are never downloadable.
-- **Editor & Home Files**: Syntax highlighting, line numbers, `⌘F`, auto-reloads on external edits
-  (warns if unsaved). Binary files and files over 2 MB are read-only. Writes run through the
-  daemon's folder-scoped OS sandbox. **Files** (`☰ > Files`) opens `~/.pine`: editable for
+- **Editor, Markdown preview & Home Files**: Markdown files (`.md`, `.markdown`, `.mdx`) open rendered as formatted preview by default, with a **Preview / Edit** (or **Source**) toggle in the file bar. Code editor provides syntax highlighting, line numbers, `⌘F`, and auto-reloads on external edits (warns if unsaved). Binary files and files over 2 MB are read-only. Writes run through the daemon's folder-scoped OS sandbox. **Files** (`☰ > Files`) opens `~/.pine`: editable for
   workspaces, `themes`, `views`, `skills`, and instruction files; read-only for `pine.json`,
   `agent.json`, and `data/`; locked (never shown) for `.env`, `auth.json`, `models.json`, keys, and
   tokens.

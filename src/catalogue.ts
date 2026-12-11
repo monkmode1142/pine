@@ -32,7 +32,7 @@ import type { McpServerConfig } from "./config.ts";
 export const FIND_TOOLS = "find_tools";
 
 /** Tools that stay declared by themselves: what almost every conversation uses. */
-export const DECLARED = ["read", "bash", "edit", "write", "grep", "find", "ls", "delegate", "subagent", "todo", "question", "design", "manual", "download", FIND_TOOLS];
+export const DECLARED = ["read", "bash", "edit", "write", "grep", "find", "ls", "delegate", "subagent", "todo", "question", "design", "open_file", "manual", "download", FIND_TOOLS];
 /** Of pine's bundled MCP servers, those whose tools stay declared by themselves (by the `pine` name of the server). */
 export const DECLARED_SERVERS = ["web"];
 
@@ -409,6 +409,7 @@ const SHORT: Record<string, string> = {
 	todo: "Keep a short list of the steps of a task that has several. Send the whole list each time: at the start, when a step begins (in_progress, one at a time) and when one is done. Your owner sees it. An empty list clears it.",
 	question: "Ask your owner one question you cannot go on without. Offer two to six options when you can, each a short label with a line on what it means, the one you recommend first; multiSelect when several may be picked. One question per call. It returns at once: then end your turn unless you can go on without the answer, which comes as your owner's next message. Not for permission: that is asked by itself.",
 	design: 'Open, inspect, or export artboards in the Design pane (agents/<id>/designs/<workspace>/), where HTML and image frames sit on one infinite canvas. Actions: "open" (open/create workspace, focus/add file or files, optional preset), "status" (active workspace, frames, selected element HTML/styles/lines, pinned annotations), "list", "export" (format "pdf" or "png", optional workspace/file/scale), "clear_pins", "close".',
+	open_file: "Open an existing file inside the current folder (or workspace) in pine's side-panel file viewer (Markdown files open rendered as formatted preview with an Edit toggle). Call this after writing a detailed plan, design, spec, or report to a .md file so your owner can read it directly.",
 	manual: 'Search pine\'s manual: tools, event sources and types, schedules, routes, decision models, MCP servers, browser/Chrome, skills, extensions, ACP, agents, boards/swarms, design, views, cleanup, config keys, security/modes/sandbox, Pine app, TUI, mobile, web, CLI, and control API. "search": short plain-word queries; "read": part ids in full. Search first, then read the matching part.',
 };
 
@@ -503,7 +504,7 @@ export function shortTool(name: string, description: string, parameters: any): {
 }
 
 /** The order tools are declared in: see shortDeclarations. */
-const FIRST = ["read", "bash", "edit", "write", "grep", "find", "ls", "download", "manual", "question", "todo", "design", FIND_TOOLS];
+const FIRST = ["read", "bash", "edit", "write", "grep", "find", "ls", "download", "manual", "question", "todo", "design", "open_file", FIND_TOOLS];
 const LAST = ["pine_list", "pine_other", "pine_mcp", "pine_skills", "pine_extensions", "pine_sources", "pine_schedules", "pine_board", "subagent", "delegate", "pine_agents", "pine_settings", "pine_conversations"];
 
 /**

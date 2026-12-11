@@ -20,7 +20,7 @@ import { isGitRunPath, isInside, isInstructionPath, isOwn, isOwnFile, ownFileOf,
 export type ActionClass = "look" | "local" | "reach" | "send" | "tell" | "own" | "critical" | "setup";
 
 /** Tools that only look. */
-export const LOOK_TOOLS = ["read", "grep", "find", "ls", "state_get", "events", "sources", "read_source", "tool_search", "manual", "schedules", "mcp_servers", "skills", "models", "stop_program", "question", "todo", "design", "agents", "settings", "routes", "find_tools", "conversations", "read_conversation", "boards", "board_read", "extensions", "storage", "workspace_files"];
+export const LOOK_TOOLS = ["read", "grep", "find", "ls", "state_get", "events", "sources", "read_source", "tool_search", "manual", "schedules", "mcp_servers", "skills", "models", "stop_program", "question", "todo", "design", "open_file", "agents", "settings", "routes", "find_tools", "conversations", "read_conversation", "boards", "board_read", "extensions", "storage", "workspace_files"];
 /** The tools that write on a board (src/boards.ts). */
 const BOARD_WRITES = ["board_post", "board_claim", "board_done", "board_answer"];
 /** Tools that change pine's setup or ask for access. Each asks the owner where it matters, so the gate does not ask again. */

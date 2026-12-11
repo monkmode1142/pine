@@ -132,6 +132,7 @@ const SYNONYMS: string[][] = [
 	["serial", "uart", "comport", "rs232", "tty", "p1", "arduino", "esp32", "microcontroller", "dsmr", "nmea"],
 	["onvif", "camera", "ipcam", "cctv", "nvr", "surveillance"],
 	["presence", "geofence", "bonjour", "mdns", "zeroconf", "reachable"],
+	["open_file", "viewer", "markdown", "fileviewer", "sidepanel"],
 	["system", "computer", "mac", "laptop", "sleep", "wake", "lock", "unlock", "battery"],
 	["catalogue", "catalog", "family", "families", "declare", "declared", "declaration", "toolset", "grouped", "schema"],
 	["cache", "cached", "caching", "kv", "slot", "warm", "reread", "reprocess", "reprocessing", "kept", "prefix", "page", "paging"],

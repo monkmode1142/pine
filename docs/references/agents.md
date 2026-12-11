@@ -96,7 +96,7 @@ No other files (`IDENTITY.md`, `HEARTBEAT.md`, etc.) are auto-loaded. Instructio
 
 ### Tool families
 
-In owner conversations, pine groups less frequent tools into **families** to cut prompt token overhead. Standalone tools stay top-level: `read`, `bash`, `edit`, `write`, `grep`, `find`, `ls`, `download`, `delegate`, `subagent`, `todo`, `question`, `design`, `manual`, `find_tools`, plus the bundled web tools (`mcp__web__search`, `mcp__web__fetch`).
+In owner conversations, pine groups less frequent tools into **families** to cut prompt token overhead. Standalone tools stay top-level: `read`, `bash`, `edit`, `write`, `grep`, `find`, `ls`, `download`, `delegate`, `subagent`, `todo`, `question`, `design`, `open_file`, `manual`, `find_tools`, plus the bundled web tools (`mcp__web__search`, `mcp__web__fetch`).
 
 Each family takes a selector key and that action's arguments. Most families use `action`; `pine_list` uses `what` (accepting a list of names), and any family whose members already take an `action` parameter — including `browser` (because of `browser_tabs`) — uses `tool` (falling back to `call` or `which`).
 

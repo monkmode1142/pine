@@ -1403,6 +1403,19 @@ export function pineTools(manager: AgentManager, agent: AgentConfig, live: Live,
 					return ok(`Opened Design workspace "${synced.name}" (${synced.slug}) at ${wsDir}${next.activeFile ? `, focused on ${next.activeFile}` : ""}.\n${framesDesc}${warn}`);
 				},
 			}),
+			defineTool({
+				name: "open_file",
+				label: "Open file",
+				description:
+					"Open an existing file in pine's side-panel file viewer for your owner. Markdown files (.md) open rendered as formatted preview with an Edit toggle. Pass a path relative to the conversation's current folder (or workspace), or an absolute path inside it. Use this after writing a detailed plan, design doc, spec, or report to a .md file so your owner can read it beside the chat.",
+				parameters: Type.Object({
+					path: Type.String({ description: 'File path inside the current folder or workspace, e.g. "PLAN.md" or "docs/design.md"' }),
+				}),
+				execute: async (_id, p) => {
+					const rel = manager.openFile(agent.id, live.key, p.path, live.folder ?? agent.workspace);
+					return ok(`Opened ${rel} in the file viewer.`);
+				},
+			}),
 		);
 	}
 

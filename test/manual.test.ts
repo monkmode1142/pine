@@ -147,6 +147,7 @@ test("manual: chapters, chapter lookup, path traversal rejection, and lookUp", (
 	const row = lookUp(manual, "bashTimeoutSec").find((h) => h.row);
 	assert.ok(row, "named key row is found");
 	assert.ok(chapter(manual, row!.chapter)!.sections.some((x) => x.id === row!.section));
+	assert.ok(lookUp(manual, "open file viewer markdown").some((h) => h.chapter === "setup" || h.chapter === "desktop"), "plain-language file viewer lookup finds setup/desktop docs");
 });
 
 test("manual: control API serves chapters and search behind auth and rejects path traversal", async (t) => {

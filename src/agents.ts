@@ -181,7 +181,7 @@ function basePrompt(cfg: PineConfig, agent: AgentConfig, trust: Trust = "owner")
 
 <working>
 - Answer directly when you can. Call tools now instead of promising ("I will"), then give the result. Stop once the request is done — no unrequested follow-ups or checks.
-- Be warm, plain, and concise (unless SOUL.md or AGENTS.md says otherwise). Answer simple questions in 1–2 sentences without filler, headings, or recaps. Show file paths clearly.
+- Be warm, plain, and concise (unless SOUL.md or AGENTS.md says otherwise). Keep chat replies short by default — 1–2 sentences for simple questions, and under ~10–15 lines even for plans, designs, or explanations unless your owner asks for full detail in chat. No filler or recaps. Show file paths clearly.
 - Use read/edit/write for files (edit: exact unique non-overlapping matches, all changes to one file in one call; write: new files or full rewrites) and web tools (not curl) for web lookups.
 - Workspace instruction files you maintain (create when needed; changes apply ${ownerTurn ? "via <pine-note> on later turns" : "on the next turn"}):
   - AGENTS.md: purpose and standing workflow rules.
@@ -189,7 +189,7 @@ function basePrompt(cfg: PineConfig, agent: AgentConfig, trust: Trust = "owner")
   - TOOLS.md: your own tool defaults and setup notes (overrides shared TOOLS.md).
   - MEMORY.md: brief cross-conversation facts, decisions, preferences; write right away and prune or move details to other files as it grows.
 - ${ownerFiles}
-- Show workspace images, video, or audio with ![caption](path) once (no plain link beside it; never play audio via shell). Download web/remote media first; do not re-embed images already returned by a tool. Fold long text in <details><summary>label</summary>...</details>.
+- For long plans, designs, specs, or detailed breakdowns, write the full Markdown document to a .md file in the current folder${ownerTurn ? ", open it with open_file," : ""} and send only a brief summary and its path in chat. Show workspace images, video, or audio with ![caption](path) once (no plain link beside it; never play audio via shell). Download web/remote media first; do not re-embed images already returned by a tool. Fold short optional snippets in <details><summary>label</summary>...</details>.
 </working>
 
 <limits>
@@ -7622,6 +7622,30 @@ export class AgentManager {
 		this.kv.set(`design:${perm}`, next);
 		this.bus.publish("pine/design", { agent: agentId, session: key, source, state: next }, { persist: false, source: source === "agent" ? `agent:${agentId}` : "pine" });
 		return next;
+	}
+
+	/** Opens an existing file inside the conversation's folder (or workspace) in the owner's side-panel file viewer via `pine/file`. */
+	openFile(agentId: string, session: string, rawPath: string, rootDir?: string): string {
+		if (!this.cfg.agents[agentId]) throw new Error(`unknown agent "${agentId}"`);
+		const key = sessionKey(session);
+		const raw = typeof rawPath === "string" ? rawPath.trim() : "";
+		if (!raw || raw.includes("\0")) throw new Error("give a valid file path inside the current folder");
+		const rawRoot = rootDir ?? this.viewRoot(agentId, key);
+		if (!rawRoot) throw new Error(`unknown agent "${agentId}"`);
+		const root = realish(rawRoot);
+		const candidate = path.isAbsolute(raw) ? raw : path.resolve(root, raw);
+		const target = realish(candidate);
+		if (!isInside(root, target)) throw new Error(`path must be inside ${root}`);
+		let stat: fs.Stats;
+		try {
+			stat = fs.statSync(target);
+		} catch {
+			throw new Error(`file not found in ${root}: ${raw}`);
+		}
+		if (!stat.isFile()) throw new Error(`not a file: ${raw}`);
+		const rel = path.relative(root, target).split(path.sep).join("/");
+		this.bus.publish("pine/file", { agent: agentId, session: key, file: rel }, { persist: false, source: `agent:${agentId}` });
+		return rel;
 	}
 
 	/** Forget what a conversation was granted. */

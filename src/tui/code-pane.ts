@@ -203,6 +203,15 @@ export class CodePane {
 		void this.load(true);
 	}
 
+	/** Open a specific file directly in the files view (e.g. from the agent's `open_file` tool). */
+	showFile(file: string): void {
+		const s = this.state;
+		if (!s) return this.build();
+		Object.assign(s, { view: "files", scope: undefined, diff: undefined, call: undefined, task: undefined, file: { path: file } });
+		this.scroll.scrollToStart();
+		void this.load(true);
+	}
+
 	/** The conversation shown changed its folder: what was read from the old one is not shown any more. */
 	forget(target: PaneTarget): void {
 		const view = this.states.get(`${target.agent}:${target.session}`)?.view;
