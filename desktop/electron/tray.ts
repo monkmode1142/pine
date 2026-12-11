@@ -87,20 +87,17 @@ export function parseHexColor(hex: string | undefined, fallback = DEFAULT_BADGE_
 	return [parseInt(clean.slice(1, 3), 16), parseInt(clean.slice(3, 5), 16), parseInt(clean.slice(5, 7), 16)];
 }
 
-/** Whether a normalized glyph coordinate (in the 800×800 wordmark grid from `icon.mjs`) falls inside Pine's `P` mark. */
+/** Whether a normalized glyph coordinate (in the 800×800 wordmark grid from `icon.mjs`) falls inside Pine's chevron mark. */
 function inPineMark(gx: number, gy: number): boolean {
 	if (gx < 0 || gx > 800 || gy < 0 || gy > 800) return false;
-	// Bottom-center, center, middle-left squares, and top-right L-bar.
-	if (gx >= 280 && gx <= 520 && gy >= 560 && gy <= 800) return true;
-	if (gx >= 280 && gx <= 520 && gy >= 280 && gy <= 520) return true;
-	if (gx >= 0 && gx <= 240 && gy >= 280 && gy <= 520) return true;
+	// Top-right chevron of the P mark.
 	if (gx >= 280 && gx <= 800 && gy >= 0 && gy <= 240) return true;
 	if (gx >= 560 && gx <= 800 && gy >= 0 && gy <= 520) return true;
 	return false;
 }
 
 /**
- * Renders Pine's tray icon (white rounded tile with subtle border + black `P` mark, and an optional
+ * Renders Pine's tray icon (white rounded tile with subtle border + black chevron mark, and an optional
  * waiting dot in the bottom-right corner) into straight RGBA pixels using 4×4 supersampling.
  */
 export function renderTrayIconRgba(options: { size: number; badge?: boolean; badgeColor?: string }): Uint8Array {
