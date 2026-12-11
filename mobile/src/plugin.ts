@@ -9,7 +9,7 @@
 import type { PluginListenerHandle } from "@capacitor/core";
 import type { CallResult } from "../../desktop/electron/daemon.ts";
 import type { PineEvent } from "../../desktop/src/api.ts";
-import type { ServiceState } from "../../desktop/src/bridge.ts";
+import type { IncomingShare, ServiceState, ShareTarget } from "../../desktop/src/bridge.ts";
 import type { Look } from "../../desktop/src/theme.ts";
 
 /** The name the plugin is registered under, on both sides. */
@@ -175,6 +175,13 @@ export interface PinePlugin {
 	 */
 	pairNearby(options: { id: string; service: string; nonce: string }): Promise<void>;
 
+	/** Read one file staged from an incoming OS share as base64 bytes. */
+	readSharedFile(options: { id: string; fileId: string }): Promise<{ data: string }>;
+	/** Delete temporary files kept for an incoming share once staged or dismissed. */
+	clearShare(options: { id: string }): Promise<void>;
+	/** Publish recent conversations and agents as OS Direct Share shortcuts (Android; no-op on iOS). */
+	setShareTargets(options: { targets: ShareTarget[] }): Promise<void>;
+
 	/** The page's state of the connection changed (as `pine:service` on the desktop). */
 	addListener(event: "service", fn: (data: { state: ServiceState }) => void): Promise<PluginListenerHandle>;
 	/** A batch of the daemon's events, in order (as `pine:events`). */
@@ -198,4 +205,9 @@ export interface PinePlugin {
 	 * nothing can be found until the owner allows it in Settings > Pine.
 	 */
 	addListener(event: "nearby", fn: (data: { computers: { id: string; service: string; nonce: string }[]; denied?: boolean }) => void): Promise<PluginListenerHandle>;
+	/**
+	 * Content shared into Pine from another app (Android `ACTION_SEND` / `ACTION_SEND_MULTIPLE`, iOS Share Extension).
+	 * Sent with `retainUntilConsumed`, so a share that launched the app waits for the page's listener.
+	 */
+	addListener(event: "share", fn: (data: IncomingShare) => void): Promise<PluginListenerHandle>;
 }

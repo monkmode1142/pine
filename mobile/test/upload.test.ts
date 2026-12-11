@@ -108,7 +108,7 @@ test("the archive is not signed, has no team and no key, and only the export sig
 	// An archive signed automatically is signed for development first, and a runner with an empty
 	// keychain then makes a new development certificate in the team's account at every run.
 	const args = archiveArgs({ archive: "/b/App.xcarchive", derivedData: "/b/DD", short: "0.39.0", build: 39000999, bundleId: "org.example.pine" });
-	for (const a of ["archive", "-onlyUsePackageVersionsFromResolvedFile", "PRODUCT_BUNDLE_IDENTIFIER=org.example.pine", "CODE_SIGNING_ALLOWED=NO", "CODE_SIGNING_REQUIRED=NO", "CODE_SIGN_IDENTITY=", "DEVELOPMENT_TEAM=", "MARKETING_VERSION=0.39.0", "CURRENT_PROJECT_VERSION=39000999"]) {
+	for (const a of ["archive", "-onlyUsePackageVersionsFromResolvedFile", "PINE_BUNDLE_ID=org.example.pine", "CODE_SIGNING_ALLOWED=NO", "CODE_SIGNING_REQUIRED=NO", "CODE_SIGN_IDENTITY=", "DEVELOPMENT_TEAM=", "MARKETING_VERSION=0.39.0", "CURRENT_PROJECT_VERSION=39000999"]) {
 		assert.ok(args.includes(a), a);
 	}
 	assert.deepEqual(args.slice(args.indexOf("-archivePath"), args.indexOf("-archivePath") + 2), ["-archivePath", "/b/App.xcarchive"]);
@@ -137,8 +137,10 @@ test("a build App Store Connect already has is recognised in xcodebuild's output
 test("the project names no team and keeps the project's bundle id: only the signed build's command line sets them", () => {
 	const project = fs.readFileSync(path.join(import.meta.dirname, "../ios/App/App.xcodeproj/project.pbxproj"), "utf8");
 	assert.doesNotMatch(project, /DEVELOPMENT_TEAM/);
+	const bases = [...project.matchAll(/PINE_BUNDLE_ID = ([^;]+);/g)].map((m) => m[1]);
+	assert.deepEqual([...new Set(bases)], ["dev.pmndre.pine"]);
 	const ids = [...project.matchAll(/PRODUCT_BUNDLE_IDENTIFIER = ([^;]+);/g)].map((m) => m[1]);
-	assert.deepEqual([...new Set(ids)].sort(), ["dev.pmndre.pine", "dev.pmndre.pine.tests"]);
+	assert.deepEqual([...new Set(ids)].sort(), ['"$(PINE_BUNDLE_ID)"', '"$(PINE_BUNDLE_ID).share"', '"$(PINE_BUNDLE_ID).tests"']);
 });
 
 test("the export options are a property list xcodebuild reads", { skip: process.platform !== "darwin" && "plutil is macOS's" }, () => {

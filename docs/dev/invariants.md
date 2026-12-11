@@ -548,9 +548,10 @@ the same policy. The mobile bridge gives the page these things the preload does 
 only these: `local: false` in `state()` (no machine of its own), `mediaBase` (the address
 the plugin answers media at), `deviceKey` (the phone's public SSH key), `trustHostKey` (the
 owner's press on "Trust this key", for the fingerprint shown), and for pairing (below)
-`canPair` in `state()`, `pair`, `stopPairing`, `onPairLink` and `names` in the stored
-preferences. Those hand text and nothing more: `onPairLink` passes on a link the system
-opened the app with and starts nothing, `pair` is called only after the owner confirmed the
+`canPair` in `state()`, `pair`, `stopPairing`, `onPairLink`, `onShare`, `readSharedFile`,
+`clearShare`, `setShareTargets` and `names` in the stored
+preferences. Those hand text and staged share bytes and nothing more: `onPairLink` passes on a link the system
+opened the app with and starts nothing, `onShare` delivers validated share metadata (`IncomingShare`) from an Android `ACTION_SEND`/`ACTION_SEND_MULTIPLE` intent or iOS `PineShare` App Group handoff (`pine://share?id=...`) without auto-sending, `readSharedFile`/`clearShare` accept only safe ids under the app-private share cache (20 MB cap, 10 files max), `setShareTargets` publishes only short labels/ids for Android Direct Share, `pair` is called only after the owner confirmed the
 link in the page and the plugin reads it again before it uses the code, `stopPairing` ends
 the pairing that is open, and `names` are the names paired computers gave, for the page to
 show. The token and the phone's key never reach the page on any of them. A host key is

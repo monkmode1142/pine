@@ -8,8 +8,8 @@
 import type { ToolCallsMode } from "./work-runs.ts";
 import { useEffect, useRef, useSyncExternalStore } from "react";
 import { toast } from "@/components/ui/toast";
-import { type AgentDetail, type AgentInfo, api, type BackgroundJob, type BrowserState, type CompactionMeta, type Notice, type Approval, type AskedQuestion, type Conversation, type CostUse, type GitBrief, type GitPrBrief, type GitStackBrief, type GoalInfo, type RepoBranches, type SwarmInfo, type GroupList, media, type WorktreeInfo, type WorktreeMade, type WorktreeNudge, type BoardBrief, type PineEvent, type Program, type QueuedTask, type Quota, type Skill, type Stats, type Task, type Todo, type TranscriptEntry } from "./api.ts";
-import { bridge, type AppState, type ChromeLayout, type NotifyOptions, type Prefs, type ServiceState, type SidebarLayout, type Update, type WindowAppearance, type WindowAppearanceSupport, type WindowDraft, type WindowLayout, type WindowTabRef, type WindowWidths } from "./bridge.ts";
+import { type AgentDetail, type AgentInfo, api, bytesOf, type BackgroundJob, type BrowserState, type CompactionMeta, type Notice, type Approval, type AskedQuestion, type Conversation, type CostUse, type GitBrief, type GitPrBrief, type GitStackBrief, type GoalInfo, type RepoBranches, type SwarmInfo, type GroupList, media, type WorktreeInfo, type WorktreeMade, type WorktreeNudge, type BoardBrief, type PineEvent, type Program, type QueuedTask, type Quota, type Skill, type Stats, type Task, type Todo, type TranscriptEntry } from "./api.ts";
+import { bridge, orderShareAgents, type AppState, type ChromeLayout, type IncomingShare, type NotifyOptions, type Prefs, type ServiceState, type ShareTarget, type SidebarLayout, type Update, type WindowAppearance, type WindowAppearanceSupport, type WindowDraft, type WindowLayout, type WindowTabRef, type WindowWidths } from "./bridge.ts";
 import { formatApprovalNotification, formatDoneNotification, formatQuestionNotification } from "../electron/notifications.ts";
 import { cleanAppearance, isTranslucentMaterial } from "../electron/window-appearance.ts";
 import { cleanEnvSidebar, isChangesRange, isCodeView, isNonChatTab, sidebarOf, type ActiveTabRef, type ChangesRangeName, type CodeViewName, type DockItem, type EnvSidebar, type NonChatTab } from "../electron/window-layout.ts";
@@ -801,6 +801,15 @@ export class Store extends Model {
 	 */
 	pairAsk?: PairLink & { link: string };
 	/**
+	 * Content shared into Pine from another app on mobile (`onShare`), waiting for the owner to pick
+	 * an agent or conversation (`applyShare`), or to land automatically when Direct Share named one.
+	 */
+	pendingShare?: IncomingShare;
+	/** True while reading shared file bytes from the native cache into the destination composer. */
+	applyingShare = false;
+	private lastShareTargets = "";
+	private shareCache?: { id: string; bytes: Map<string, string> };
+	/**
 	 * The pairing the Add a device dialog shows (Browser access, `DevicePairing.tsx`): opened from
 	 * Settings, the menu or the Dock, or by the main process for `pine://pair`. None: the dialog is closed.
 	 */
@@ -1279,6 +1288,8 @@ export class Store extends Model {
 				const why = this.askToPair(link);
 				if (why) this.flash(why, "bad", 8000);
 			});
+		// Content shared from another app on mobile: staged into the composer after picking a target, never sent automatically.
+		bridge.onShare?.((share) => this.receiveShare(share));
 		void this.lookForUpdate();
 		if (this.local) void this.refreshLocalDaemons();
 		bridge.ready();
@@ -1724,6 +1735,143 @@ export class Store extends Model {
 	dropPair(): void {
 		this.pairAsk = undefined;
 		this.touch();
+	}
+
+	/**
+	 * Content handed in by the OS share sheet on mobile. When the workspace is already open and
+	 * Android Direct Share named a known target, stages it right away; otherwise waits for the owner
+	 * to pick a destination in `ShareDialog` (or for the connection to finish).
+	 */
+	receiveShare(share: IncomingShare): void {
+		const prev = this.pendingShare;
+		if (prev && prev.id !== share.id) {
+			this.shareCache = undefined;
+			void bridge.clearShare?.(prev.id).catch(() => {});
+		}
+		if (!share.text?.trim() && !share.files?.length) {
+			if (share.skipped?.length) this.flash(share.skipped[0], "bad", 6000);
+			void bridge.clearShare?.(share.id).catch(() => {});
+			return;
+		}
+		this.pendingShare = share;
+		this.touch();
+		this.tryDirectShare();
+	}
+
+	/** Read one staged file for the active pending share, caching bytes so preview + apply only cross the native bridge once. */
+	async readSharedFile(shareId: string, fileId: string): Promise<string | undefined> {
+		if (this.shareCache?.id === shareId) {
+			const hit = this.shareCache.bytes.get(fileId);
+			if (hit) return hit;
+		}
+		if (typeof bridge.readSharedFile !== "function") return undefined;
+		const got = await bridge.readSharedFile(shareId, fileId).catch(() => undefined);
+		if (!got?.data) return undefined;
+		if (this.pendingShare?.id === shareId) {
+			if (this.shareCache?.id !== shareId) this.shareCache = { id: shareId, bytes: new Map() };
+			this.shareCache.bytes.set(fileId, got.data);
+		}
+		return got.data;
+	}
+
+	/** If a pending share already names a known Direct Share target and the workspace is ready, apply it without prompting. */
+	private tryDirectShare(): void {
+		const share = this.pendingShare;
+		if (!share?.target || this.applyingShare) return;
+		if (this.service.status !== "ready" || !this.agents.length || !this.opened) return;
+		if (!this.agent(share.target.agent)) return;
+		void this.applyShare(share.target);
+	}
+
+	/** Stage the pending share into an existing conversation or a new draft for `dest.agent`. Never sends automatically. */
+	async applyShare(dest: { agent: string; session?: string }): Promise<void> {
+		const share = this.pendingShare;
+		if (!share || this.applyingShare) return;
+		this.applyingShare = true;
+		this.touch();
+		let tab: Tab | undefined;
+		let overflow = false;
+		let readErrors = 0;
+		try {
+			if (dest.session) {
+				await this.openTab(dest.agent, dest.session, true);
+				tab = this.tabs.find((t) => t.kind === "chat" && t.agent === dest.agent && t.session === dest.session);
+			} else {
+				tab = await this.openDraft({ agent: dest.agent, reuse: true });
+			}
+			if (!tab) return;
+			const text = share.text?.trim();
+			if (text) {
+				tab.draft = tab.draft.trim() ? `${tab.draft.replace(/\s+$/, "")}\n\n${text}` : text;
+			}
+			for (const f of share.files ?? []) {
+				if (tab.attachments.length >= 10) {
+					overflow = true;
+					break;
+				}
+				if (f.size > 20 * 1024 * 1024) continue;
+				if (tab.attachments.some((a) => a.name === f.name && a.size === f.size)) continue;
+				const data = await this.readSharedFile(share.id, f.id);
+				if (!data) {
+					readErrors++;
+					continue;
+				}
+				const item: Attachment = { name: f.name, size: f.size, data };
+				if (/^image\/(png|jpeg|gif|webp)$/.test(f.mime) && typeof URL !== "undefined" && typeof Blob !== "undefined") {
+					try {
+						item.preview = URL.createObjectURL(new Blob([bytesOf(data)], { type: f.mime }));
+					} catch {
+						// Preview is optional; the base64 attachment still sends cleanly.
+					}
+				}
+				tab.attachments.push(item);
+			}
+			tab.touchDraft();
+			this.pendingShare = undefined;
+			this.shareCache = undefined;
+			void bridge.clearShare?.(share.id).catch(() => {});
+			if (overflow) this.flash("At most 10 files per message — extra shared files were skipped.", "warn", 6000);
+			else if (readErrors) this.flash("Some shared files could not be read.", "bad", 6000);
+			else if (share.skipped?.length) this.flash(share.skipped[0], "warn", 6000);
+		} finally {
+			this.applyingShare = false;
+			this.touch();
+		}
+	}
+
+	/** Dismiss the pending share and discard any cached files on disk. */
+	dropShare(): void {
+		const share = this.pendingShare;
+		this.pendingShare = undefined;
+		this.shareCache = undefined;
+		this.applyingShare = false;
+		this.touch();
+		if (share) void bridge.clearShare?.(share.id).catch(() => {});
+	}
+
+	/** Publish recent conversations and agents as Android Direct Share shortcuts when the list changes. */
+	private syncShareTargets(): void {
+		if (typeof bridge.setShareTargets !== "function" || !this.agents.length) return;
+		const targets: ShareTarget[] = [];
+		const recent: { agent: string; session: string; last: number; label: string }[] = [];
+		for (const [agent, list] of this.conversations) {
+			if (!this.agent(agent)) continue;
+			for (const c of list) {
+				if (c.session.endsWith("~u")) continue;
+				recent.push({ agent, session: c.session, last: c.last ?? 0, label: this.titleOf(agent, c.session) });
+			}
+		}
+		recent.sort((a, b) => b.last - a.last);
+		for (const r of recent.slice(0, 4)) {
+			targets.push({ id: `conv:${r.agent}:${r.session}`, label: r.label, subtitle: r.agent, agent: r.agent, session: r.session, rank: targets.length });
+		}
+		for (const a of orderShareAgents(this.agents, this.agentInFront()).slice(0, 4)) {
+			targets.push({ id: `agent:${a.id}`, label: a.id, agent: a.id, rank: targets.length });
+		}
+		const sig = JSON.stringify(targets);
+		if (sig === this.lastShareTargets) return;
+		this.lastShareTargets = sig;
+		void bridge.setShareTargets(targets).catch(() => {});
 	}
 
 	/** Whether the open pairing can be ended from the page: under a bridge that pairs from the owner's hand. */
@@ -2208,6 +2356,7 @@ export class Store extends Model {
 		void this.refreshViews();
 		void this.refreshToolCalls();
 		this.touch();
+		this.tryDirectShare();
 		// A fresh pine whose agents cannot answer is set up first (a window opened for one conversation, or a pine past onboarding, is left as is).
 		if (this.shouldAutoOpenSetup && !initialTab && !startNoTab) await this.openSetup();
 	}
@@ -6443,6 +6592,7 @@ export class Store extends Model {
 		await Promise.all(ids.map((id) => this.refreshOneAgent(id)));
 		this.titled = true;
 		this.touch();
+		this.syncShareTargets();
 		if (this.hasGit() && Date.now() - this.gitLastAt > 3000) void this.refreshGit();
 	}
 

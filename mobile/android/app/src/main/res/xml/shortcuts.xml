@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- Direct Share targets published dynamically by PinePlugin (recent conversations and agents). -->
+    <share-target android:targetClass="dev.pmndre.pine.MainActivity">
+        <data android:mimeType="text/plain" />
+        <data android:mimeType="image/*" />
+        <data android:mimeType="*/*" />
+        <category android:name="dev.pmndre.pine.category.SHARE_TARGET" />
+    </share-target>
+</shortcuts>

@@ -185,6 +185,50 @@ export type BrowserCalls = "browserShow" | "browserFocus" | "browserPicture" | "
 /** Multi-window lifecycle and coordination calls: only the desktop app's bridge provides these. */
 export type WindowCalls = "newWindow" | "closeWindow" | "windowLayout" | "onOpenHosts" | "onPrefs" | "tabDrag" | "tabDragEnd" | "tabDrop" | "onTabDrag" | "onTabGone";
 
+/** A file handed in by the OS share sheet (Android `ACTION_SEND` / iOS Share Extension). */
+export interface SharedFile {
+	/** Opaque per-share file id used to fetch bytes via `bridge.readSharedFile`. */
+	id: string;
+	name: string;
+	mime: string;
+	size: number;
+}
+
+/** Content shared into Pine from another app on mobile. */
+export interface IncomingShare {
+	/** Opaque share id; passed to `readSharedFile` / `clearShare`. */
+	id: string;
+	text?: string;
+	files?: SharedFile[];
+	/** Pre-selected target from Android Direct Share (optional). */
+	target?: { agent: string; session?: string };
+	/** Human-readable notices for items that could not be attached (e.g. > 20 MB or > 10 files). */
+	skipped?: string[];
+}
+
+/** A Direct Share target published to the OS share sheet (Android `ShortcutManagerCompat`). */
+export interface ShareTarget {
+	/** Unique shortcut id (e.g. `conv:<agent>:<session>` or `agent:<agent>`). */
+	id: string;
+	label: string;
+	subtitle?: string;
+	agent: string;
+	session?: string;
+	/** Rank (0 = highest priority in the OS share sheet). */
+	rank: number;
+}
+
+/** Order agents for share pickers and Direct Share targets: active first, then `main`, then alphabetical. */
+export function orderShareAgents<T extends { id: string }>(agents: readonly T[], activeAgent?: string): T[] {
+	return [...agents].sort((a, b) => {
+		if (a.id === activeAgent) return -1;
+		if (b.id === activeAgent) return 1;
+		if (a.id === "main") return -1;
+		if (b.id === "main") return 1;
+		return a.id.localeCompare(b.id);
+	});
+}
+
 /**
  * The bridge as the page sees it: the preload script's, or a stand-in of the same shape (the
  * preview's, the mobile app's, the web client's).
@@ -255,6 +299,14 @@ export type PageBridge = Omit<Bridge, "state" | "mediaBase" | "termFocus" | "loc
 	stopPairing?: () => Promise<void>;
 	/** A pairing link the app was opened with (the mobile app's): starts nothing, the page asks the owner first. */
 	onPairLink?: (fn: (link: string) => void) => () => void;
+	/** Content shared into Pine from another app (the mobile app's): populates the composer after choosing a target, never sends automatically. */
+	onShare?: (fn: (share: IncomingShare) => void) => () => void;
+	/** Read one file from an incoming share by id (base64-encoded bytes). */
+	readSharedFile?: (shareId: string, fileId: string) => Promise<{ data: string }>;
+	/** Discard cached files for an incoming share once staged or cancelled. */
+	clearShare?: (shareId: string) => Promise<void>;
+	/** Publish recent conversations and agents as Direct Share targets in the OS share sheet (Android). */
+	setShareTargets?: (targets: ShareTarget[]) => Promise<void>;
 	/**
 	 * Look for computers that announce themselves on this network (ADR 0005), for as long as the page
 	 * listens: told every computer found, each time the list changes. Set by a bridge that can look (the

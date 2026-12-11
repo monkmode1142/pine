@@ -19,7 +19,7 @@ public class PinePlugin: CAPPlugin, CAPBridgedPlugin {
 	public let pluginMethods: [CAPPluginMethod] = [
 		"state", "ready", "call", "retry", "use", "addHost", "forgetHost", "loadPrefs", "savePrefs",
 		"openExternal", "share", "copy", "systemBars", "leave", "publicKey", "trustHostKey", "forgetHostKey",
-		"pair", "cancelPairing", "nearby", "pairNearby",
+		"pair", "cancelPairing", "nearby", "pairNearby", "readSharedFile", "clearShare", "setShareTargets",
 	].map { CAPPluginMethod(name: $0, returnType: CAPPluginReturnPromise) }
 
 	private(set) var pines: Pines?
@@ -44,6 +44,7 @@ public class PinePlugin: CAPPlugin, CAPBridgedPlugin {
 		let remote = Remote(key: DeviceKey(store), known: KnownHosts(store))
 		pines = Pines(remote: remote, shelf: DefaultsShelf(), page: PageOut(self))
 		browser = NearbyBrowser { [weak self] event in self?.notifyListeners("nearby", data: event) }
+		DispatchQueue.global(qos: .utility).async { IncomingShare.pruneStale() }
 		// Background keeps nothing on purpose: iOS may cut the link there. On the return the pine in
 		// use is checked (and connected again when it no longer answers) before the page has the focus.
 		let centre = NotificationCenter.default
@@ -155,8 +156,40 @@ public class PinePlugin: CAPPlugin, CAPBridgedPlugin {
 	 * app (the core's `openedLink`, mobile/cases/opened-links.json).
 	 */
 	func opened(_ url: URL) {
+		if let shareId = IncomingShare.shareId(from: url) {
+			if let payload = IncomingShare.load(id: shareId) {
+				notifyListeners("share", data: payload, retainUntilConsumed: true)
+			}
+			return
+		}
 		guard let link = openedLink(url.absoluteString) else { return }
 		notifyListeners("link", data: ["link": link], retainUntilConsumed: true)
+	}
+
+	@objc func readSharedFile(_ call: CAPPluginCall) {
+		let id = call.getString("id") ?? ""
+		let fileId = call.getString("fileId") ?? ""
+		DispatchQueue.global(qos: .userInitiated).async {
+			do {
+				let data = try IncomingShare.readFileBase64(id: id, fileId: fileId)
+				call.resolve(["data": data])
+			} catch {
+				call.reject(error.localizedDescription)
+			}
+		}
+	}
+
+	@objc func clearShare(_ call: CAPPluginCall) {
+		let id = call.getString("id") ?? ""
+		DispatchQueue.global(qos: .utility).async {
+			IncomingShare.clear(id: id)
+			call.resolve()
+		}
+	}
+
+	/** No-op on iOS (Direct Share shortcuts are Android-only). */
+	@objc func setShareTargets(_ call: CAPPluginCall) {
+		call.resolve()
 	}
 
 	@objc func ready(_ call: CAPPluginCall) { later(call) { $0.ready(); return nil } }

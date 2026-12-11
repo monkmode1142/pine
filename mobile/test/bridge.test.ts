@@ -515,3 +515,55 @@ test("pairNearby: a machine id and an https origin reach the plugin; anything el
 	for (const [id, service, nonce] of [["nope", "https://a.example", NONCE], [ID, "http://a.example", NONCE], [ID, "https://a.example/path", NONCE], [ID, "https://a.example", "short"]]) await assert.rejects(b.pairNearby!(id, service, nonce));
 	assert.equal(calls.filter(([m]) => m === "pairNearby").length, 1);
 });
+
+test("incoming share: malformed payloads and path-traversal ids are rejected before reaching the plugin", async () => {
+	const { plugin, calls, emit } = fakePlugin({
+		readSharedFile: () => ({ data: "aGk=" }),
+	});
+	const b = mobileBridge(plugin, "android");
+	const received: unknown[] = [];
+	const off = b.onShare!((share) => received.push(share));
+	await new Promise((r) => setImmediate(r));
+	emit("share", { id: "../etc", text: "nope", files: [] });
+	emit("share", { id: "s1", files: [{ id: "../passwd", name: "x", mime: "text/plain", size: 4 }] });
+	emit("share", {
+		id: "share_1",
+		text: "hello",
+		files: [
+			{ id: "f0", name: "shot.png", mime: "image/png", size: 120 },
+			{ id: "../bad", name: "bad", mime: "text/plain", size: 5 },
+			{ id: "f1", name: "", mime: "text/plain", size: 10 },
+		],
+		target: { agent: "main", session: "s1" },
+	});
+	assert.deepEqual(received, [
+		{
+			id: "share_1",
+			text: "hello",
+			files: [{ id: "f0", name: "shot.png", mime: "image/png", size: 120 }],
+			target: { agent: "main", session: "s1" },
+		},
+	]);
+	off();
+
+	assert.deepEqual(await b.readSharedFile!("share_1", "f0"), { data: "aGk=" });
+	await assert.rejects(b.readSharedFile!("../etc", "f0"));
+	await assert.rejects(b.readSharedFile!("share_1", "../passwd"));
+	await assert.rejects(b.readSharedFile!("", "f0"));
+	await b.clearShare!("share_1");
+	await b.clearShare!("../etc");
+	assert.deepEqual(
+		calls.filter(([m]) => m === "readSharedFile" || m === "clearShare"),
+		[
+			["readSharedFile", { id: "share_1", fileId: "f0" }],
+			["clearShare", { id: "share_1" }],
+		],
+	);
+
+	await b.setShareTargets!([
+		...Array.from({ length: 10 }, (_, i) => ({ id: `agent:a${i}`, label: `A${i}`, agent: `a${i}`, rank: i })),
+		{ id: "", label: "bad", agent: "x", rank: 99 },
+	]);
+	const targetCall = calls.find(([m]) => m === "setShareTargets");
+	assert.equal((targetCall?.[1] as { targets: unknown[] })?.targets.length, 8);
+});

@@ -3,13 +3,51 @@
 // the main process does. The phone has no pine of its own (`local: false`), so the page offers only
 // other machines. What only the desktop app can do refuses or does nothing, as the preview's
 // stand-in does (desktop/src/preview-bridge.ts).
-import type { AppState, PageBridge, Prefs } from "../../desktop/src/bridge.ts";
+import type { AppState, IncomingShare, PageBridge, Prefs, SharedFile, ShareTarget } from "../../desktop/src/bridge.ts";
 import { isPaired, MACHINE_ID, type NearbyFound, readPairLink } from "../../desktop/src/machines.ts";
 import { cleanLook, type Look } from "../../desktop/src/theme.ts";
 import { ORIGINS, type PagePrefs, type PinePlugin, type Platform } from "./plugin.ts";
 
 /** The nonce of a computer's announcement: 16 random bytes, base64url. */
 const NONCE = /^[A-Za-z0-9_-]{22}$/;
+/** Opaque identifier for a staged incoming share or one of its files. */
+const SHARE_ID = /^[A-Za-z0-9_-]{1,64}$/;
+
+/** Normalise and validate an incoming share payload from the native plugin. */
+function cleanShare(raw: unknown): IncomingShare | undefined {
+	if (!raw || typeof raw !== "object") return undefined;
+	const d = raw as Record<string, unknown>;
+	if (typeof d.id !== "string" || !SHARE_ID.test(d.id)) return undefined;
+	const text = typeof d.text === "string" && d.text.length > 0 ? d.text : undefined;
+	const files: SharedFile[] = [];
+	if (Array.isArray(d.files)) {
+		for (const item of d.files) {
+			if (!item || typeof item !== "object") continue;
+			const f = item as Record<string, unknown>;
+			if (typeof f.id !== "string" || !SHARE_ID.test(f.id)) continue;
+			if (typeof f.name !== "string" || !f.name) continue;
+			const mime = typeof f.mime === "string" && f.mime ? f.mime : "application/octet-stream";
+			const size = typeof f.size === "number" && Number.isFinite(f.size) && f.size >= 0 ? f.size : 0;
+			files.push({ id: f.id, name: f.name, mime, size });
+		}
+	}
+	const skipped = Array.isArray(d.skipped) ? d.skipped.filter((s): s is string => typeof s === "string" && s.length > 0) : undefined;
+	let target: IncomingShare["target"];
+	if (d.target && typeof d.target === "object") {
+		const t = d.target as Record<string, unknown>;
+		if (typeof t.agent === "string" && t.agent.length > 0) {
+			target = { agent: t.agent, ...(typeof t.session === "string" && t.session.length > 0 ? { session: t.session } : {}) };
+		}
+	}
+	if (!text && !files.length && !skipped?.length) return undefined;
+	return {
+		id: d.id,
+		...(text ? { text } : {}),
+		...(files.length ? { files } : {}),
+		...(target ? { target } : {}),
+		...(skipped?.length ? { skipped } : {}),
+	};
+}
 
 const DEFAULTS: PagePrefs = { notify: false, updates: false, keepRunning: false, questionCards: true, worktreeByDefault: true, sidebarLayout: "curved" };
 
@@ -60,7 +98,7 @@ export function mobileBridge(plugin: PinePlugin, platform: Platform): MobileBrid
 	const emit = (event: string, value: unknown) => heard.get(event)?.forEach((fn) => fn(value));
 	// `own` takes a message for the bridge itself, which the page then never hears (the back button).
 	const on =
-		(event: "service" | "events" | "connection" | "focus" | "menu" | "link" | "nearby", unwrap: (data: any) => unknown, own: (value: unknown) => boolean = () => false) =>
+		(event: "service" | "events" | "connection" | "focus" | "menu" | "link" | "nearby" | "share", unwrap: (data: any) => unknown, own: (value: unknown) => boolean = () => false) =>
 		(fn: Listener) => {
 			let set = heard.get(event);
 			if (!set) {
@@ -192,6 +230,29 @@ export function mobileBridge(plugin: PinePlugin, platform: Platform): MobileBrid
 			await plugin.pairNearby({ id, service, nonce });
 		},
 		onPairLink: on("link", (d) => (typeof d?.link === "string" ? d.link : ""), (link) => !link),
+		onShare: on("share", (d) => cleanShare(d), (share) => !share),
+		readSharedFile: async (shareId: string, fileId: string) => {
+			if (!SHARE_ID.test(shareId) || !SHARE_ID.test(fileId)) throw new Error("Invalid shared file identifier.");
+			return plugin.readSharedFile({ id: shareId, fileId });
+		},
+		clearShare: async (shareId: string) => {
+			if (!SHARE_ID.test(shareId)) return;
+			await plugin.clearShare({ id: shareId }).catch(() => {});
+		},
+		setShareTargets: async (targets: ShareTarget[]) => {
+			const clean = targets
+				.filter((t) => t && typeof t.id === "string" && t.id && typeof t.label === "string" && t.label && typeof t.agent === "string" && t.agent)
+				.slice(0, 8)
+				.map((t, i) => ({
+					id: t.id,
+					label: t.label.slice(0, 64),
+					...(t.subtitle ? { subtitle: t.subtitle.slice(0, 64) } : {}),
+					agent: t.agent,
+					...(t.session ? { session: t.session } : {}),
+					rank: i,
+				}));
+			await plugin.setShareTargets({ targets: clean }).catch(() => {});
+		},
 		deviceKey: async () => {
 			const { key } = await plugin.publicKey();
 			return { key, copy: () => plugin.copy({ text: key }), share: () => plugin.share({ title: "This phone's SSH key", text: key }) };

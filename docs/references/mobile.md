@@ -86,6 +86,17 @@ Open **Settings > Environments** (or tap **Or connect to a server over SSH**), e
 
 Switch machines at the bottom of the sidebar. If a connected pine has no model, **Onboarding** opens against that machine ([desktop.md](desktop.md#onboarding-getting-started)).
 
+## Sharing to Pine
+
+Share text, links, screenshots, images, or files from other apps directly into Pine via the system share sheet on both Android and iOS/iPadOS.
+
+| Detail | Behaviour |
+|---|---|
+| Destination picker | Sharing to Pine opens a searchable picker to route the content to the **current conversation**, a **new conversation** for any agent, or an **existing conversation** (excluding untrusted `~u` conversations) |
+| Direct Share (Android) | Recent conversations and agents are published as Android Direct Share shortcuts so you can tap a target directly in the system share sheet and skip the picker |
+| Composer staging | Shared text is appended to the draft and shared files are attached (up to **10 files**, **20 MB** each). Nothing is auto-sent — review or add instructions before sending |
+| Permissions & storage | Shared files are copied into an app-private cache (App Group container on iOS via the `PineShare` extension) and removed once attached or after **1 hour**; no extra Android or iOS permissions are requested |
+
 ## Mobile input and limits
 
 - **Enter key:** In multiline inputs on iOS and Android, `Enter` inserts a **new line** instead of sending. Tap **Send** (or press `Cmd+Enter` on iOS/iPadOS with a hardware keyboard; `Ctrl+Enter` on Android). Hardware keyboard shortcuts use `⌘` on iOS/iPadOS and `Ctrl` on Android.

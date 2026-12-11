@@ -103,6 +103,24 @@ export function inputsOf(argv: string[], env: Record<string, string | undefined>
 	return { kind: "run", channel, short, build, notes, team: team!, bundleId, key: keyPath ? { path: keyPath, ...ids } : { pem: pem!, ...ids } };
 }
 
+/**
+ * Entitlements applied ad hoc to `PineShare.appex` and `App.app` inside the unsigned archive so
+ * `xcodebuild -exportArchive` preserves the App Group capability when re-signing for distribution.
+ */
+export function archiveEntitlements(bundleId: string): string {
+	return `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>com.apple.security.application-groups</key>
+	<array>
+		<string>group.${bundleId}</string>
+	</array>
+</dict>
+</plist>
+`;
+}
+
 /** The export options: App Store Connect distribution, uploaded, signed automatically for `team`. */
 export function exportOptions(team: string): string {
 	return `<?xml version="1.0" encoding="UTF-8"?>
@@ -143,7 +161,7 @@ export function archiveArgs(o: { archive: string; derivedData: string; short: st
 		// The packages at their committed versions, as for the unsigned IPA.
 		"-onlyUsePackageVersionsFromResolvedFile",
 		"archive",
-		`PRODUCT_BUNDLE_IDENTIFIER=${o.bundleId}`,
+		`PINE_BUNDLE_ID=${o.bundleId}`,
 		"CODE_SIGNING_ALLOWED=NO",
 		"CODE_SIGNING_REQUIRED=NO",
 		"CODE_SIGN_IDENTITY=",
@@ -259,6 +277,15 @@ async function main() {
 	fs.rmSync(work, { recursive: true, force: true });
 	fs.mkdirSync(work, { recursive: true });
 	run("xcodebuild archive", "xcodebuild", archiveArgs({ archive, derivedData: path.join(work, "DerivedData"), short, build, bundleId }));
+
+	// The archive ran with CODE_SIGNING_ALLOWED=NO so no dev certificate is created on CI, which
+	// also skips embedding entitlements. Ad-hoc sign the extension then the app with their App Group
+	// entitlements so `-exportArchive` requests and preserves them when re-signing for distribution.
+	const entitlements = path.join(work, "Entitlements.plist");
+	fs.writeFileSync(entitlements, archiveEntitlements(bundleId));
+	const appBundle = path.join(archive, "Products", "Applications", "App.app");
+	run("codesign PineShare", "codesign", ["--force", "--sign", "-", "--timestamp=none", "--entitlements", entitlements, path.join(appBundle, "PlugIns", "PineShare.appex")]);
+	run("codesign App", "codesign", ["--force", "--sign", "-", "--timestamp=none", "--entitlements", entitlements, appBundle]);
 
 	const options = path.join(work, "ExportOptions.plist");
 	fs.writeFileSync(options, exportOptions(team));

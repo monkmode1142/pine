@@ -40,7 +40,8 @@ test("the iOS app: iOS 17 and later, and a sentence for the local network prompt
 	assert.deepEqual(new Set(targets), new Set(["17.0"]));
 	const plist = fs.readFileSync(path.join(import.meta.dirname, "../ios/App/App/Info.plist"), "utf8");
 	assert.match(plist, /<key>NSLocalNetworkUsageDescription<\/key>\s*<string>[^<]{20,}<\/string>/);
-	assert.match(project, /PRODUCT_BUNDLE_IDENTIFIER = dev\.pmndre\.pine;/);
+	assert.match(project, /PINE_BUNDLE_ID = dev\.pmndre\.pine;/);
+	assert.match(project, /PRODUCT_BUNDLE_IDENTIFIER = "\$\(PINE_BUNDLE_ID\)";/);
 });
 
 test("the iOS app asks for nothing but the local network (no camera: a pairing link comes by its pine: address), and takes that scheme", () => {

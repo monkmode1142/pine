@@ -13,6 +13,10 @@
 		A0B6C0DE000000000000000E /* SmokeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0B6C0DE0000000000000004 /* SmokeTests.swift */; };
 		A0B6C0DE000000000000000F /* PineCore in Frameworks */ = {isa = PBXBuildFile; productRef = A0B6C0DE0000000000000016 /* PineCore */; };
 		A0B6C0DE0000000000000031 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = A0B6C0DE0000000000000030 /* PrivacyInfo.xcprivacy */; };
+		A0B6C0DE0000000000000041 /* IncomingShare.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0B6C0DE0000000000000040 /* IncomingShare.swift */; };
+		A0B6C0DE0000000000000044 /* ShareViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0B6C0DE0000000000000043 /* ShareViewController.swift */; };
+		A0B6C0DE0000000000000048 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = A0B6C0DE0000000000000047 /* PrivacyInfo.xcprivacy */; };
+		A0B6C0DE000000000000004A /* PineShare.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = A0B6C0DE0000000000000049 /* PineShare.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		2FAD9763203C412B000D30F8 /* config.xml in Resources */ = {isa = PBXBuildFile; fileRef = 2FAD9762203C412B000D30F8 /* config.xml */; };
 		4D22ABE92AF431CB00220026 /* CapApp-SPM in Frameworks */ = {isa = PBXBuildFile; productRef = 4D22ABE82AF431CB00220026 /* CapApp-SPM */; };
 		50379B232058CBB4000EE86E /* capacitor.config.json in Resources */ = {isa = PBXBuildFile; fileRef = 50379B222058CBB4000EE86E /* capacitor.config.json */; };
@@ -32,7 +36,28 @@
 			remoteGlobalIDString = 504EC3031FED79650016851F;
 			remoteInfo = App;
 		};
+		A0B6C0DE0000000000000051 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 504EC2FC1FED79650016851F /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = A0B6C0DE000000000000004C;
+			remoteInfo = PineShare;
+		};
 /* End PBXContainerItemProxy section */
+
+/* Begin PBXCopyFilesBuildPhase section */
+		A0B6C0DE0000000000000050 /* Embed Foundation Extensions */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 13;
+			files = (
+				A0B6C0DE000000000000004A /* PineShare.appex in Embed Foundation Extensions */,
+			);
+			name = "Embed Foundation Extensions";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
 		A0B6C0DE0000000000000001 /* PinePlugin.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PinePlugin.swift; sourceTree = "<group>"; };
@@ -40,6 +65,13 @@
 		A0B6C0DE0000000000000003 /* MediaScheme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MediaScheme.swift; sourceTree = "<group>"; };
 		A0B6C0DE0000000000000004 /* SmokeTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SmokeTests.swift; sourceTree = "<group>"; };
 		A0B6C0DE0000000000000030 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; lastKnownFileType = text.xml; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
+		A0B6C0DE0000000000000040 /* IncomingShare.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = IncomingShare.swift; sourceTree = "<group>"; };
+		A0B6C0DE0000000000000042 /* App.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = App.entitlements; sourceTree = "<group>"; };
+		A0B6C0DE0000000000000043 /* ShareViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShareViewController.swift; sourceTree = "<group>"; };
+		A0B6C0DE0000000000000045 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		A0B6C0DE0000000000000046 /* PineShare.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = PineShare.entitlements; sourceTree = "<group>"; };
+		A0B6C0DE0000000000000047 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; lastKnownFileType = text.xml; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
+		A0B6C0DE0000000000000049 /* PineShare.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = PineShare.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		A0B6C0DE0000000000000005 /* AppTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = AppTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		2FAD9762203C412B000D30F8 /* config.xml */ = {isa = PBXFileReference; lastKnownFileType = text.xml; path = config.xml; sourceTree = "<group>"; };
 		50379B222058CBB4000EE86E /* capacitor.config.json */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = text.json; path = capacitor.config.json; sourceTree = "<group>"; };
@@ -71,6 +103,13 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		A0B6C0DE000000000000004E /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
@@ -79,6 +118,7 @@
 			children = (
 				958DCC722DB07C7200EA8C5F /* debug.xcconfig */,
 				504EC3061FED79650016851F /* App */,
+				A0B6C0DE000000000000004B /* PineShare */,
 				A0B6C0DE0000000000000020 /* AppTests */,
 				504EC3051FED79650016851F /* Products */,
 			);
@@ -88,6 +128,7 @@
 			isa = PBXGroup;
 			children = (
 				504EC3041FED79650016851F /* App.app */,
+				A0B6C0DE0000000000000049 /* PineShare.appex */,
 				A0B6C0DE0000000000000005 /* AppTests.xctest */,
 			);
 			name = Products;
@@ -100,6 +141,8 @@
 				A0B6C0DE0000000000000001 /* PinePlugin.swift */,
 				A0B6C0DE0000000000000002 /* PineViewController.swift */,
 				A0B6C0DE0000000000000003 /* MediaScheme.swift */,
+				A0B6C0DE0000000000000040 /* IncomingShare.swift */,
+				A0B6C0DE0000000000000042 /* App.entitlements */,
 				50379B222058CBB4000EE86E /* capacitor.config.json */,
 				504EC3071FED79650016851F /* AppDelegate.swift */,
 				504EC30B1FED79650016851F /* Main.storyboard */,
@@ -121,6 +164,17 @@
 			path = AppTests;
 			sourceTree = "<group>";
 		};
+		A0B6C0DE000000000000004B /* PineShare */ = {
+			isa = PBXGroup;
+			children = (
+				A0B6C0DE0000000000000043 /* ShareViewController.swift */,
+				A0B6C0DE0000000000000045 /* Info.plist */,
+				A0B6C0DE0000000000000046 /* PineShare.entitlements */,
+				A0B6C0DE0000000000000047 /* PrivacyInfo.xcprivacy */,
+			);
+			path = PineShare;
+			sourceTree = "<group>";
+		};
 /* End PBXGroup section */
 
 /* Begin PBXNativeTarget section */
@@ -131,10 +185,12 @@
 				504EC3001FED79650016851F /* Sources */,
 				504EC3011FED79650016851F /* Frameworks */,
 				504EC3021FED79650016851F /* Resources */,
+				A0B6C0DE0000000000000050 /* Embed Foundation Extensions */,
 			);
 			buildRules = (
 			);
 			dependencies = (
+				A0B6C0DE0000000000000052 /* PBXTargetDependency */,
 			);
 			name = App;
 			packageProductDependencies = (
@@ -163,6 +219,23 @@
 			productReference = A0B6C0DE0000000000000005 /* AppTests.xctest */;
 			productType = "com.apple.product-type.bundle.unit-test";
 		};
+		A0B6C0DE000000000000004C /* PineShare */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = A0B6C0DE0000000000000055 /* Build configuration list for PBXNativeTarget "PineShare" */;
+			buildPhases = (
+				A0B6C0DE000000000000004D /* Sources */,
+				A0B6C0DE000000000000004E /* Frameworks */,
+				A0B6C0DE000000000000004F /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = PineShare;
+			productName = PineShare;
+			productReference = A0B6C0DE0000000000000049 /* PineShare.appex */;
+			productType = "com.apple.product-type.app-extension";
+		};
 /* End PBXNativeTarget section */
 
 /* Begin PBXProject section */
@@ -180,6 +253,10 @@
 					A0B6C0DE0000000000000017 = {
 						CreatedOnToolsVersion = 27.0;
 						TestTargetID = 504EC3031FED79650016851F;
+					};
+					A0B6C0DE000000000000004C = {
+						CreatedOnToolsVersion = 27.0;
+						ProvisioningStyle = Automatic;
 					};
 				};
 			};
@@ -201,6 +278,7 @@
 			projectRoot = "";
 			targets = (
 				504EC3031FED79650016851F /* App */,
+				A0B6C0DE000000000000004C /* PineShare */,
 				A0B6C0DE0000000000000017 /* AppTests */,
 			);
 		};
@@ -228,6 +306,14 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		A0B6C0DE000000000000004F /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				A0B6C0DE0000000000000048 /* PrivacyInfo.xcprivacy in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXResourcesBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
@@ -240,6 +326,15 @@
 				A0B6C0DE000000000000000B /* PinePlugin.swift in Sources */,
 				A0B6C0DE000000000000000C /* PineViewController.swift in Sources */,
 				A0B6C0DE000000000000000D /* MediaScheme.swift in Sources */,
+				A0B6C0DE0000000000000041 /* IncomingShare.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		A0B6C0DE000000000000004D /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				A0B6C0DE0000000000000044 /* ShareViewController.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -258,6 +353,11 @@
 			isa = PBXTargetDependency;
 			target = 504EC3031FED79650016851F /* App */;
 			targetProxy = A0B6C0DE000000000000001C /* PBXContainerItemProxy */;
+		};
+		A0B6C0DE0000000000000052 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = A0B6C0DE000000000000004C /* PineShare */;
+			targetProxy = A0B6C0DE0000000000000051 /* PBXContainerItemProxy */;
 		};
 /* End PBXTargetDependency section */
 
@@ -333,6 +433,7 @@
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
 				MTL_ENABLE_DEBUG_INFO = YES;
 				ONLY_ACTIVE_ARCH = YES;
+				PINE_BUNDLE_ID = dev.pmndre.pine;
 				SDKROOT = iphoneos;
 				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
 				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
@@ -383,6 +484,7 @@
 				GCC_WARN_UNUSED_VARIABLE = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
 				MTL_ENABLE_DEBUG_INFO = NO;
+				PINE_BUNDLE_ID = dev.pmndre.pine;
 				SDKROOT = iphoneos;
 				SWIFT_COMPILATION_MODE = wholemodule;
 				SWIFT_OPTIMIZATION_LEVEL = "-O";
@@ -395,6 +497,7 @@
 			baseConfigurationReference = 958DCC722DB07C7200EA8C5F /* debug.xcconfig */;
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_ENTITLEMENTS = App/App.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
 				INFOPLIST_FILE = App/Info.plist;
@@ -405,7 +508,7 @@
 				);
 				MARKETING_VERSION = 1.0;
 				OTHER_SWIFT_FLAGS = "$(inherited) \"-D\" \"COCOAPODS\" \"-DDEBUG\"";
-				PRODUCT_BUNDLE_IDENTIFIER = dev.pmndre.pine;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(PINE_BUNDLE_ID)";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
 				SWIFT_VERSION = 5.0;
@@ -417,6 +520,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_ENTITLEMENTS = App/App.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
 				INFOPLIST_FILE = App/Info.plist;
@@ -426,7 +530,7 @@
 					"@executable_path/Frameworks",
 				);
 				MARKETING_VERSION = 1.0;
-				PRODUCT_BUNDLE_IDENTIFIER = dev.pmndre.pine;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(PINE_BUNDLE_ID)";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "";
 				SWIFT_VERSION = 5.0;
@@ -443,7 +547,7 @@
 				GENERATE_INFOPLIST_FILE = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
 				MARKETING_VERSION = 1.0;
-				PRODUCT_BUNDLE_IDENTIFIER = dev.pmndre.pine.tests;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(PINE_BUNDLE_ID).tests";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_VERSION = 5.0;
 				TARGETED_DEVICE_FAMILY = "1,2";
@@ -460,11 +564,59 @@
 				GENERATE_INFOPLIST_FILE = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
 				MARKETING_VERSION = 1.0;
-				PRODUCT_BUNDLE_IDENTIFIER = dev.pmndre.pine.tests;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(PINE_BUNDLE_ID).tests";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_VERSION = 5.0;
 				TARGETED_DEVICE_FAMILY = "1,2";
 				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/App.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/App";
+			};
+			name = Release;
+		};
+		A0B6C0DE0000000000000053 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_ENTITLEMENTS = PineShare/PineShare.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				INFOPLIST_FILE = PineShare/Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(PINE_BUNDLE_ID).share";
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		A0B6C0DE0000000000000054 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_ENTITLEMENTS = PineShare/PineShare.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				INFOPLIST_FILE = PineShare/Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(PINE_BUNDLE_ID).share";
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
 			};
 			name = Release;
 		};
@@ -494,6 +646,15 @@
 			buildConfigurations = (
 				A0B6C0DE000000000000001D /* Debug */,
 				A0B6C0DE000000000000001E /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		A0B6C0DE0000000000000055 /* Build configuration list for PBXNativeTarget "PineShare" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				A0B6C0DE0000000000000053 /* Debug */,
+				A0B6C0DE0000000000000054 /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;

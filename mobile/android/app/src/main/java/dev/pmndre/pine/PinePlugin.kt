@@ -88,6 +88,7 @@ class PinePlugin : Plugin() {
 			override fun connection(up: Boolean) = notifyListeners("connection", JSObject().put("connected", up))
 		})
 		browser = NearbyBrowser(context) { list -> notifyListeners("nearby", JSObject().put("computers", list.getJSONArray("computers"))) }
+		work.execute { IncomingShare.pruneStale(context.cacheDir) }
 		harden(bridge)
 		// Posted: Capacitor's SystemBars paints the window's own background when it loads, before this runs.
 		activity.window.decorView.post { paintBars() }
@@ -237,9 +238,39 @@ class PinePlugin : Plugin() {
 	 */
 	override fun handleOnNewIntent(intent: Intent) {
 		super.handleOnNewIntent(intent)
-		if (intent.action != Intent.ACTION_VIEW) return
-		val link = openedLink(intent.dataString) ?: return
-		notifyListeners("link", JSObject().put("link", link), true)
+		if (intent.action == Intent.ACTION_VIEW) {
+			val link = openedLink(intent.dataString) ?: return
+			notifyListeners("link", JSObject().put("link", link), true)
+			return
+		}
+		val snap = IncomingShare.snapshot(intent) ?: return
+		// Clear the launch share intent so an activity restart or history re-delivery never replays it.
+		if (intent === activity.intent) activity.intent = Intent(Intent.ACTION_MAIN)
+		work.execute {
+			val payload = IncomingShare.stage(context, snap) ?: return@execute
+			notifyListeners("share", payload, true)
+		}
+	}
+
+	@PluginMethod
+	fun readSharedFile(call: PluginCall) = later(call) {
+		val id = call.getString("id") ?: throw IllegalArgumentException("Missing share id.")
+		val fileId = call.getString("fileId") ?: throw IllegalArgumentException("Missing shared file id.")
+		JSObject().put("data", IncomingShare.readFileBase64(context.cacheDir, id, fileId))
+	}
+
+	@PluginMethod
+	fun clearShare(call: PluginCall) = later(call) {
+		val id = call.getString("id") ?: return@later null
+		IncomingShare.clear(context.cacheDir, id)
+		null
+	}
+
+	@PluginMethod
+	fun setShareTargets(call: PluginCall) = later(call) {
+		val targets = call.data.optJSONArray("targets") ?: JSONArray()
+		IncomingShare.publishTargets(context, targets)
+		null
 	}
 
 	@PluginMethod
