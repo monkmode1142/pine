@@ -173,6 +173,11 @@ test("changelog: extracts PR numbers, filters PR media safely, and formats mobil
 	assert.match(prefix, /On iPhone and iPad, install Pine with TestFlight: https:\/\/testflight\.apple\.com\/join\/ABC123/);
 	assert.match(prefix, /\[!\[v0\.79\.0 release reel\]\(https:\/\/example\.com\/reel\.webp\)\]\(https:\/\/example\.com\/reel\.mp4\)/);
 	assert.match(prefix, /### Visual highlights\n\n<p>/);
+	assert.match(prefix, /Browse \[all PR reels\]\(https:\/\/gist\.github\.com\/abernier\/eb6861675c84d555e8e55c18b2bd77dc\)\./);
+	assert.doesNotMatch(
+		formatReleaseNotesPrefix({ version: "v0.79.0", prs: [{ ...pr, media }], galleryUrl: "" }),
+		/Browse \[all PR reels\]/,
+	);
 });
 
 test("changelog: formats a full CHANGELOG.md entry and upserts versions idempotently", () => {

@@ -16,6 +16,8 @@ const TESTFLIGHT_RE = /^https:\/\/testflight\.apple\.com\/join\/[A-Za-z0-9]+$/;
 const PR_REEL_OPEN = /<!--\s*pr-reel\s*-->/i;
 const PR_REEL_CLOSE = /<!--\s*\/pr-reel\s*-->/i;
 
+export const REELS_GALLERY_URL = "https://gist.github.com/abernier/eb6861675c84d555e8e55c18b2bd77dc";
+
 function escapeAttr(value) {
 	return String(value)
 		.replace(/&/g, "&amp;")
@@ -222,10 +224,10 @@ export function formatReel(reel, version) {
 /**
  * Builds the `--notes` prefix passed to `gh release create ... --generate-notes` in release.mjs.
  * Returns an empty string when there is no TestFlight link, no reel, and no PR media.
- * @param {{ version?: string; testflightLink?: string; reel?: ReelSpec; prs?: PrEntry[] }} [opts]
+ * @param {{ version?: string; testflightLink?: string; reel?: ReelSpec; prs?: PrEntry[]; galleryUrl?: string }} [opts]
  * @returns {string}
  */
-export function formatReleaseNotesPrefix({ version, testflightLink, reel, prs = [] } = {}) {
+export function formatReleaseNotesPrefix({ version, testflightLink, reel, prs = [], galleryUrl = REELS_GALLERY_URL } = {}) {
 	const blocks = [];
 	const link = testflightLink?.trim();
 	if (link && TESTFLIGHT_RE.test(link)) {
@@ -234,7 +236,10 @@ export function formatReleaseNotesPrefix({ version, testflightLink, reel, prs = 
 	const reelMd = formatReel(reel, version);
 	if (reelMd) blocks.push(reelMd);
 	const gallery = formatGallery(prs);
-	if (gallery) blocks.push(`### Visual highlights\n\n${gallery}`);
+	if (gallery) {
+		const moreLink = galleryUrl && /^https:\/\//i.test(galleryUrl) ? `\n\nBrowse [all PR reels](${galleryUrl}).` : "";
+		blocks.push(`### Visual highlights\n\n${gallery}${moreLink}`);
+	}
 	return blocks.length > 0 ? `${blocks.join("\n\n")}\n` : "";
 }
 
