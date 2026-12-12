@@ -3,12 +3,17 @@
 // Works across ANY creative parameter (look, device, brand, formFactor, theme, polarity,
 // mode, camera, lighting, surface, backdrop, or any custom key recorded in history).
 //
+// Studio backdrop parameters (look, surface, lighting, backdrop) are scoped PER RELEASE
+// when --release <vX.Y.Z> (or candidate.release) is provided:
+//   - Within the same release: all reels MUST reuse the same studio backdrop for visual homogeneity.
+//   - Across releases: the backdrop MUST change between releases, with cooldown measured in releases.
+//
 // Usage:
-//   node check-variety.mjs --history <state-or-perf.json> [--history <file2>] --show
-//   node check-variety.mjs --history <state-or-perf.json> --candidate '{"mode":"3d","look":"...","device":"...","theme":"..."}'
+//   node check-variety.mjs --history <state-or-perf.json> [--history <file2>] [--release v0.90.0] --show
+//   node check-variety.mjs --history <state-or-perf.json> --release v0.90.0 --candidate '{"mode":"3d","look":"...","device":"...","theme":"..."}'
 //   node check-variety.mjs --history <state-or-perf.json> --candidate-file brief.json
 //
-// Exits 0 when valid (or --show), 1 when any parameter violates its cooldown.
+// Exits 0 when valid (or --show), 1 when any parameter violates its cooldown or release lock.
 import fs from "node:fs";
 import { pathToFileURL } from "node:url";
 import { MODELS } from "./ensure-model.mjs";
@@ -24,8 +29,14 @@ const META_KEYS = new Set([
 	"postedAt",
 	"url",
 	"gist",
+	"gistId",
+	"gistRev",
+	"gistUrl",
 	"mp4",
+	"mp4Url",
 	"gif",
+	"gifUrl",
+	"engine",
 	"posts",
 	"metrics",
 	"notes",
@@ -41,11 +52,18 @@ const META_KEYS = new Set([
 	"id",
 ]);
 
-// Default cooldown windows (in number of prior reels).
-// Any parameter NOT listed here automatically gets DEFAULT_COOLDOWN.
+// Parameters locked within a release and rotated/cooled down per release (when --release is set).
+const DEFAULT_RELEASE_SCOPED_PARAMS = new Set(["look", "surface", "lighting", "backdrop"]);
+
+// Default cooldown windows:
+// - For release-scoped studio keys (when --release is set): measured in number of prior RELEASES.
+// - For per-reel keys (device, theme, brand, formFactor, cameraMove, etc.): measured in prior REELS.
 const DEFAULT_COOLDOWN = 3;
 const DEFAULT_COOLDOWNS = {
 	look: 6,
+	surface: 3,
+	lighting: 3,
+	backdrop: 3,
 	device: 4,
 	theme: 4,
 	brand: 2,
@@ -55,14 +73,49 @@ const DEFAULT_COOLDOWNS = {
 
 // Low-cardinality parameters use max consecutive streak instead of a long value ban.
 const STREAK_LIMITS = {
-	polarity: { default: 2 },
+	// Dark themes are preferred by default; only cap consecutive light themes.
+	polarity: { light: 2, dark: Infinity, default: 2 },
 	// Never run two 2D reels back-to-back, but never force a multi-pane 3D showcase into 2D.
 	mode: { "2d": 1, "3d": Infinity, default: 2 },
 };
 
 const LIGHT_THEME_RE = /(light|latte|dawn|day|paper|snow|ivory|cream|solarized-light)/i;
+const SEMVER_RE = /^v?(\d+)\.(\d+)\.(\d+)(?:[-+].*)?$/i;
 
 const norm = (v) => String(v).trim().toLowerCase();
+
+function parseSemver(rel) {
+	const m = SEMVER_RE.exec(String(rel ?? "").trim());
+	if (!m) return null;
+	return [Number(m[1]), Number(m[2]), Number(m[3])];
+}
+
+function compareReleaseOrder(a, b) {
+	const sa = parseSemver(a.release);
+	const sb = parseSemver(b.release);
+	if (sa && sb) {
+		for (let i = 0; i < 3; i++) {
+			if (sa[i] !== sb[i]) return sa[i] - sb[i];
+		}
+		return a.order - b.order;
+	}
+	if (sa && !sb) return 1;
+	if (!sa && sb) return -1;
+	return a.order - b.order;
+}
+
+function attachRelease(target, release) {
+	if (!release) return target;
+	const clean = String(release).trim();
+	if (!clean) return target;
+	Object.defineProperty(target, "_release", {
+		value: clean,
+		writable: true,
+		enumerable: false,
+		configurable: true,
+	});
+	return target;
+}
 
 /** Extracts a flat creative-parameter map from a history or candidate record. */
 export function extractParams(raw) {
@@ -70,7 +123,7 @@ export function extractParams(raw) {
 	const src = raw.style && typeof raw.style === "object" ? { ...raw, ...raw.style } : raw;
 	const params = {};
 	for (const [key, val] of Object.entries(src)) {
-		if (META_KEYS.has(key)) continue;
+		if (key.startsWith("_") || META_KEYS.has(key)) continue;
 		if (val === null || val === undefined || val === "") continue;
 		if (typeof val === "object") continue;
 		const s = String(val).trim();
@@ -89,10 +142,12 @@ export function extractParams(raw) {
 	if (params.theme && !params.polarity) {
 		params.polarity = LIGHT_THEME_RE.test(params.theme) ? "light" : "dark";
 	}
+	const rel = src.release ?? raw.release;
+	if (rel) attachRelease(params, rel);
 	return params;
 }
 
-/** Loads history entries (oldest -> newest) from state, performance DB, or plain array. */
+/** Loads history entries from state, performance DB, or plain array. */
 export function loadHistory(paths) {
 	const entries = [];
 	const seenByPr = new Map();
@@ -108,24 +163,49 @@ export function loadHistory(paths) {
 					: [];
 		for (const item of list) {
 			if (!item || typeof item !== "object") continue;
+			const extracted = extractParams(item);
 			const prKey = item.pr != null ? String(item.pr) : null;
 			if (prKey && seenByPr.has(prKey)) {
 				// Merge extra params from secondary file without duplicating the slot.
 				const idx = seenByPr.get(prKey);
-				entries[idx] = { ...entries[idx], ...extractParams(item) };
+				const prevRel = entries[idx]._release;
+				entries[idx] = { ...entries[idx], ...extracted };
+				attachRelease(entries[idx], extracted._release ?? prevRel);
 			} else {
 				if (prKey) seenByPr.set(prKey, entries.length);
-				entries.push(extractParams(item));
+				entries.push(extracted);
 			}
 		}
 	}
 	return entries;
 }
 
-/** Evaluates cooldowns & streaks generically across every parameter key. */
+/** Groups prior history values of `key` by release (oldest release -> newest release). */
+function groupValuesByRelease(history, key, excludeRelease = null) {
+	const byRel = new Map();
+	let order = 0;
+	for (const entry of history) {
+		const val = entry[key];
+		if (val === undefined) continue;
+		const rel = entry._release;
+		if (excludeRelease && rel && norm(rel) === norm(excludeRelease)) continue;
+		const relKey = rel ? `rel:${norm(rel)}` : `slot:${order}`;
+		let bucket = byRel.get(relKey);
+		if (!bucket) {
+			bucket = { release: rel ?? null, order: order++, values: new Map() };
+			byRel.set(relKey, bucket);
+		}
+		bucket.values.set(norm(val), val);
+	}
+	return [...byRel.values()].sort(compareReleaseOrder);
+}
+
+/** Evaluates cooldowns, streaks, and per-release studio locks generically across every parameter key. */
 export function evaluateVariety(history, candidate = null, overrides = {}) {
 	const cooldowns = { ...DEFAULT_COOLDOWNS, ...overrides.cooldowns };
 	const defaultCooldown = overrides.defaultCooldown ?? DEFAULT_COOLDOWN;
+	const releaseScoped = new Set(overrides.releaseScopedParams ?? DEFAULT_RELEASE_SCOPED_PARAMS);
+	const targetRelease = overrides.release ?? candidate?._release ?? null;
 
 	const allKeys = new Set();
 	for (const entry of history) {
@@ -136,9 +216,40 @@ export function evaluateVariety(history, candidate = null, overrides = {}) {
 	}
 
 	const blockedByParam = {};
+	const blockedByReleaseParam = {};
+	const lockedByRelease = {};
 	const streakByParam = {};
 
 	for (const key of [...allKeys].sort()) {
+		// Release-scoped studio/backdrop parameters when a target release is specified.
+		if (targetRelease && releaseScoped.has(key)) {
+			const sameReleaseVals = history
+				.filter((h) => h._release && norm(h._release) === norm(targetRelease) && h[key] !== undefined)
+				.map((h) => h[key]);
+			if (sameReleaseVals.length > 0) {
+				lockedByRelease[key] = sameReleaseVals[0];
+				continue;
+			}
+			const windowSize = cooldowns[key] ?? defaultCooldown;
+			if (windowSize <= 0) continue;
+			const priorReleases = groupValuesByRelease(history, key, targetRelease);
+			const recentReleases = priorReleases.slice(-windowSize);
+			const seen = new Map();
+			for (const bucket of recentReleases) {
+				for (const [nk, origVal] of bucket.values.entries()) {
+					seen.set(nk, origVal);
+				}
+			}
+			if (seen.size > 0) {
+				blockedByParam[key] = [...seen.values()];
+				blockedByReleaseParam[key] = {
+					cooldownReleases: windowSize,
+					values: [...seen.values()],
+				};
+			}
+			continue;
+		}
+
 		const values = history.map((h) => h[key]).filter((v) => v !== undefined);
 		if (values.length === 0) continue;
 
@@ -174,6 +285,47 @@ export function evaluateVariety(history, candidate = null, overrides = {}) {
 	if (candidate) {
 		for (const [key, val] of Object.entries(candidate)) {
 			const nVal = norm(val);
+
+			// Release-scoped studio/backdrop enforcement
+			if (targetRelease && releaseScoped.has(key)) {
+				if (key in lockedByRelease) {
+					const required = lockedByRelease[key];
+					if (nVal !== norm(required)) {
+						violations.push({
+							param: key,
+							value: val,
+							rule: `locked for release ${targetRelease}`,
+							required,
+							reason: `release ${targetRelease} already uses ${key} "${required}"; reuse it across all reels in this release for visual homogeneity`,
+						});
+					}
+					continue;
+				}
+				const windowSize = cooldowns[key] ?? defaultCooldown;
+				if (windowSize <= 0) continue;
+				const recentReleases = groupValuesByRelease(history, key, targetRelease).slice(-windowSize);
+				let matchIdx = -1;
+				for (let i = recentReleases.length - 1; i >= 0; i--) {
+					if (recentReleases[i].values.has(nVal)) {
+						matchIdx = i;
+						break;
+					}
+				}
+				if (matchIdx !== -1) {
+					const releasesAgo = recentReleases.length - matchIdx;
+					const waitMore = windowSize - releasesAgo + 1;
+					const relLabel = recentReleases[matchIdx].release ? ` (${recentReleases[matchIdx].release})` : "";
+					violations.push({
+						param: key,
+						value: val,
+						rule: `cooldown ${windowSize} release(s)`,
+						releasesAgo,
+						reason: `"${val}" was used ${releasesAgo} release(s) ago${relLabel} (cooldown ${windowSize} releases; wait ${waitMore} more or pick a fresh backdrop for ${targetRelease})`,
+					});
+				}
+				continue;
+			}
+
 			if (key in STREAK_LIMITS) {
 				const info = streakByParam[key];
 				if (info && norm(info.last) === nVal && info.streak >= info.maxStreak) {
@@ -213,8 +365,11 @@ export function evaluateVariety(history, candidate = null, overrides = {}) {
 	return {
 		ok: violations.length === 0,
 		historyCount: history.length,
+		targetRelease,
 		defaultCooldown,
+		lockedByRelease,
 		blockedByParam,
+		blockedByReleaseParam,
 		streakByParam,
 		violations,
 	};
@@ -224,30 +379,38 @@ function parseCli(argv) {
 	const historyPaths = [];
 	let candidateJson = null;
 	let candidateFile = null;
+	let release = null;
 	let show = false;
 	let defaultCooldown = DEFAULT_COOLDOWN;
 	let cooldowns = {};
+	let releaseScopedParams = null;
 
 	for (let i = 0; i < argv.length; i++) {
 		const a = argv[i];
 		if (a === "--history" && argv[i + 1]) historyPaths.push(argv[++i]);
 		else if (a === "--candidate" && argv[i + 1]) candidateJson = argv[++i];
 		else if (a === "--candidate-file" && argv[i + 1]) candidateFile = argv[++i];
+		else if (a === "--release" && argv[i + 1]) release = argv[++i];
 		else if (a === "--cooldowns" && argv[i + 1]) cooldowns = JSON.parse(argv[++i]);
 		else if (a === "--default-cooldown" && argv[i + 1]) defaultCooldown = Number(argv[++i]);
-		else if (a === "--show") show = true;
+		else if (a === "--release-params" && argv[i + 1]) {
+			releaseScopedParams = argv[++i]
+				.split(",")
+				.map((s) => s.trim())
+				.filter(Boolean);
+		} else if (a === "--show") show = true;
 		else if (a === "--help" || a === "-h") {
 			console.log(
 				"Usage:\n" +
-					"  node check-variety.mjs --history <file.json> [--history <file2.json>] --show\n" +
-					"  node check-variety.mjs --history <file.json> --candidate '<json>'\n" +
+					"  node check-variety.mjs --history <file.json> [--history <file2.json>] [--release v0.90.0] --show\n" +
+					"  node check-variety.mjs --history <file.json> --release v0.90.0 --candidate '<json>'\n" +
 					"  node check-variety.mjs --history <file.json> --candidate-file <brief.json>\n" +
-					"Optional: --cooldowns '{\"look\":6,\"camera\":3}' --default-cooldown 3",
+					"Optional: --cooldowns '{\"look\":6,\"camera\":3}' --default-cooldown 3 --release-params look,surface,lighting,backdrop",
 			);
 			process.exit(0);
 		}
 	}
-	return { historyPaths, candidateJson, candidateFile, show, defaultCooldown, cooldowns };
+	return { historyPaths, candidateJson, candidateFile, release, show, defaultCooldown, cooldowns, releaseScopedParams };
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
@@ -264,8 +427,10 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
 		candidate = extractParams(JSON.parse(fs.readFileSync(opts.candidateFile, "utf8")));
 	}
 	const result = evaluateVariety(history, candidate, {
+		release: opts.release,
 		cooldowns: opts.cooldowns,
 		defaultCooldown: opts.defaultCooldown,
+		releaseScopedParams: opts.releaseScopedParams ?? undefined,
 	});
 	console.log(JSON.stringify(result, null, 2));
 	if (!opts.show && candidate && !result.ok) process.exit(1);
