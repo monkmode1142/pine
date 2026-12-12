@@ -222,14 +222,21 @@ below the input before sending. Closing an unsent draft leaves no empty session 
 
 ### Question cards and approvals
 
-- **Question cards**: Open `question` calls render in a collapsible card above the input (capped in
-  height so the conversation stays visible on short windows; digits, arrows, Space, `↩` pick when
-  input is empty; multi-question paging with Next/Previous/Skip; fold with the corner chevron into
-  a compact summary bar showing the question, count/topic, and choices, or turn cards off in
-  Settings > General). Typing in the input answers in your own words.
-- **Grouped approvals**: Concurrent approvals in one conversation combine into one dialog (**N
-  approvals needed**) with `critical`, `after outside content`, and `for this conversation` badges,
-  **Allow all** (`a`, 0.5 s guard after new rows arrive), **Deny all** (`d`), and per-row controls.
+- **Inline approval and question rail**: Approvals, secret/token inputs, sign-in choices, and open
+  `question` calls share one collapsible rail above the composer rather than opening blocking modal
+  dialogs. When a single item is waiting, it renders as a standalone collapsible card; when two or
+  more wait together, each appears as a compact row in an accordion rail with one row expanded at a
+  time, capped at three visible rows (`+N more waiting` expands the rest) and a **Hide all**
+  collapse into a one-line summary bar. Settling one item expands the next automatically, and
+  collapsing or switching rows keeps drafted questionnaire answers intact. Single-key shortcuts
+  (`a`/`y`, `s`, `p`, `d`/`n`) work on plain approvals while the composer is empty or unfocused, and
+  expanded secret inputs save directly to `~/.pine/.env` while blocking pastes into the composer
+  below. Question cards can still be turned off in Settings > General, and typing in the composer
+  always answers in your own words.
+- **Cross-tab alerts and notifications**: Waiting items in another conversation show a non-blocking
+  banner above the rail with a **Go there** button (even while the current tab is busy or on
+  Settings/Events/Manual), alongside sidebar `!` badges and native OS notifications when Pine is
+  unfocused.
 
 ### Rich media, Mermaid, and image lightbox
 

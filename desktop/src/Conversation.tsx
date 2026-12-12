@@ -20,13 +20,12 @@ import { Bubble, BubbleContent } from "@/components/ui/bubble";
 import { Breadcrumb, BreadcrumbItem, BreadcrumbLink, BreadcrumbList, BreadcrumbPage, BreadcrumbSeparator } from "@/components/ui/breadcrumb";
 import { Button } from "@/components/ui/button";
 import { Printed } from "@/components/printed";
-import { ApprovalSections } from "./ApprovalDialog.tsx";
 import { approvalHeadline } from "./approval-view.ts";
+import { ComposerDock, CrossTabWaitingBar } from "./ComposerDock.tsx";
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
-import { Card, CardContent, CardFooter, CardHeader, CardTitle } from "@/components/ui/card";
 import { HoverCard, HoverCardContent, HoverCardTrigger } from "@/components/ui/hover-card";
 import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput, InputGroupText } from "@/components/ui/input-group";
-import { AnsweredQuestions, AskedInFull, AskedLines, COMPOSER_QUESTION_CARD_SCROLL, ComposerCardSlot, FoldedQuestionBar, QuestionCard, QuestionCardHost, questionNumbers, QuestionsCard, QuestionTrace } from "@/components/question-card";
+import { AnsweredQuestions, AskedInFull, AskedLines, ComposerCardSlot, QuestionCardHost, questionNumbers, QuestionTrace } from "@/components/question-card";
 import { parseQuestionAnswer } from "./questions.ts";
 import { WorktreeNudgeBar } from "@/components/worktree-nudge";
 import { Kbd } from "@/components/ui/kbd";
@@ -35,8 +34,6 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { Message, MessageContent, MessageFooter, MessageHeader } from "@/components/ui/message";
 import { ChatScrollArea, ChatScrollButton, ChatScrollContent, ChatScrollItem, ChatScrollProvider, ChatScrollViewport, useChatScroll } from "@/components/chat-scroll";
 import { Progress, ProgressLabel, ProgressValue } from "@/components/ui/progress";
-import { ScrollContent } from "@/components/scroll-content";
-import { ScrollArea } from "@/components/ui/scroll-area";
 import { Separator } from "@/components/ui/separator";
 import { HoverTooltip } from "@/components/hover-tooltip";
 import { SwirlMarker } from "@/components/swirl-marker";
@@ -600,10 +597,9 @@ export function Entry({ entry, agent }: { entry: TranscriptEntry; agent: string 
 }
 
 /**
- * A request of the agent's, in the conversation (Confirmation): while it is open, an Item with
- * what it wants and why and its buttons; once answered, a line again. What needs typing (a secret)
- * opens the dialog. A sign-in's choice (`isPick`) is not drawn here while it is open: its card is above the composer
- * (`ComposerChoice`), and it folds into a line here once answered.
+ * An approval or sign-in choice in the conversation transcript. While open, interactive approval/secret/choice
+ * controls live in the bottom inline composer rail (`ComposerDock`), so the transcript shows only a calm
+ * 1-line trace (or nothing for `isPick`). Once settled, it renders the settled `Trace` / `QuestionTrace`.
  */
 function ApprovalCard({ item }: { item: Extract<Item, { t: "approval" }> }) {
 	const { req, state } = item;
@@ -628,42 +624,22 @@ function ApprovalCard({ item }: { item: Extract<Item, { t: "approval" }> }) {
 		);
 	}
 	if (question) return null;
+	const headline = approvalHeadline(req);
+	const what = [typed ? "Waiting for secret" : "Waiting for approval", req.tool, oneLine(headline)].filter(Boolean).join(" · ");
 	return (
-		<div data-item="approval" data-state={state}>
-			<Card size="sm" className="min-w-0 gap-0 py-0 select-text">
-				<CardHeader className="py-3">
-					<CardTitle className="flex flex-wrap items-center gap-2">
-						<TriangleAlertIcon className="size-4 shrink-0 text-warn" />
-						<span>Approval needed</span>
-						<Badge variant="secondary">{req.tool}</Badge>
-						{req.critical ? <Badge variant="destructive" data-mark="critical">critical</Badge> : null}
-						{req.tainted ? <Badge variant="destructive" data-mark="tainted">after outside content</Badge> : null}
-					</CardTitle>
-				</CardHeader>
-				<Separator />
-				<ApprovalSections req={req} flushBottom={false} />
-				{req.why ? (
-					<>
-						<Separator />
-						<CardContent className="py-3 text-muted-foreground">{req.why}</CardContent>
-					</>
-				) : null}
-				<CardFooter className="justify-end gap-2">
-					{typed ? (
-						<>
-							<Button size="sm" variant="outline" data-action="deny" onClick={() => void store.decide(req.id, false)}>Deny</Button>
-							<Button size="sm" data-action="decide" onClick={() => store.ask(req.id)}>Decide…</Button>
-						</>
-					) : (
-						<>
-							<Button size="sm" variant="outline" data-action="deny" onClick={() => void store.decide(req.id, false)}>Deny</Button>
-							{req.remember ? <Button size="sm" variant="outline" data-action="always" onClick={() => void store.decide(req.id, true, true)}>Always here</Button> : null}
-							<Button size="sm" data-action="allow" onClick={() => void store.decide(req.id, true)}>{req.holds ? "Allow" : "Allow once"}</Button>
-						</>
-					)}
-				</CardFooter>
-			</Card>
-		</div>
+		<Trace data-item="approval" data-state={state}>
+			<TraceLine>
+				<TraceIcon className="text-warn">
+					<TriangleAlertIcon />
+				</TraceIcon>
+				<TraceTitle className="select-text" title={headline}>
+					{what}
+				</TraceTitle>
+				<Button variant="ghost" size="xs" data-action="review" onClick={() => store.ask(req.id)}>
+					Review
+				</Button>
+			</TraceLine>
+		</Trace>
 	);
 }
 
@@ -808,132 +784,6 @@ function LiveQuestions({ item, tab }: { item: Extract<Item, { t: "questions" }>;
 			{answered.length > 0 && <AnsweredQuestions data-item="questions" data-state="closed" {...quote} questions={answered} numbers={questionNumbers(item.asked, answered)} from={`${item.agent} asks`} />}
 			{state === "folded" ? <AskedInFull data-item="questions" data-state={state} {...quote} questions={asking} numbers={questionNumbers(item.asked, asking)} from={`${item.agent} asks`} /> : lines(asking, state)}
 		</>
-	);
-}
-
-/**
- * Whether the keyboard is free for a card that comes: nothing has it, or the composer has it with
- * nothing typed. A card takes it only then, so that it never takes what the owner is typing.
- */
-function keyboardFree(): boolean {
-	const field = document.activeElement;
-	return !field || field === document.body || (field instanceof HTMLTextAreaElement && Boolean(field.closest("[data-slot=composer]")) && !field.value.trim());
-}
-
-/**
- * The open questions of a conversation's latest turn, as a collapsible card docked above its
- * composer: never drowned out by prose written after the `question` call, and capped in height so
- * the chat stays visible on short windows. What the card sends is the owner's message, as typed.
- */
-function ComposerQuestions({ tab }: { tab: Tab }) {
-	const item = store.shownQuestions(tab);
-	if (!item) return null;
-	const questions = item.asked.filter(Boolean);
-	// Numbered by the turn's whole record, as the thread numbers them: some may be answered already.
-	const turn = tab.items.findLast((it) => it.t === "questions" && it.task === item.task);
-	const draft = tab.questionDraft?.task === item.task ? tab.questionDraft : undefined;
-	const start = draft && draft.item >= 0 && draft.item < questions.length ? draft.item : 0;
-	return (
-		<Card size="sm" data-slot="composer-question" className="min-h-0">
-			<ScrollArea className={COMPOSER_QUESTION_CARD_SCROLL}>
-				<ScrollContent>
-					<CardContent>
-						<QuestionsCard
-							key={`${item.task}:${draft?.nonce ?? 0}`}
-							questions={questions}
-							numbers={questionNumbers(turn?.t === "questions" ? turn.asked : item.asked, questions)}
-							from={`${item.agent} asks`}
-							outside={store.taints.has(`${tab.agent}:${tab.session}`)}
-							autoFocus={(draft?.focusCard !== undefined ? draft.focusCard : keyboardFree()) && Boolean(questions[start]?.options?.length || questions.length > 1)}
-							initialPicked={draft?.picked}
-							initialTyped={draft?.typed}
-							initialItem={draft?.item}
-							fold={<FoldButton label={`Hide ${item.agent}'s ${questions.length > 1 ? "questions" : "question"}`} onClick={() => store.foldQuestions(tab, true)} />}
-							onDraftChange={(picked, typed, step) => store.setQuestionDraft(tab, item.task, picked, typed, step)}
-							onSend={(text) => void store.answerQuestions(tab, text)}
-						/>
-					</CardContent>
-				</ScrollContent>
-			</ScrollArea>
-		</Card>
-	);
-}
-
-/**
- * The button in the top right corner of the card above the composer that folds it away: the card's
- * own control, in the corner where shadcn's Card example puts its progress. `FoldedCard` then stands
- * in the card's place and brings it back. Folded, the thread shows the questions in full, and what
- * the owner types goes as an ordinary message, as it always does. (A folded sign-in's choice is
- * closed without an answer by that message, `submit`, so that its flow goes on.)
- */
-function FoldButton({ label, onClick }: { label: string; onClick: () => void }) {
-	return (
-		<HoverTooltip>
-			<TooltipTrigger render={<Button data-question-toggle variant="ghost" size="icon-xs" aria-expanded aria-label={label} onClick={onClick} />}>
-				<ChevronDownIcon />
-			</TooltipTrigger>
-			<TooltipContent>{label}</TooltipContent>
-		</HoverTooltip>
-	);
-}
-
-/**
- * In the place of a card the owner folded away (a sign-in's choice, or the agent's open questions):
- * a compact bar showing what is asked and its choices/topics, and bringing the card back on click.
- * The status line says nothing of it.
- */
-function FoldedCard({ tab }: { tab: Tab }) {
-	const choice = store.hiddenChoice(tab);
-	// With the card turned off (Settings > General) there is nothing to bring back: the thread shows the questions in full.
-	const questions = choice || !store.questionCards || store.shownQuestions(tab) ? undefined : store.openQuestions(tab);
-	if (!choice && !questions) return null;
-	if (choice) {
-		return (
-			<FoldedQuestionBar
-				from={`${choice.req.agent} asks`}
-				questions={[{ question: choice.req.summary, options: (choice.req.choices ?? []).map((label) => ({ label })) }]}
-				onExpand={() => store.ask(choice.req.id)}
-			/>
-		);
-	}
-	return (
-		<FoldedQuestionBar
-			from={`${questions!.agent} asks`}
-			questions={questions!.asked.filter(Boolean)}
-			onExpand={() => store.foldQuestions(tab, false)}
-		/>
-	);
-}
-
-/**
- * A sign-in's choice that is open in a conversation, as a collapsible card docked above its
- * composer. What is typed below goes as an ordinary message: words of the owner's would mean
- * nothing to its flow.
- */
-function ComposerChoice({ tab }: { tab: Tab }) {
-	const item = store.openChoice(tab);
-	if (!item) return null;
-	const { req } = item;
-	const options = (req.choices ?? []).map((label) => ({ label }));
-	return (
-		<Card size="sm" data-slot="composer-question" className="min-h-0">
-			<ScrollArea className={COMPOSER_QUESTION_CARD_SCROLL}>
-				<ScrollContent>
-					<CardContent>
-						<QuestionCard
-							key={req.id}
-							question={req.summary}
-							from={`${req.agent} asks`}
-							options={options}
-							autoFocus={keyboardFree() && options.length > 0}
-							fold={<FoldButton label={`Hide ${req.agent}'s question`} onClick={() => store.putOff(req.id)} />}
-							onAnswer={(picked) => void store.answer(req, picked)}
-							onNoAnswer={() => void store.decide(req.id, false)}
-						/>
-					</CardContent>
-				</ScrollContent>
-			</ScrollArea>
-		</Card>
 	);
 }
 
@@ -1493,10 +1343,8 @@ export function StatusLine({ tab }: { tab: Tab }) {
 	// What this conversation was asked. A question of another conversation this tab holds (that one has no
 	// tab of its own) is said as waiting there, and never answered from here.
 	const waiting = [...tab.approvals.values()].filter((a) => !isPick(a.req) || store.ownAsk(tab, a.req));
-	// Open brings back an approval whose dialog was closed; a question has the line that brings its folded card back instead.
 	const approval = waiting.find((a) => !isPick(a.req));
 	const held = [...tab.approvals.values()].find((a) => isPick(a.req) && !store.ownAsk(tab, a.req));
-	const elsewhere = store.tabs.find((t) => t !== tab && t.approvals.size > 0);
 	const goal = tab.goal?.status === "active" ? tab.goal : undefined;
 	const swarm = tab.swarm?.status === "active" ? tab.swarm : undefined;
 	const helpers = [...tab.children.values()].filter((c) => c.running).length;
@@ -1510,7 +1358,6 @@ export function StatusLine({ tab }: { tab: Tab }) {
 		</Marker>
 	);
 	if (!tab.busy) {
-		if (waiting.length) return line(<TriangleAlertIcon />, isPick(waiting[0].req) ? "A question is waiting for your answer." : "A request is waiting for your approval.", approval ? <Button variant="outline" size="xs" data-action="open" onClick={() => store.ask(approval.req.id)}>Open</Button> : null, true, isPick(waiting[0].req) ? "question" : "approval");
 		const queued = tab.firstQueued;
 		if (queued) {
 			const secs = Math.max(0, Math.round((Date.now() - queued.since) / 1000));
@@ -1528,7 +1375,6 @@ export function StatusLine({ tab }: { tab: Tab }) {
 		if (swarm) return line(<UsersIcon />, `swarm · round ${swarm.round} of ${swarm.until} · ${swarm.checking ? "checking the answer" : "looking at the board"}`, <Button variant="outline" size="xs" data-action="pause" onClick={() => void store.setSwarm(tab, "pause")}>Pause</Button>, false, "swarm");
 		if (goal) return line(<TargetIcon />, `goal · round ${goal.round} of ${goal.until} · checking whether it is met`, <Button variant="outline" size="xs" data-action="pause" onClick={() => void store.setGoal(tab, "pause")}>Pause</Button>, false, "goal");
 		if (held) return line(<TriangleAlertIcon />, `${held.req.agent} has a question for you in another conversation.`, <Button variant="outline" size="xs" data-action="go" onClick={() => void store.goToAsk(held.req)}>Go there</Button>, true, "question-elsewhere");
-		if (elsewhere) return line(<TriangleAlertIcon />, `${elsewhere.agent} · ${elsewhere.session} is waiting for you.`, <Button variant="outline" size="xs" data-action="go" onClick={() => store.activate(elsewhere)}>Go there</Button>, true, "waiting-elsewhere");
 		if (helpers) return line(<Pulse className="size-1.5" />, `${plural(helpers, "sub-task")} running`, undefined, false, "subtasks");
 		if (bg.length) {
 			const secs = Math.max(0, Math.round((Date.now() - Math.min(...bg.map((b) => b.started))) / 1000));
@@ -1559,7 +1405,7 @@ export function StatusLine({ tab }: { tab: Tab }) {
 		tab.tokens.output ? `${count(total)}↑${tab.tokens.cached ? ` (${Math.round((100 * tab.tokens.cached) / Math.max(1, total))}% cached)` : ""} ${count(tab.tokens.output)}↓` : "",
 		speedText(tab.speed),
 	].filter(Boolean);
-	return line(<Pulse className="size-1.5" />, parts.join(" · "), approval ? <Button variant="outline" size="xs" data-action="open" onClick={() => store.ask(approval.req.id)}>Open</Button> : null, waiting.length > 0, waiting.length ? "waiting" : tab.thinking ? "thinking" : "working");
+	return line(<Pulse className="size-1.5" />, parts.join(" · "), tab.dockFolded && approval ? <Button variant="outline" size="xs" data-action="open" onClick={() => store.ask(approval.req.id)}>Show</Button> : null, waiting.length > 0, waiting.length ? "waiting" : tab.thinking ? "thinking" : "working");
 }
 
 /** Whose usage windows a quota is, in the words the owner knows the subscription by. */
@@ -2186,11 +2032,10 @@ export function Conversation({ tab }: { tab: Tab }) {
 			)}
 			<div className="flex min-h-0 flex-col px-4 pb-2">
 				<div className="relative mx-auto flex min-h-0 w-full max-w-3xl flex-col gap-2">
-					{/* What is asked comes first (a sign-in's choice, then the agent's questions); pine's own step in "Onboarding" is there when nothing is. */}
+					<CrossTabWaitingBar current={tab} />
+					{/* Approvals, secret inputs, sign-in choices, and open questions share one collapsible inline rail above the composer. */}
 					<QuestionCardHost.Provider value={slot}>
-						{/* A folded card's bar is there whatever card is shown: a folded sign-in's choice waits behind the agent's questions too. */}
-						<FoldedCard tab={tab} />
-						{above === "choice" ? <ComposerChoice tab={tab} /> : above === "questions" ? <ComposerQuestions tab={tab} /> : above === "setup" ? <SetupCard tab={tab} /> : null}
+						{above === "dock" ? <ComposerDock tab={tab} /> : above === "setup" ? <SetupCard tab={tab} /> : null}
 					</QuestionCardHost.Provider>
 					{chat && !above ? <WorktreeNudgeSlot tab={tab} /> : null}
 					{chat ? (

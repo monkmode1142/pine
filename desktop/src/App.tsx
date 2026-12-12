@@ -22,14 +22,14 @@ import { COMMANDS } from "./commands.ts";
 import { TabMenu, type TabMenuAction } from "@/components/tab-menu";
 import { Conversation, ConversationSkeleton } from "./Conversation.tsx";
 import { Events } from "./Events.tsx";
-import { type Beside, isPlain, PANE, paneOf, ROOM, store, type UpdatePhase, useModel, useSignal } from "./model.ts";
+import { type Beside, PANE, paneOf, ROOM, store, type UpdatePhase, useModel, useSignal } from "./model.ts";
 import * as dock from "./dock.ts";
 import { ViewAside } from "./View.tsx";
 import { Breakable, MachineList, NewAgent, Settings, ThingDialog } from "./Settings.tsx";
 import { HomeFiles } from "./HomeFiles.tsx";
 import { Manual } from "./Manual.tsx";
 import { computerWord, firstScreen, isLocalHome, isPaired, localHomeOf, noMachineSaid } from "./machines.ts";
-import { ApprovalDialog, ApprovalsDialog } from "./ApprovalDialog.tsx";
+import { CrossTabWaitingBar } from "./ComposerDock.tsx";
 import { Palette } from "./Palette.tsx";
 import { PairConfirm } from "./Pairing.tsx";
 import { PickDialog } from "./PickDialog.tsx";
@@ -1339,19 +1339,19 @@ function NoTab() {
 
 // ---- what lies over the window for a moment --------------------------------------------------------------
 
-function Asking() {
+/** Non-blocking cross-tab alert shown when the owner is viewing Settings, Manual, Files, Events, or NoTab. */
+function GlobalWaitingBar() {
 	const s = useModel(store);
-	// A sign-in's choice is in none of these: its card is above the composer of its conversation.
-	const reqs = s.together();
-	const queue = s.waitingQueue();
-	// A list stays a list while it is open, down to its last row.
-	const list = useRef(false);
-	if (reqs.length > 1) list.current = true;
-	else if (!reqs.length || !isPlain(reqs[0])) list.current = false;
-	if (!reqs.length) return null;
-	if (list.current) return <ApprovalsDialog reqs={reqs} more={Math.max(0, queue.length - reqs.length)} />;
-	const pos = queue.findIndex((r) => r.id === reqs[0].id);
-	return <ApprovalDialog key={reqs[0].id} req={reqs[0]} position={pos >= 0 ? pos + 1 : 1} total={queue.length} />;
+	const active = s.active;
+	if (active && (active.kind === "chat" || active.kind === "task")) return null;
+	if (!s.waitingTabs(active).length) return null;
+	return (
+		<div className="shrink-0 px-4 pb-2">
+			<div className="mx-auto w-full max-w-3xl">
+				<CrossTabWaitingBar current={active} />
+			</div>
+		</div>
+	);
 }
 
 function Help({ close }: { close: () => void }) {
@@ -1648,9 +1648,10 @@ export function App() {
 								<ResizableHandle className="bg-transparent" disableDoubleClick onDoubleClick={() => (side.current?.resize(SIDE_WIDTH), store.setPanelWidth("sidebar", SIDE_WIDTH), typeof bridge.windowLayout !== "function" && localStorage.setItem(SIDE_KEY, String(SIDE_WIDTH)))} title="Drag to resize the sidebar" />
 							</>
 						) : null}
-						<ResizablePanel id="main" className="flex" minSize={MAIN_MIN}>
+						<ResizablePanel id="main" className="flex flex-col" minSize={MAIN_MIN}>
 							<SidebarSignals />
 							<DockArea column={column} />
+							<GlobalWaitingBar />
 						</ResizablePanel>
 					</ResizablePanelGroup>
 				</SidebarProvider>
@@ -1666,7 +1667,6 @@ export function App() {
 			<ThingDialog />
 			{s.newAgent ? <NewAgent close={() => ((s.newAgent = false), s.touch())} made={(id) => ((s.newAgent = false), s.touch(), void s.openTab(id, "main"))} /> : null}
 			{s.palette ? <Palette /> : null}
-			<Asking />
 			<ConversationPreviewHoverHost />
 			{help ? <Help close={() => setHelp(false)} /> : null}
 		</div>

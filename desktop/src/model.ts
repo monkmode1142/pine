@@ -348,6 +348,11 @@ export const mediaKind = MEDIA_KIND;
  */
 export const isPick = (req: Approval): boolean => Boolean(req.choices?.length);
 
+/** One waiting item docked in a tab's inline composer rail: an approval, a secret/token request, a sign-in choice, or open questions. */
+export type ComposerDockItem =
+	| { id: string; kind: "approval" | "token" | "choice"; item: Of<"approval"> }
+	| { id: "questions"; kind: "questions"; item: Of<"questions"> };
+
 /**
  * A request that a yes or a no answers, with nothing to type, pick or open first. Several of these
  * that wait in one tab are asked in one dialog, as a list; any other has a dialog of its own.
@@ -427,6 +432,12 @@ export class Tab extends Model {
 	steps?: Of<"steps">;
 	/** The turn whose questions' card the owner folded away (the chevron in the card's corner, `FoldButton`). The page's alone, not kept. */
 	folded?: number;
+	/** Which item is expanded in this tab's inline composer rail (`approval.id`, `"questions"`, or `""` when explicitly closed in multi-row mode). */
+	dockOpen?: string;
+	/** Whether this tab's inline composer rail is folded into its single-line summary bar. */
+	dockFolded = false;
+	/** Whether a rail with 4+ waiting items shows all rows instead of capping to 3. */
+	dockShowAll = false;
 	/** In-progress answers and active step for the turn's open `QuestionsCard` (shared with the composer chip tray). */
 	questionDraft?: QuestionDraft;
 
@@ -966,8 +977,6 @@ export class Store extends Model {
 	picker?: Picker;
 	/** The form that publishes an event as the owner, while it is open. */
 	publishing = false;
-	/** The approval whose dialog is open. (A sign-in's choice has none: its card is above the composer.) */
-	asking?: string;
 	/** The sign-in choices the owner folded away: their card is not shown until they are opened again. */
 	later = new Set<string>();
 	/** What the app's icon last said, so that it is told only when that changes. */
@@ -985,7 +994,6 @@ export class Store extends Model {
 	private envSidebars = new Map<string, EnvSidebar>();
 	/** The environment key (`host ?? ""`) currently loaded into this store, once initialized. */
 	private activeEnv?: string;
-	asked = new Set<string>();
 	initLines: string[] = [];
 	initRunning = false;
 	/** pine init ended badly and the app asked for its pine all the same: the answer to that asking starts no second pine init. */
@@ -2022,8 +2030,6 @@ export class Store extends Model {
 		this.themesRead = false;
 		this.browserChecked = false;
 		this.saidAt = 0;
-		this.asking = undefined;
-		this.asked = new Set();
 		this.pendingFind = undefined;
 		this.settingsAgent = undefined;
 		this.codeFiles.clear();
@@ -3615,7 +3621,7 @@ export class Store extends Model {
 			tab.approvals.set(req.id, tab.add({ t: "approval", req, state: "open" }));
 			tab.touch();
 		}
-		this.askNext();
+		this.touch();
 		this.badge();
 	}
 
@@ -3948,11 +3954,10 @@ export class Store extends Model {
 		return true;
 	}
 
-	/** Open or close the form that publishes an event as the owner. What waits for an answer is asked once it is closed. */
+	/** Open or close the form that publishes an event as the owner. */
 	setPublishing(open: boolean): void {
 		this.publishing = open;
 		this.touch();
-		if (!open) this.askNext();
 	}
 
 	/** An event published as the owner: true when the daemon took it. */
@@ -4102,7 +4107,6 @@ export class Store extends Model {
 			void this.refreshBoards(tab);
 			void this.refreshDesign(tab);
 		}
-		this.askNext();
 	}
 
 	/** The conversations selected in the side bar ("agent:session"), for what is done to several at once: removed, pinned, moved, dragged. In memory. */
@@ -5864,7 +5868,7 @@ export class Store extends Model {
 		return this.tabs.find((t) => t.kind === "chat" && t.agent === req.agent && t.session === "main");
 	}
 
-	/** Show an open approval or question in a tab: its card, the tab's "!", and its dialog when the tab is in front. */
+	/** Show an open approval or question in a tab's inline composer rail, with the tab's badge and OS alert when unfocused. */
 	private takeAsk(tab: Tab, req: Approval, fresh: boolean): void {
 		if (tab.approvals.has(req.id)) return;
 		if (fresh) this.endWork(tab);
@@ -5872,12 +5876,18 @@ export class Store extends Model {
 		if (fresh) {
 			const n = formatApprovalNotification(req, this.notificationContext(tab));
 			this.attention(n.title, n.body, tab, n.options, req.agent);
+			// Reveal a folded rail when a fresh request arrives, without yanking focus off another item already expanded.
+			if (tab.dockFolded) {
+				tab.dockFolded = false;
+				tab.folded = undefined;
+				if (!tab.dockOpen) tab.dockOpen = req.id;
+			} else if (!tab.dockOpen) {
+				tab.dockOpen = req.id;
+			}
 		}
 		tab.touch();
 		this.touch();
 		this.badge();
-		if (fresh && !isPick(req) ? tab === this.active && !this.asking && !this.picker && !this.publishing : false) this.ask(req.id);
-		else if (tab === this.active) this.askNext();
 	}
 
 	cycle(by: number): void {
@@ -8012,16 +8022,14 @@ export class Store extends Model {
 	shownQuestions(tab: Tab): Of<"questions"> | undefined {
 		if (!this.questionCards) return undefined;
 		const open = this.openQuestions(tab);
-		return open && tab.folded !== open.task ? open : undefined;
+		return open && !tab.dockFolded && tab.folded !== open.task ? open : undefined;
 	}
 
 	/** Fold the open questions' card away, or bring it back (`FoldButton` in the card's corner, `FoldedCard` in its place). */
 	foldQuestions(tab: Tab, fold: boolean): void {
 		const open = this.openQuestions(tab);
 		if (!open) return;
-		tab.folded = fold ? open.task : undefined;
-		tab.touch();
-		this.touch();
+		this.foldDock(tab, fold);
 	}
 
 	/** Whether a tab waits for the owner: an approval, or questions that are open (its "!", the app's icon). */
@@ -8092,6 +8100,8 @@ export class Store extends Model {
 		const clamped = Math.max(0, Math.min(index, Math.max(0, questions.length - 1)));
 		const prev = tab.questionDraft?.task === task ? tab.questionDraft : undefined;
 		tab.folded = undefined;
+		tab.dockFolded = false;
+		tab.dockOpen = "questions";
 		tab.questionDraft = {
 			task,
 			picked: prev ? prev.picked.map((p) => [...p]) : questions.map(() => []),
@@ -8127,8 +8137,10 @@ export class Store extends Model {
 	/** Answer the open questions from their card: an ordinary message of the owner's, which starts the agent's next turn. */
 	async answerQuestions(tab: Tab, text: string): Promise<void> {
 		tab.questionDraft = undefined;
+		if (tab.dockOpen === "questions") tab.dockOpen = undefined;
 		tab.touchDraft();
 		await this.submit(tab, text, "steer", true);
+		this.reconcileDock(tab);
 	}
 
 	/** A question a turn asked, live: it joins the turn's questions, at its place, after the work before it. */
@@ -8141,18 +8153,120 @@ export class Store extends Model {
 		}
 		item.asked[at] = question;
 		item.v++;
+		if (at === 0 && tab.dockFolded && tab.approvals.size === 0) {
+			tab.dockFolded = false;
+			tab.folded = undefined;
+			tab.dockOpen = "questions";
+		}
 		// The tab's mark and the side bar's say that it waits for the owner.
 		this.dirty.add(tab).add(this);
 	}
 
+	/**
+	 * Every waiting item docked above a tab's composer, in order: approvals, secret/token inputs,
+	 * this conversation's sign-in choices, and (when question cards are on) open questions.
+	 */
+	dockItems(tab: Tab): ComposerDockItem[] {
+		const out: ComposerDockItem[] = [];
+		for (const item of tab.approvals.values()) {
+			if (isPick(item.req) && !this.ownAsk(tab, item.req)) continue;
+			const kind: "approval" | "token" | "choice" = isPick(item.req) ? "choice" : item.req.inputs?.length ? "token" : "approval";
+			out.push({ id: item.req.id, kind, item });
+		}
+		if (tab.kind === "chat" && this.questionCards) {
+			const open = this.openQuestions(tab);
+			if (open) out.push({ id: "questions", kind: "questions", item: open });
+		}
+		return out;
+	}
+
+	/** The single expanded item id in a tab's composer rail, or undefined when folded or manually collapsed. */
+	expandedDockId(tab: Tab): string | undefined {
+		if (tab.dockFolded) return undefined;
+		const items = this.dockItems(tab);
+		if (!items.length) return undefined;
+		if (tab.dockOpen === "" && items.length > 1) return undefined;
+		if (tab.dockOpen && items.some((i) => i.id === tab.dockOpen)) return tab.dockOpen;
+		return items[0].id;
+	}
+
+	/** Expand one row of a tab's rail (collapsing any other row), or collapse it if already expanded. */
+	toggleDockItem(tab: Tab, id: string): void {
+		const items = this.dockItems(tab);
+		if (tab.dockFolded) {
+			this.foldDock(tab, false);
+			tab.dockOpen = id;
+			tab.touch();
+			this.touch();
+			return;
+		}
+		if (this.expandedDockId(tab) === id) {
+			if (items.length <= 1) return this.foldDock(tab, true);
+			tab.dockOpen = "";
+		} else {
+			tab.dockOpen = id;
+			this.later.delete(id);
+		}
+		tab.touch();
+		this.touch();
+	}
+
+	/** Fold a tab's whole composer rail into its 1-line summary bar, or expand it again. */
+	foldDock(tab: Tab, fold: boolean): void {
+		tab.dockFolded = fold;
+		const openQ = this.openQuestions(tab);
+		if (fold) {
+			if (openQ) tab.folded = openQ.task;
+			for (const a of tab.approvals.values()) if (isPick(a.req) && this.ownAsk(tab, a.req)) this.later.add(a.req.id);
+		} else {
+			tab.folded = undefined;
+			for (const a of tab.approvals.values()) if (isPick(a.req)) this.later.delete(a.req.id);
+			const items = this.dockItems(tab);
+			if (!tab.dockOpen || !items.some((i) => i.id === tab.dockOpen)) tab.dockOpen = items[0]?.id;
+		}
+		tab.touch();
+		this.touch();
+	}
+
+	/** Toggle whether a rail with 4+ waiting items shows all rows instead of capping to 3. */
+	setDockShowAll(tab: Tab, showAll: boolean): void {
+		tab.dockShowAll = showAll;
+		tab.touch();
+		this.touch();
+	}
+
+	/** Keep rail fold/overflow/selection tidy after an item settles. */
+	private reconcileDock(tab: Tab): void {
+		const items = this.dockItems(tab);
+		if (!items.length) {
+			tab.dockFolded = false;
+			tab.dockShowAll = false;
+			tab.dockOpen = undefined;
+			return;
+		}
+		if (items.length <= 3) tab.dockShowAll = false;
+		if (tab.dockOpen && !items.some((i) => i.id === tab.dockOpen)) tab.dockOpen = items[0].id;
+	}
+
+	/** Other open tabs currently waiting for the owner's approval, secret input, or answer. */
+	waitingTabs(exclude?: Tab): Tab[] {
+		return this.tabs.filter((t) => t !== exclude && this.waits(t));
+	}
+
+	/** Count of waiting items on a tab (approvals + open questionnaire as 1 item). */
+	waitingCount(tab: Tab): number {
+		return this.dockItems(tab).length || tab.approvals.size;
+	}
+
 	/** The sign-in choice of a conversation whose card is shown above its composer: the first of its own that is open and not folded. */
 	openChoice(tab: Tab): Of<"approval"> | undefined {
+		if (tab.dockFolded) return undefined;
 		return [...tab.approvals.values()].find((a) => isPick(a.req) && !this.later.has(a.req.id) && this.ownAsk(tab, a.req));
 	}
 
-	/** A sign-in choice of this conversation's own that the owner folded: its card comes back by the line in its place (`FoldedCard`). */
+	/** A sign-in choice of this conversation's own that the owner folded: dismissed if they send an ordinary message instead. */
 	hiddenChoice(tab: Tab): Of<"approval"> | undefined {
-		return [...tab.approvals.values()].find((a) => isPick(a.req) && this.later.has(a.req.id) && this.ownAsk(tab, a.req));
+		return [...tab.approvals.values()].find((a) => isPick(a.req) && (tab.dockFolded || this.later.has(a.req.id)) && this.ownAsk(tab, a.req));
 	}
 
 	/** "Onboarding": the main agent's conversation `setup`. */
@@ -8161,30 +8275,32 @@ export class Store extends Model {
 	}
 
 	/**
-	 * Which card stands above a conversation's composer: a sign-in's choice first (its flow waits for
-	 * it), else the agent's open questions, else pine's own step in "Onboarding". The one place that
-	 * decides it.
+	 * What stands above a conversation's composer: the inline dock rail when any approval, secret,
+	 * choice, or question is waiting, else pine's own step in "Onboarding".
 	 */
-	cardAbove(tab: Tab): "choice" | "questions" | "setup" | undefined {
-		if (tab.kind !== "chat") return undefined;
-		if (this.openChoice(tab)) return "choice";
-		if (this.shownQuestions(tab)) return "questions";
+	cardAbove(tab: Tab): "dock" | "setup" | undefined {
+		if (this.dockItems(tab).length) return "dock";
 		return this.isSetup(tab) ? "setup" : undefined;
 	}
 
 	/** Go to the conversation a question was asked in: its tab, or the conversation opened, which takes the question over (`rehome`). */
 	async goToAsk(req: Approval): Promise<void> {
 		const own = this.tabs.find((t) => this.ownAsk(t, req) && t.approvals.has(req.id)) ?? this.tabs.find((t) => this.ownAsk(t, req) && req.root !== undefined);
-		if (own) return this.activate(own);
+		if (own) {
+			this.activate(own);
+			this.ask(req.id);
+			return;
+		}
 		const task = req.root !== undefined ? await this.attempt(() => api.taskRecord(req.root!)) : undefined;
 		if (task?.session) await this.openTab(req.agent, task.session);
 	}
 
-	/** Fold a sign-in's choice away: its card goes, and the line in its place (`FoldedCard`) brings it back. */
+	/** Fold a sign-in's choice away: folds the dock rail so a typed message can dismiss it. */
 	putOff(id: string): void {
 		this.later.add(id);
-		this.tabs.find((t) => t.approvals.has(id))?.touch();
-		this.touch();
+		const tab = this.tabs.find((t) => t.approvals.has(id));
+		if (tab) this.foldDock(tab, true);
+		else this.touch();
 	}
 
 	/**
@@ -8200,79 +8316,20 @@ export class Store extends Model {
 		await this.decide(req.id, true, false, { answer: text });
 	}
 
-	/** What the open dialog asks about: the request it is for and, where that one is plain, every plain one its tab holds. */
-	together(): Approval[] {
-		const id = this.asking;
-		const tab = id ? this.tabs.find((t) => t.approvals.has(id)) : undefined;
-		const req = id ? tab?.approvals.get(id)?.req : undefined;
-		if (!tab || !req || isPick(req)) return [];
-		return isPlain(req) ? [...tab.approvals.values()].map((a) => a.req).filter(isPlain) : [req];
-	}
-
-	/**
-	 * Every dialog approval waiting in the same tab as the open dialog, in arrival order (excluding
-	 * sign-in choices, which live in a card above the composer). Lets a single-request dialog show
-	 * how many siblings are queued behind it.
-	 */
-	waitingQueue(): Approval[] {
-		const id = this.asking;
-		const tab = id ? this.tabs.find((t) => t.approvals.has(id)) : undefined;
-		const req = id ? tab?.approvals.get(id)?.req : undefined;
-		if (!tab || !req || isPick(req)) return [];
-		return [...tab.approvals.values()].map((a) => a.req).filter((r) => !isPick(r));
-	}
-
 	/** Answer every request of a list the same way. Only those given: one that came while this was on its way is not among them. */
 	async decideAll(reqs: Approval[], allow: boolean): Promise<void> {
 		await Promise.all(reqs.map((r) => this.decide(r.id, allow, false, undefined, true)));
 	}
 
-	/** The request the dialog is for is gone: the dialog goes on with the others it listed (`listed`, from before), or the next waiting sibling in that tab, or closes. */
-	private askingGone(id: string, listed: Approval[], from?: Tab): void {
-		if (this.asking !== id) return;
-		const nextTab = from ?? this.active;
-		const left = listed.find((r) => r.id !== id && this.tabs.some((t) => t.approvals.has(r.id)))
-			?? (nextTab ? [...nextTab.approvals.values()].map((a) => a.req).find((r) => r.id !== id && !isPick(r) && !this.asked.has(r.id)) : undefined);
-		if (!left) return this.closeAsking();
-		this.asking = left.id;
-		this.asked.add(left.id);
-		this.touch();
-	}
-
-	closeAsking(): void {
-		// Everything the dialog listed was put to the owner: none of it opens a dialog again by itself.
-		for (const req of this.together()) this.asked.add(req.id);
-		this.asking = undefined;
-		this.touch();
-		// After what closed this one has run to its end.
-		window.setTimeout(() => this.askNext(), 0);
-	}
-
-	/**
-	 * Several requests can be open side by side. Only one dialog fits, so each of the others gets
-	 * its dialog when the one before it is gone. One that was put off is not asked again by itself.
-	 */
-	askNext(): void {
-		if (this.asking || this.picker || this.publishing || !this.active) return;
-		// A question is answered from its card above the composer: it opens no dialog.
-		const next = [...this.active.approvals.values()].find((a) => !isPick(a.req) && !this.asked.has(a.req.id));
-		if (!next) return;
-		this.asking = next.req.id;
-		this.asked.add(next.req.id);
-		this.touch();
-	}
-
-	/** Bring what is asked to the owner: an approval's dialog, or a question's card above the composer. */
+	/** Bring a waiting approval or choice into view inside its tab's inline composer rail. */
 	ask(id: string): void {
 		const tab = this.tabs.find((t) => t.approvals.has(id));
-		const item = tab?.approvals.get(id);
-		if (tab && item && isPick(item.req)) {
-			this.later.delete(id);
-			tab.touch();
-			return this.touch();
-		}
-		this.asking = id;
-		this.asked.add(id);
+		if (!tab) return;
+		this.later.delete(id);
+		tab.dockFolded = false;
+		tab.folded = undefined;
+		tab.dockOpen = id;
+		tab.touch();
 		this.touch();
 	}
 
@@ -8282,20 +8339,22 @@ export class Store extends Model {
 		const pending = await api.approvals().catch(() => undefined);
 		if (!pending || epoch !== this.loadEpoch) return;
 		const open = new Set(pending.map((p) => p.id));
-		const listed = this.together();
-		const was = this.asking;
-		const from = was ? this.tabs.find((t) => t.approvals.has(was)) : undefined;
 		for (const tab of this.tabs) {
+			let changed = false;
 			for (const [id, item] of tab.approvals) {
 				if (open.has(id)) continue;
 				item.state = "gone";
 				item.v++;
 				tab.approvals.delete(id);
-				this.asked.delete(id);
+				this.later.delete(id);
+				if (tab.dockOpen === id) tab.dockOpen = undefined;
+				changed = true;
+			}
+			if (changed) {
+				this.reconcileDock(tab);
 				tab.touch();
 			}
 		}
-		if (was && !open.has(was)) this.askingGone(was, listed, from);
 		if (includeNew) await this.pending(pending);
 		this.touch();
 		this.badge();
@@ -8446,7 +8505,14 @@ export class Store extends Model {
 			}
 			return;
 		}
-		if (name.startsWith("focus:")) return this.activate(this.tabs.find((t) => t.key === name.slice(6)));
+		if (name.startsWith("focus:")) {
+			const target = this.tabs.find((t) => t.key === name.slice(6));
+			if (target) {
+				this.activate(target);
+				if (target.dockFolded && this.dockItems(target).length) this.foldDock(target, false);
+			}
+			return;
+		}
 		if (name.startsWith("tab-")) return this.activate(this.siblings(this.active)[Number(name.slice(4)) - 1]);
 		if (name.startsWith("code-")) {
 			this.setCodeView(name.slice(5) as CodeView);
@@ -8670,8 +8736,6 @@ export class Store extends Model {
 				if (!tab) return void this.holderFor(p).then((to) => to && this.takeAsk(to, p, true));
 				this.takeAsk(tab, p, true);
 			} else if (e.topic === "approval/decided") {
-				const listed = this.together();
-				const from = this.tabs.find((t) => t.approvals.has(p.id));
 				for (const tab of this.tabs) {
 					const item = tab.approvals.get(p.id);
 					if (!item) continue;
@@ -8680,11 +8744,11 @@ export class Store extends Model {
 					item.always = p.always === true;
 					item.v++;
 					tab.approvals.delete(p.id);
+					if (tab.dockOpen === p.id) tab.dockOpen = undefined;
+					this.reconcileDock(tab);
 					this.dirty.add(tab);
 				}
-				this.asked.delete(p.id);
 				this.later.delete(p.id);
-				this.askingGone(p.id, listed, from);
 				this.dirty.add(this);
 				this.badge();
 			}
