@@ -302,8 +302,10 @@ interface Held {
 	done?: boolean;
 }
 
+type AcpBlock = { type: "text"; text: string } | { type: "image"; data: string; mimeType: string };
+
 interface McpResult {
-	content: Array<{ type: "text"; text: string } | { type: "image"; data: string; mimeType: string }>;
+	content: AcpBlock[];
 	isError?: boolean;
 }
 
@@ -439,14 +441,18 @@ interface Sess {
 	/** Calls answered before their result was there (the program's patience): their results go in a message. */
 	released: Map<string, string>;
 	/** What goes with the next prompt: results that came late, what the owner wrote while a call ran. */
-	late: string[];
+	late: AcpBlock[];
 	/** Prompt blocks queued while a previous prompt was still settling (cancelled or finishing after a patience release). */
-	pending: any[];
+	pending: AcpBlock[];
 	/** Snapshot to restore if the next queued prompt fails before being heard. */
 	pendingUndo?: { seen: number; print: string; systemText?: string; systemPrint?: string };
 	/** The number of the last prompt sent, and whether it still runs. */
 	seq: number;
 	prompting: boolean;
+	/** Completion promise of the active `session/prompt` RPC, used to await steering handoffs. */
+	promptDone?: Promise<void>;
+	/** Earlier prompt sequences superseded by a concurrent steering prompt (so their usage is still counted). */
+	superseded: Set<number>;
 	/** The number of a prompt a stop was sent for: what the program still says of it is dropped. */
 	cancelled: number;
 	/** Bounded wait for a cancelled `session/prompt` RPC to settle so a hung harness cannot deadlock the next turn. */
@@ -917,7 +923,7 @@ export class AcpHost {
 
 	private newSess(harness: string, proc: Proc, created: any, pi: string, conv: Conversation): Sess {
 		if (typeof created?.sessionId !== "string") throw new Error("the program opened no session");
-		const sess: Sess = { harness, proc, id: created.sessionId, pi, word: "", tools: [], toolsPrint: "", seen: 0, print: printOf([]), systemText: "", queue: [], held: new Map(), released: new Map(), late: [], pending: [], seq: 0, prompting: false, cancelled: 0, own: new Map(), bridged: 0, options: {}, conv };
+		const sess: Sess = { harness, proc, id: created.sessionId, pi, word: "", tools: [], toolsPrint: "", seen: 0, print: printOf([]), systemText: "", queue: [], held: new Map(), released: new Map(), late: [], pending: [], seq: 0, prompting: false, superseded: new Set(), cancelled: 0, own: new Map(), bridged: 0, options: {}, conv };
 		this.takeOptions(sess, created?.configOptions);
 		proc.sessions.set(sess.id, sess);
 		clearTimeout(proc.idle);
@@ -975,7 +981,7 @@ export class AcpHost {
 	}
 
 	/** pine's prompt as the first words of the first prompt, where the program takes none for a session. */
-	private systemFallback(proc: Proc, context: TranscriptContext, first: boolean): any[] {
+	private systemFallback(proc: Proc, context: TranscriptContext, first: boolean): AcpBlock[] {
 		if (!first || promptMode(proc)) return [];
 		const text = systemText(context.messages);
 		return text ? [{ type: "text", text: `<instructions from the owner of this session>\n${text}\n</instructions from the owner of this session>` }] : [];
@@ -997,7 +1003,7 @@ export class AcpHost {
 		const fresh = msgs.slice(Math.max(sess.seen, lastAnswer + 1));
 		const first = sess.seen === 0;
 		const results = new Map<string, McpResult>();
-		const words: any[] = [];
+		const words: AcpBlock[] = [];
 		for (const m of fresh) {
 			if (m.role === "toolResult") results.set(m.toolCallId, resultOf(m));
 			else if (m.role === "user") words.push(...userBlocks(m));
@@ -1005,15 +1011,31 @@ export class AcpHost {
 		// The results the program waits for answer its calls. What else came is said along with them.
 		const hadHeld = sess.held.size > 0;
 		if (hadHeld) {
-			const said = words.length ? `\n\n[Written to you while this ran:]\n${words.map((b) => (b.type === "text" ? b.text : "[a picture]")).join("\n")}` : "";
 			const held = [...sess.held.values()];
-			held.forEach((h, i) => {
-				const r = results.get(h.id) ?? { content: [{ type: "text" as const, text: "This call got no result." }], isError: true };
-				results.delete(h.id);
-				if (i === held.length - 1 && said) r.content.push({ type: "text", text: said });
-				this.answer(sess, h, r);
-			});
+			const planned = planHeldAnswers(
+				held.map((h) => {
+					const result = results.get(h.id) ?? { content: [{ type: "text" as const, text: "This call got no result." }], isError: true };
+					results.delete(h.id);
+					return { name: h.name, result };
+				}),
+				words,
+				{ supportsImages: sess.proc.caps?.agentCapabilities?.promptCapabilities?.image === true, steerImages: this.shouldSteerMcpImages(sess) },
+			);
 			words.length = 0;
+			if (planned.steerBlocks.length) {
+				// Antigravity offloads MCP tool-result images to `.system_generated/steps/<N>/media_%d.<ext>` where
+				// its disabled built-in `view_file` cannot read them, while images in `session/prompt` pass straight
+				// to the model. Send a concurrent steering prompt BEFORE releasing the held MCP call(s) and wait
+				// briefly for the previous prompt to hand off its lease so the images are queued before inference.
+				const prevSeq = sess.seq;
+				const prevDone = sess.promptDone;
+				sess.superseded.add(prevSeq);
+				this.prompt(sess, this.blocks(sess.proc, planned.steerBlocks));
+				if (prevDone) await waitBrief(prevDone, 250, options?.signal);
+			}
+			if (!options?.signal?.aborted) {
+				held.forEach((h, i) => this.answer(sess, h, planned.answers[i]));
+			}
 		}
 		// Results of calls that were answered already (the program's patience) go in a message of pine's.
 		for (const [callId, r] of results) {
@@ -1021,7 +1043,7 @@ export class AcpHost {
 			if (!name) continue;
 			sess.released.delete(callId);
 			results.delete(callId);
-			sess.late.push(`[pine] The result of your earlier call of ${name} (${r.isError ? "it failed" : "it is done"}):\n${r.content.map((c) => (c.type === "text" ? c.text : "[a picture]")).join("\n")}`);
+			sess.late.push(...prefixBlocks(`[pine] The result of your earlier call of ${name} (${r.isError ? "it failed" : "it is done"}):`, r.content));
 		}
 		this.log.debug(`ACP ${sess.harness}: a step of ${sess.conv.key}: ${fresh.map((m) => m.role).join(", ") || "nothing new"}; ${sess.held.size} held, ${sess.prompting ? "prompting" : "idle"}`);
 		const before = first ? msgs.slice(0, Math.max(0, msgs.length - fresh.length)) : [];
@@ -1037,8 +1059,8 @@ export class AcpHost {
 		sess.seen = msgs.length;
 		sess.print = printOf(msgs);
 		this.note(sess);
-		const extraBlocks = (): any[] => {
-			const blocks = [...this.systemFallback(sess.proc, context, first)];
+		const extraBlocks = (): AcpBlock[] => {
+			const blocks: AcpBlock[] = [...this.systemFallback(sess.proc, context, first)];
 			if (sysUpdate) blocks.push({ type: "text", text: sysUpdate });
 			if (before.length) {
 				const canRecall = sess.tools.some((t) => t.name === "read_conversation" || t.name === "pine_conversations");
@@ -1046,8 +1068,8 @@ export class AcpHost {
 				const recall = canRecall && sep >= 0 ? sess.conv.key.slice(sep + 1) : undefined;
 				blocks.push({ type: "text", text: `[pine] You are taking up a conversation that began before this session. What was said, and which tools were called (their results are not repeated; call one again if you need what it returned):\n\n${transcript(before, budget, recall)}\n\n[pine] What follows is new.` });
 			}
-			for (const [, r] of results) blocks.push({ type: "text", text: `[pine] A result of a tool call of yours:\n${r.content.map((c) => (c.type === "text" ? c.text : "[a picture]")).join("\n")}` });
-			blocks.push(...sess.late.map((text) => ({ type: "text", text })), ...words);
+			for (const [, r] of results) blocks.push(...prefixBlocks("[pine] A result of a tool call of yours:", r.content));
+			blocks.push(...sess.late, ...words);
 			sess.late = [];
 			return blocks;
 		};
@@ -1080,7 +1102,7 @@ export class AcpHost {
 
 	/** Start the next prompt from queued pending blocks / late tool results, if any. */
 	private dispatchPending(sess: Sess): boolean {
-		const blocks = [...sess.pending, ...sess.late.map((text) => ({ type: "text", text }))];
+		const blocks = [...sess.pending, ...sess.late];
 		if (!blocks.length) return false;
 		sess.pending = [];
 		sess.late = [];
@@ -1093,15 +1115,22 @@ export class AcpHost {
 	}
 
 	/** Pictures only where the program reads them. */
-	private blocks(proc: Proc, blocks: any[]): any[] {
-		const images = proc.caps?.agentCapabilities?.promptCapabilities?.image === true;
-		return blocks.map((b) => (b.type === "image" && !images ? { type: "text", text: "[a picture was left out: this program does not read pictures]" } : b));
+	private blocks(proc: Proc, blocks: AcpBlock[]): AcpBlock[] {
+		return filterImageBlocks(blocks, proc.caps?.agentCapabilities?.promptCapabilities?.image === true);
+	}
+
+	/**
+	 * Whether MCP tool-result and mid-tool steered images should be delivered via a concurrent `session/prompt`
+	 * instead of inside the MCP `tools/call` response (Antigravity offloads external MCP images to disk).
+	 */
+	private shouldSteerMcpImages(sess: Sess): boolean {
+		return sess.harness.startsWith("antigravity") && sess.proc.caps?.agentCapabilities?.promptCapabilities?.image === true && sess.prompting && sess.cancelled !== sess.seq;
 	}
 
 	private prompt(sess: Sess, prompt: any[]): void {
 		const seq = ++sess.seq;
 		sess.prompting = true;
-		sess.proc.rpc
+		sess.promptDone = sess.proc.rpc
 			.request("session/prompt", { sessionId: sess.id, prompt })
 			.then(
 				(r: any) => this.push(sess, { t: "end", seq, reason: String(r?.stopReason ?? "end_turn"), usage: promptUsageOf(r?.usage) }),
@@ -1224,7 +1253,10 @@ export class AcpHost {
 				if (calls.length) break;
 				continue;
 			}
-			if ((ev.t === "text" || ev.t === "thought" || ev.t === "end") && ev.seq !== sess.seq) continue;
+			if ((ev.t === "text" || ev.t === "thought" || ev.t === "end") && ev.seq !== sess.seq) {
+				if (ev.t === "end" && sess.superseded.delete(ev.seq)) applyPromptUsage(ev.usage);
+				continue;
+			}
 			if (ev.t === "text") {
 				if (ev.own) {
 					hadOwnNotice = true;
@@ -1357,6 +1389,7 @@ export class AcpHost {
 		for (const e of sess.queue) if (e.t === "call") this.release(sess, e.held, stopped);
 		sess.queue = [];
 		sess.released.clear();
+		sess.superseded.clear();
 		sess.late = [];
 		sess.pending = [];
 		sess.pendingUndo = undefined;
@@ -2114,10 +2147,82 @@ export function systemDelta(was: string | undefined, now: string): string | unde
 	return `[pine] Updated session instructions.\nNo longer holds:\n${removed}\nNow holds:\n${added}`;
 }
 
-function userBlocks(m: Message): any[] {
+/** Replace image blocks with a fallback notice when the harness cannot read images. */
+export function filterImageBlocks(blocks: AcpBlock[], supportsImages: boolean): AcpBlock[] {
+	return blocks.map((b) => (b.type === "image" && !supportsImages ? { type: "text", text: "[a picture was left out: this program does not read pictures]" } : b));
+}
+
+/** Prefix content blocks with a heading while preserving image blocks in order. */
+export function prefixBlocks(prefix: string, items: AcpBlock[]): AcpBlock[] {
+	const out: AcpBlock[] = [{ type: "text", text: prefix }];
+	for (const b of items) {
+		if (b.type === "text") {
+			if (!b.text) continue;
+			const prev = out.at(-1);
+			if (prev?.type === "text") prev.text += `\n${b.text}`;
+			else out.push({ type: "text", text: b.text });
+		} else {
+			out.push(b);
+		}
+	}
+	return out;
+}
+
+/**
+ * Prepare MCP responses for held tool calls and optional concurrent steering blocks.
+ * When `steerImages` is true (Antigravity, which offloads external MCP images to disk),
+ * image blocks from tool results and steered messages are moved into `steerBlocks` for
+ * delivery via a concurrent `session/prompt`.
+ */
+export function planHeldAnswers(
+	held: ReadonlyArray<{ name: string; result: McpResult }>,
+	words: readonly AcpBlock[],
+	opts: { supportsImages: boolean; steerImages: boolean },
+): { answers: McpResult[]; steerBlocks: AcpBlock[] } {
+	const answers = held.map(({ result }) => ({ ...result, content: [...result.content] }));
+	const steerBlocks: AcpBlock[] = [];
+	if (opts.steerImages) {
+		held.forEach(({ name }, i) => {
+			const r = answers[i];
+			const imgs = r.content.filter((b) => b.type === "image");
+			if (!imgs.length) return;
+			const text = r.content.filter((b) => b.type !== "image");
+			const note = `[pine] ${imgs.length === 1 ? "The image" : `${imgs.length} images`} returned by ${name} ${imgs.length === 1 ? "is" : "are"} attached in the concurrent message right after this tool result.`;
+			r.content = [...text, { type: "text", text: note }];
+			steerBlocks.push(...prefixBlocks(`[pine] Image${imgs.length === 1 ? "" : "s"} returned by ${name}:`, imgs));
+		});
+	}
+	const steeredWords = filterImageBlocks([...words], opts.supportsImages);
+	const hasSteeredImages = steeredWords.some((b) => b.type === "image");
+	if (opts.steerImages && steeredWords.length && (hasSteeredImages || steerBlocks.length)) {
+		steerBlocks.push(...prefixBlocks("[Written to you while this ran:]", steeredWords));
+		answers.at(-1)?.content.push({ type: "text", text: "\n\n[Written to you while this ran: see the concurrent message right after this tool result.]" });
+	} else if (steeredWords.length) {
+		answers.at(-1)?.content.push(...prefixBlocks("\n\n[Written to you while this ran:]", steeredWords));
+	}
+	return { answers, steerBlocks };
+}
+
+/** Wait for a promise up to `ms` milliseconds (or until `signal` aborts), never rejecting. */
+function waitBrief(done: Promise<void>, ms: number, signal?: AbortSignal): Promise<void> {
+	if (signal?.aborted) return Promise.resolve();
+	return new Promise<void>((resolve) => {
+		const finish = () => {
+			clearTimeout(timer);
+			signal?.removeEventListener("abort", finish);
+			resolve();
+		};
+		const timer = setTimeout(finish, ms);
+		timer.unref();
+		signal?.addEventListener("abort", finish, { once: true });
+		void done.then(finish, finish);
+	});
+}
+
+function userBlocks(m: Message): AcpBlock[] {
 	if (m.role !== "user") return [];
 	if (typeof m.content === "string") return m.content ? [{ type: "text", text: m.content }] : [];
-	return m.content.map((c: any) => (c.type === "image" ? { type: "image", data: c.data, mimeType: c.mimeType } : { type: "text", text: String(c.text ?? "") }));
+	return m.content.map((c: any) => (c.type === "image" ? { type: "image", data: String(c.data), mimeType: String(c.mimeType) } : { type: "text", text: String(c.text ?? "") }));
 }
 
 function resultOf(m: Message): McpResult {

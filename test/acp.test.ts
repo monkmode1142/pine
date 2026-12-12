@@ -6,7 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { promisify } from "node:util";
-import { cannotRun, DEFAULT_REPLAY_CHARS, harnessExecutorError, harnessRoots, MAX_REPLAY_CHARS, pickEffort, promptUsageOf, readAcp, replayChars, resolveToolDeclarations, sanitizeAcpSchema, stopText, systemDelta, toolsPrint, transcript, windowOf } from "../src/acp.ts";
+import { cannotRun, DEFAULT_REPLAY_CHARS, harnessExecutorError, harnessRoots, MAX_REPLAY_CHARS, pickEffort, planHeldAnswers, prefixBlocks, promptUsageOf, readAcp, replayChars, resolveToolDeclarations, sanitizeAcpSchema, stopText, systemDelta, toolsPrint, transcript, windowOf } from "../src/acp.ts";
 import { install as acpInstall, platformKey } from "../src/acp-install.ts";
 import { pineOwn } from "../src/actions.ts";
 import { bwrapArgs } from "../src/sandbox-linux.ts";
@@ -2412,4 +2412,74 @@ test("acp: archive downloads run through undici's fetch with publicOnlyAgent and
 	const h = await harness({ agents: { main: {} } });
 	t.after(() => h.close());
 	await assert.rejects(() => acpInstall(h.pine.cfg, "antigravity-acp"), /private address/i, "must reach publicOnlyAgent via undici fetch, not fail with a dispatcher mismatch");
+});
+
+test("acp: prefixBlocks merges adjacent text blocks and preserves image blocks in order", () => {
+	const img = { type: "image" as const, data: "AAAA", mimeType: "image/png" };
+	assert.deepEqual(
+		prefixBlocks("[head]", [{ type: "text", text: "line 1" }, { type: "text", text: "line 2" }]),
+		[{ type: "text", text: "[head]\nline 1\nline 2" }],
+	);
+	assert.deepEqual(
+		prefixBlocks("[head]", [{ type: "text", text: "before" }, img, { type: "text", text: "after" }]),
+		[{ type: "text", text: "[head]\nbefore" }, img, { type: "text", text: "after" }],
+	);
+	assert.deepEqual(
+		prefixBlocks("[head]", [{ type: "text", text: "" }, img]),
+		[{ type: "text", text: "[head]" }, img],
+	);
+});
+
+test("acp: planHeldAnswers preserves steered images, strips unsupported images, and extracts Antigravity images for steering", () => {
+	const imgA = { type: "image" as const, data: "AAAA", mimeType: "image/png" };
+	const imgB = { type: "image" as const, data: "BBBB", mimeType: "image/jpeg" };
+
+	// Standard harness supporting images: steered image stays in the MCP answer, no concurrent steer.
+	const std = planHeldAnswers(
+		[{ name: "write", result: { content: [{ type: "text", text: "ok" }] } }],
+		[{ type: "text", text: "check this" }, imgA],
+		{ supportsImages: true, steerImages: false },
+	);
+	assert.equal(std.steerBlocks.length, 0);
+	assert.deepEqual(std.answers[0].content.filter((b) => b.type === "image"), [imgA]);
+	assert.ok(std.answers[0].content.some((b) => b.type === "text" && b.text.includes("check this")));
+
+	// Harness without image capability: steered image is stripped to a text fallback.
+	const noImg = planHeldAnswers(
+		[{ name: "write", result: { content: [{ type: "text", text: "ok" }] } }],
+		[{ type: "text", text: "check this" }, imgA],
+		{ supportsImages: false, steerImages: false },
+	);
+	assert.equal(noImg.steerBlocks.length, 0);
+	assert.equal(noImg.answers[0].content.some((b) => b.type === "image"), false);
+	assert.ok(noImg.answers[0].content.some((b) => b.type === "text" && b.text.includes("check this")));
+
+	// Antigravity steering on tool-result image: stripped from MCP answer, moved into steerBlocks (with any steered text).
+	const agyTool = planHeldAnswers(
+		[{ name: "read", result: { content: [{ type: "text", text: "Read image" }, imgA] } }],
+		[{ type: "text", text: "also look" }],
+		{ supportsImages: true, steerImages: true },
+	);
+	assert.equal(agyTool.answers[0].content.some((b) => b.type === "image"), false);
+	assert.deepEqual(agyTool.steerBlocks.filter((b) => b.type === "image"), [imgA]);
+	assert.ok(agyTool.steerBlocks.some((b) => b.type === "text" && b.text.includes("also look")));
+
+	// Antigravity steering on steered user image during a text-only tool: moved into steerBlocks.
+	const agySteer = planHeldAnswers(
+		[{ name: "write", result: { content: [{ type: "text", text: "ok" }] } }],
+		[{ type: "text", text: "bug here" }, imgB],
+		{ supportsImages: true, steerImages: true },
+	);
+	assert.equal(agySteer.answers[0].content.some((b) => b.type === "image"), false);
+	assert.deepEqual(agySteer.steerBlocks.filter((b) => b.type === "image"), [imgB]);
+	assert.ok(agySteer.steerBlocks.some((b) => b.type === "text" && b.text.includes("bug here")));
+
+	// Antigravity with text-only tool and text-only steer: stays inline, no concurrent steerBlocks.
+	const agyText = planHeldAnswers(
+		[{ name: "write", result: { content: [{ type: "text", text: "ok" }] } }],
+		[{ type: "text", text: "plain note" }],
+		{ supportsImages: true, steerImages: true },
+	);
+	assert.equal(agyText.steerBlocks.length, 0);
+	assert.ok(agyText.answers[0].content.some((b) => b.type === "text" && b.text.includes("plain note")));
 });

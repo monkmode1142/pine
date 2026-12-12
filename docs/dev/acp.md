@@ -136,6 +136,14 @@ Found on Google Antigravity 1.5.2 (`agy_acp_server.par`):
 - Its Go toolbox builder validates every MCP tool's JSON Schema with RE2 and rejects the entire toolbox if any tool
   advertises an ECMAScript-only regex `pattern` or `patternProperties`. `sanitizeAcpSchema()` strips both on
   `tools/list` while pi still validates `tool.parameters` against the full original schema when a tool is called.
+- External MCP tool results carrying `image` content blocks (e.g. `read` on a PNG/JPEG, `browser_take_screenshot`,
+  `app_screenshot`, MCP media servers) pass through Antigravity's `(*providerToolWrapper).offloadMedia`, which writes
+  them to `.system_generated/steps/<N>/media_%d.<ext>` and replaces the block with `[Resource offloaded to ...]`.
+  Because built-in `view_file` is disabled (`enabledTools: []`), the model cannot inspect offloaded images, whereas
+  images sent in `session/prompt` go straight to the model. On `antigravity*` harnesses with `promptCapabilities.image`,
+  pine strips `image` blocks from held MCP tool results (and from steered user messages carrying images) and delivers
+  them via a concurrent steering `session/prompt` sent just before answering the held MCP call(s), waiting briefly
+  for the superseded prompt to hand off its lease while preserving its token usage.
 - Internal executor and execution failures arrive as ordinary `agent_message_chunk` text followed by
   `stopReason: "end_turn"` rather than a JSON-RPC error: fatal toolbox-build failures as `⚠ agent executor error: ...`
   and transient proxy/stream failures as `Agent execution error: ...` (often spanning multiple lines with embedded HTTP
