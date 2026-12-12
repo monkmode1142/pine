@@ -19,7 +19,8 @@ type MediaResolver = (url: string) => string | Promise<ResolvedMedia | null>;
 
 let cachedReleases: ReleaseSummary[] | undefined;
 let releasesRequest: Promise<ReleaseSummary[]> | undefined;
-const enrichedTags = new Set<string>();
+const enrichedTags = new Map<string, string>();
+const highlightSig = (r: ReleaseSummary) => r.highlights.map((h) => h.imageUrl).join("\n");
 const mediaCache = new Map<string, ResolvedMedia>();
 const mediaRequests = new Map<string, Promise<ResolvedMedia | null>>();
 
@@ -359,7 +360,7 @@ export function WhatsNewView({ release, releases, onSelectTag, loading = false, 
 	);
 }
 
-/** Connected What's new section for <NoTab />: fetches recent releases once per session from the daemon and persists per-latest dismissal. */
+/** Connected What's new section for <NoTab />: shows cached releases immediately, refreshes from the daemon (30 min TTL) on mount, and persists per-latest dismissal. */
 export function WhatsNew() {
 	const ready = useModel(store).service.status === "ready";
 	const [releases, setReleases] = useState<ReleaseSummary[] | undefined>(() => cachedReleases);
@@ -368,25 +369,33 @@ export function WhatsNew() {
 
 	useEffect(() => {
 		if (!ready) return;
-		if (cachedReleases) { setReleases(cachedReleases); return; }
 		let cancelled = false;
-		releasesRequest ??= api.releases().then((res) => {
-			if (res.length) {
-				cachedReleases = res;
-				enrichedTags.add(res[0].tag);
-			}
-			releasesRequest = undefined;
-			return res;
+		releasesRequest ??= api.releases()
+			.then((res) => {
+				if (res.length) {
+					cachedReleases = res;
+					for (const r of res) {
+						if (enrichedTags.get(r.tag) !== highlightSig(r)) enrichedTags.delete(r.tag);
+					}
+					if (res[0].highlights.length) enrichedTags.set(res[0].tag, highlightSig(res[0]));
+				}
+				return res;
+			})
+			.catch(() => cachedReleases ?? [])
+			.finally(() => { releasesRequest = undefined; });
+		void releasesRequest.then((res) => {
+			if (!cancelled && (res.length || !cachedReleases)) setReleases(res);
 		});
-		void releasesRequest.then((res) => !cancelled && setReleases(res));
 		return () => { cancelled = true; };
 	}, [ready]);
 
 	const handleSelectTag = useCallback((tag: string) => {
 		setSelectedTag(tag);
 		const target = (cachedReleases ?? releases)?.find((r) => r.tag === tag);
-		if (!target?.highlights.length || enrichedTags.has(tag)) return;
-		enrichedTags.add(tag);
+		if (!target?.highlights.length) return;
+		const sig = highlightSig(target);
+		if (enrichedTags.get(tag) === sig) return;
+		enrichedTags.set(tag, sig);
 		void api.releaseByTag(tag).then((enriched) => {
 			if (!enriched) return;
 			const merge = (list: ReleaseSummary[] | undefined) => list?.map((r) => (r.tag === tag ? enriched : r));

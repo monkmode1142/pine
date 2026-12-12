@@ -28,7 +28,7 @@ export const ALLOWED_RELEASE_MEDIA_HOSTS = new Set([
 ]);
 
 const RELEASE_CACHE_TTL_MS = 30 * 60 * 1000;
-const RELEASE_CACHE_VERSION = 3;
+const RELEASE_CACHE_VERSION = 4;
 const MAX_MEDIA_BYTES = 20 * 1024 * 1024;
 const MAX_CACHED_MEDIA_FILES = 96;
 const MAX_RELEASES = 15;
@@ -100,7 +100,7 @@ function cleanHighlightLabel(raw: string): { title: string; description?: string
 }
 
 function extractHighlights(body: string, releaseUrl: string): ReleaseHighlight[] {
-	const scope = /^###\s+Visual highlights\b[\s\S]*?(?=^##\s|\Z)/im.exec(body)?.[0] ?? body;
+	const scope = /^###\s+Visual highlights\b[\s\S]*?(?=^##\s|(?![\s\S]))/im.exec(body)?.[0] ?? body;
 	const out: ReleaseHighlight[] = [];
 	const seen = new Set<string>();
 	for (const [, aAttrs = "", imgAttrs = ""] of scope.matchAll(/<a\b([^>]*)>\s*<img\b([^>]*?)\/?\s*>\s*<\/a>/gi)) {
@@ -284,16 +284,22 @@ export async function recentReleases(home: string, opts: { fresh?: boolean; apiU
 			for (const rel of collected) {
 				const prev = prevByTag.get(rel.tag);
 				if (prev) {
+					const prevImages = new Set(prev.highlights.map((h) => h.imageUrl));
 					const videoByImage = new Map(prev.highlights.filter((h) => h.videoUrl).map((h) => [h.imageUrl, h.videoUrl!]));
 					for (const h of rel.highlights) {
 						const v = videoByImage.get(h.imageUrl);
 						if (v) h.videoUrl = v;
 					}
-					if (prevEnriched.has(rel.tag)) nextEnriched.add(rel.tag);
+					// Keep enriched only when highlights were already present and no new enrichable highlight appeared
+					// (e.g. visual highlights edited into a release body after initial publish).
+					const enrichable = rel.highlights.slice(0, MAX_VIDEO_ENRICH);
+					if (prevEnriched.has(rel.tag) && enrichable.length > 0 && enrichable.every((h) => prevImages.has(h.imageUrl))) {
+						nextEnriched.add(rel.tag);
+					}
 				}
 			}
 			const latest = collected[0];
-			if (latest && !nextEnriched.has(latest.tag)) {
+			if (latest && latest.highlights.length > 0 && !nextEnriched.has(latest.tag)) {
 				await enrichReleaseVideos(latest);
 				nextEnriched.add(latest.tag);
 			}
