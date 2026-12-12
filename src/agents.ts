@@ -4015,7 +4015,7 @@ export class AgentManager {
 		const base = outside ? text.slice(0, -2) : text;
 		const end = outside ? "~u" : "";
 		if (!agentId || !this.cfg.agents[agentId]) return `${sessionKey(base)}${end}`;
-		if (base === sessionKey(base) && this.tasks.sessions(agentId).some((s) => s.session.replace(/~u$/, "") === base)) return `${base}${end}`;
+		if (base === sessionKey(base) && (this.tasks.hasSession(agentId, base) || this.tasks.hasSession(agentId, base + "~u"))) return `${base}${end}`;
 		const keys = this.namedKeys(agentId, base);
 		return `${keys.find((k) => !k.startsWith("thread-")) ?? keys[0] ?? this.keyForName(agentId, base)}${end}`;
 	}

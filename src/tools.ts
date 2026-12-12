@@ -3395,7 +3395,12 @@ ${found.description}`,
 							return `- ${label}${a.id === agent.id && c.session === mine ? " (the one you are in)" : ""}: ${bits.filter(Boolean).join(" · ")}`;
 						});
 						// A tab that was opened and nothing said in it yet.
-						for (const t of manager.uiTabs().tabs) if (t.agent === a.id && !list.some((c) => c.session === manager.existingKey(t.session, a.id))) rows.push(`- ${manager.existingKey(t.session, a.id)}: open in a tab · nothing said in it yet`);
+						const sessions = new Set(list.map((c) => c.session));
+						for (const t of manager.uiTabs().tabs) {
+							if (t.agent !== a.id) continue;
+							const key = manager.existingKey(t.session, a.id);
+							if (!sessions.has(key)) rows.push(`- ${key}: open in a tab · nothing said in it yet`);
+						}
 						count += rows.length;
 						const groups = manager.groupList(a.id).groups;
 						const grouped = groups.length ? `\n  groups: ${groups.map((g) => `${g.name} (${g.conversations})`).join(", ")}` : "";
