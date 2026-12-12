@@ -987,8 +987,6 @@ export class Store extends Model {
 	allApprovals = new Map<string, { req: Approval; at: number }>();
 	/** Every open agent questionnaire across all agents and conversations (`GET /questions?status=open`). */
 	allQuestions = new Map<number, KeptQuestion>();
-	/** Keys of attention items snoozed from the floating bottom-right toast stack (still visible in the Attention drawer). */
-	snoozedToasts = new Set<string>();
 	/** The sign-in choices the owner folded away: their card is not shown until they are opened again. */
 	later = new Set<string>();
 	/** What the app's icon last said, so that it is told only when that changes. */
@@ -2046,7 +2044,6 @@ export class Store extends Model {
 		this.attentionFocus = undefined;
 		this.allApprovals.clear();
 		this.allQuestions.clear();
-		this.snoozedToasts.clear();
 		this.pendingFind = undefined;
 		this.settingsAgent = undefined;
 		this.codeFiles.clear();
@@ -8288,16 +8285,6 @@ export class Store extends Model {
 		if (tab.dockOpen && !items.some((i) => i.id === tab.dockOpen)) tab.dockOpen = items[0].id;
 	}
 
-	/** Other open tabs currently waiting for the owner's approval, secret input, or answer. */
-	waitingTabs(exclude?: Tab): Tab[] {
-		return this.tabs.filter((t) => t !== exclude && this.waits(t));
-	}
-
-	/** Count of waiting items on a tab (approvals + open questionnaire as 1 item). */
-	waitingCount(tab: Tab): number {
-		return this.dockItems(tab).length || tab.approvals.size;
-	}
-
 	/** The sign-in choice of a conversation whose card is shown above its composer: the first of its own that is open and not folded. */
 	openChoice(tab: Tab): Of<"approval"> | undefined {
 		if (tab.dockFolded) return undefined;
@@ -8384,11 +8371,6 @@ export class Store extends Model {
 	setAttentionFilter(filter: AttentionFilter): void {
 		if (this.attentionFilter === filter) return;
 		this.attentionFilter = filter;
-		this.touch();
-	}
-
-	snoozeToast(key: string): void {
-		this.snoozedToasts.add(key);
 		this.touch();
 	}
 
@@ -8479,27 +8461,6 @@ export class Store extends Model {
 	}
 
 	/**
-	 * Waiting items shown in the floating bottom-right toast stack (un-snoozed, newest first).
-	 * Items already visible in the active tab's unfolded inline composer rail are omitted so the
-	 * owner is never prompted twice on the same screen; they still appear in `attentionItems()`.
-	 */
-	toastItems(): AttentionItem[] {
-		const active = this.active;
-		const inlineActive = active && active.kind === "chat" && !active.dockFolded ? active : undefined;
-		const inlineQ = inlineActive ? this.openQuestions(inlineActive) : undefined;
-		return this.attentionItems()
-			.filter((it) => {
-				if (this.snoozedToasts.has(it.key)) return false;
-				if (inlineActive) {
-					if (it.req && inlineActive.approvals.has(it.req.id)) return false;
-					if (it.turn && inlineQ && inlineActive.agent === it.turn.agent && inlineActive.session === it.turn.session && inlineQ.task === it.turn.task) return false;
-				}
-				return true;
-			})
-			.reverse();
-	}
-
-	/**
 	 * Bulk-decides a group or selection of plain yes/no approvals. Requests requiring secret inputs or
 	 * sign-in choices are ignored so they can never be accidentally bulk-allowed.
 	 */
@@ -8529,7 +8490,6 @@ export class Store extends Model {
 			if (!res) return;
 		}
 		for (const q of turn.questions) this.allQuestions.delete(q.id);
-		this.snoozedToasts.delete(`q:${turn.agent}:${turn.session}:${turn.task}`);
 		this.touch();
 		this.badge();
 	}
@@ -8538,7 +8498,6 @@ export class Store extends Model {
 	async dismissAttentionQuestion(turn: { agent: string; session: string; task: number; questions: KeptQuestion[] }): Promise<void> {
 		await Promise.all(turn.questions.map((q) => this.attempt(() => api.cancelQuestion(q.id))));
 		for (const q of turn.questions) this.allQuestions.delete(q.id);
-		this.snoozedToasts.delete(`q:${turn.agent}:${turn.session}:${turn.task}`);
 		this.touch();
 		this.badge();
 	}
@@ -8584,10 +8543,7 @@ export class Store extends Model {
 			}
 		}
 		for (const id of [...this.allApprovals.keys()]) {
-			if (!open.has(id)) {
-				this.allApprovals.delete(id);
-				this.snoozedToasts.delete(`a:${id}`);
-			}
+			if (!open.has(id)) this.allApprovals.delete(id);
 		}
 		if (includeNew) await this.pending(pending);
 		else await this.refreshOpenQuestions();
@@ -8988,7 +8944,7 @@ export class Store extends Model {
 				if (tab) {
 					this.takeAsk(tab, p, true);
 				} else {
-					// Background / closed conversation: stays in Attention (toast + drawer) instead of hijacking an unrelated tab.
+					// Background / closed conversation: stays in Attention instead of hijacking an unrelated tab.
 					if (!this.focused && this.agent(p.of ?? p.agent)?.notify !== false) {
 						const ctx = p.title || (p.session && p.session !== "main" ? p.session : undefined);
 						const n = formatApprovalNotification(p, ctx ? short(oneLine(ctx), 48) : undefined);
@@ -8998,7 +8954,6 @@ export class Store extends Model {
 				}
 			} else if (e.topic === "approval/decided") {
 				this.allApprovals.delete(p.id);
-				this.snoozedToasts.delete(`a:${p.id}`);
 				if (this.attentionFocus === `a:${p.id}`) this.attentionFocus = undefined;
 				for (const tab of this.tabs) {
 					const item = tab.approvals.get(p.id);
@@ -9054,12 +9009,7 @@ export class Store extends Model {
 		}
 		if (e.topic === "question/answered" || e.topic === "question/cancelled") {
 			if (typeof p.id === "number") {
-				const had = this.allQuestions.get(p.id);
 				this.allQuestions.delete(p.id);
-				if (had) {
-					const still = [...this.allQuestions.values()].some((q) => q.agent === had.agent && q.session === had.session && q.task === had.task);
-					if (!still) this.snoozedToasts.delete(`q:${had.agent}:${had.session}:${had.task}`);
-				}
 				this.dirty.add(this);
 			}
 			return;

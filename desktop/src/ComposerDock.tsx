@@ -1,6 +1,5 @@
 import { cn } from "cn";
 import {
-	ArrowRightIcon,
 	ChevronDownIcon,
 	ChevronRightIcon,
 	ChevronUpIcon,
@@ -567,53 +566,5 @@ export function ComposerDock({ tab }: { tab: Tab }) {
 			onDraftChange={(task, picked, typed, step) => s.setQuestionDraft(tab, task, picked, typed, step)}
 			onSendQuestions={(text) => void s.answerQuestions(tab, text)}
 		/>
-	);
-}
-
-/**
- * Non-blocking in-app alert shown when another conversation tab needs the owner's input
- * (approvals, secret inputs, or unanswered questions), even while the current tab is busy.
- */
-export function CrossTabWaitingBar({ current, className }: { current?: Tab; className?: string }) {
-	const s = useModel(store);
-	const others = s.waitingTabs(current);
-	if (!others.length) return null;
-
-	// Prioritize tabs waiting on approvals/tokens before questions-only tabs.
-	const target = others.find((t) => t.approvals.size > 0) ?? others[0];
-	const count = s.waitingCount(target);
-	const label = s.hasTitle(target.agent, target.session) ? s.titleOf(target.agent, target.session) : target.session;
-	const extra = others.length - 1;
-
-	return (
-		<Item variant="outline" size="xs" data-slot="cross-tab-waiting" className={cn("flex-nowrap bg-card", className)}>
-			<ItemMedia variant="icon" className="text-warn">
-				<TriangleAlertIcon />
-			</ItemMedia>
-			<ItemContent className="min-w-0">
-				<ItemTitle className="line-clamp-1 text-xs font-normal text-muted-foreground">
-					<span className="font-medium text-foreground">
-						{target.agent} · {label}
-					</span>{" "}
-					{extra > 0
-						? `and ${plural(extra, "other conversation")} waiting for you`
-						: `has ${plural(count, "item")} waiting for you`}
-				</ItemTitle>
-			</ItemContent>
-			<ItemActions className="shrink-0">
-				<Button
-					variant="outline"
-					size="xs"
-					data-action="go-waiting"
-					onClick={() => {
-						s.activate(target);
-						if (target.dockFolded) s.foldDock(target, false);
-					}}
-				>
-					Go there
-					<ArrowRightIcon data-icon="inline-end" />
-				</Button>
-			</ItemActions>
-		</Item>
 	);
 }

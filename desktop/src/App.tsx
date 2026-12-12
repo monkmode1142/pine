@@ -29,8 +29,7 @@ import { Breakable, MachineList, NewAgent, Settings, ThingDialog } from "./Setti
 import { HomeFiles } from "./HomeFiles.tsx";
 import { Manual } from "./Manual.tsx";
 import { computerWord, firstScreen, isLocalHome, isPaired, localHomeOf, noMachineSaid } from "./machines.ts";
-import { CrossTabWaitingBar } from "./ComposerDock.tsx";
-import { AttentionDrawer, AttentionToasts, AttentionTrigger } from "./Attention.tsx";
+import { AttentionDrawer, AttentionTrigger } from "./Attention.tsx";
 import { Palette } from "./Palette.tsx";
 import { PairConfirm } from "./Pairing.tsx";
 import { PickDialog } from "./PickDialog.tsx";
@@ -1347,20 +1346,6 @@ function NoTab() {
 
 // ---- what lies over the window for a moment --------------------------------------------------------------
 
-/** Non-blocking cross-tab alert shown when the owner is viewing Settings, Manual, Files, Events, or NoTab. */
-function GlobalWaitingBar() {
-	const s = useModel(store);
-	const active = s.active;
-	if (active && (active.kind === "chat" || active.kind === "task")) return null;
-	if (!s.waitingTabs(active).length) return null;
-	return (
-		<div className="shrink-0 px-4 pb-2">
-			<div className="mx-auto w-full max-w-3xl">
-				<CrossTabWaitingBar current={active} />
-			</div>
-		</div>
-	);
-}
 function Help({ close }: { close: () => void }) {
 	const keys: Array<[string, string]> = [
 		["↩", "Send. If the agent is working, it reads the message at the next step"],
@@ -1670,7 +1655,6 @@ export function App() {
 							<div className="flex min-h-0 min-w-0 flex-1 flex-col">
 								<SidebarSignals />
 								<DockArea column={column} />
-								<GlobalWaitingBar />
 							</div>
 							<AttentionDrawer />
 						</ResizablePanel>
@@ -1689,7 +1673,6 @@ export function App() {
 			{s.newAgent ? <NewAgent close={() => ((s.newAgent = false), s.touch())} made={(id) => ((s.newAgent = false), s.touch(), void s.openTab(id, "main"))} /> : null}
 			{s.palette ? <Palette /> : null}
 			<ConversationPreviewHoverHost />
-			<AttentionToasts />
 			{help ? <Help close={() => setHelp(false)} /> : null}
 		</div>
 	);

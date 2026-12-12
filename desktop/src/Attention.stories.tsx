@@ -1,5 +1,5 @@
 import type { Meta, StoryObj } from "@storybook/react-vite";
-import { AttentionDrawer, AttentionToasts, AttentionTrigger } from "./Attention.tsx";
+import { AttentionDrawer, AttentionTrigger } from "./Attention.tsx";
 import type { AgentInfo, Approval, Conversation, KeptQuestion } from "./api.ts";
 import { store } from "./model.ts";
 
@@ -121,7 +121,6 @@ function seed(open: boolean, empty: boolean) {
 	]);
 	store.allApprovals = empty ? new Map() : new Map(sampleApprovals.map((req, i) => [req.id, { req, at: now - (sampleApprovals.length - i) * 5_000 }]));
 	store.allQuestions = empty ? new Map() : new Map(sampleQuestions.map((q) => [q.id, q]));
-	store.snoozedToasts = new Set();
 	store.attentionOpen = open;
 	store.attentionFocus = undefined;
 	store.attentionFilter = "all";
@@ -140,7 +139,6 @@ function Frame({ open, empty = false }: { open: boolean; empty?: boolean }) {
 				</div>
 			</div>
 			<AttentionDrawer />
-			<AttentionToasts />
 		</div>
 	);
 }
@@ -149,8 +147,8 @@ const meta = {
 	component: Frame,
 	parameters: { layout: "fullscreen" },
 	beforeEach: () => {
-		const { agents, conversations, allApprovals, allQuestions, snoozedToasts, attentionOpen, attentionFocus, attentionFilter } = store;
-		return () => void Object.assign(store, { agents, conversations, allApprovals, allQuestions, snoozedToasts, attentionOpen, attentionFocus, attentionFilter });
+		const { agents, conversations, allApprovals, allQuestions, attentionOpen, attentionFocus, attentionFilter } = store;
+		return () => void Object.assign(store, { agents, conversations, allApprovals, allQuestions, attentionOpen, attentionFocus, attentionFilter });
 	},
 } satisfies Meta<typeof Frame>;
 export default meta;
@@ -160,8 +158,8 @@ type Story = StoryObj<typeof meta>;
 /** Docked Attention drawer showing permissions, critical hold-out, token input, and a questionnaire grouped across agents. */
 export const DrawerMixed: Story = { args: { open: true } };
 
-/** Live non-blocking toast stack when the drawer is closed (max 2 compact cards + overflow summary card). */
-export const ToastsLive: Story = { args: { open: false } };
+/** Closed drawer showing the top-bar `Needs you` trigger with its hover overview card. */
+export const TriggerClosed: Story = { args: { open: false } };
 
 /** Empty Attention drawer when nothing is waiting across any agent. */
 export const DrawerEmpty: Story = { args: { open: true, empty: true } };
