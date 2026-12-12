@@ -43,7 +43,7 @@ Daemon
                                   and say on one line of JSON where it answers and with which token. A daemon
                                   it started runs until this command is ended or the command's input closes (--keep:
                                   only until it is ended)
-  pine dev-model [--port 7464] [--model haiku]
+  pine dev-model [--port 7125] [--model haiku]
                                   OpenAI-compatible model server backed by "claude -p" (development only)
   pine update [--check]           bring pine up to date (npm for an install, git for a checkout) with what the
                                   new version needs; --check only says whether there is something newer
@@ -594,7 +594,7 @@ async function main(): Promise<void> {
 
 	if (cmd === "dev-model") {
 		const { startClaudeModel } = await import("./dev/claude-model.ts");
-		const server = await startClaudeModel({ port: Number(flags.port ?? 7464), model: typeof flags.model === "string" ? flags.model : "haiku", log: (l) => console.error(`${new Date().toISOString()} ${l}`) });
+		const server = await startClaudeModel({ port: Number(flags.port ?? 7125), model: typeof flags.model === "string" ? flags.model : "haiku", log: (l) => console.error(`${new Date().toISOString()} ${l}`) });
 		out(`claude -p model server on ${server.baseUrl} (model ids: claude-haiku, claude-sonnet, claude-opus). Ctrl-C to stop.`);
 		process.on("SIGINT", () => void server.close().then(() => process.exit(0)));
 		return;

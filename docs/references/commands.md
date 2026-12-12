@@ -46,7 +46,7 @@ Bare defaults: `pine` opens the terminal UI on a TTY (prints help otherwise); `p
 | `pine list [--json] [--home <dir>]` | Lists running pine daemons on this host (PID, command, home, control API address, uptime; excludes WSL and remote hosts). `--home` filters to one home. |
 | `pine killall [--home <dir>]` | Stops every daemon `pine list` finds (SIGTERM, SIGKILL after 12 s; immediate on Windows). `--home` filters to one home. |
 | `pine kill <pid> [--home <dir>]` | Stops one pine daemon by PID; refuses non-pine PIDs and, with `--home`, other homes' PIDs. |
-| `pine dev-model [--port 7464] [--model haiku]` | Development-only OpenAI-compatible server backed by `claude -p` ([docs/dev/operations.md](../dev/operations.md)). |
+| `pine dev-model [--port 7125] [--model haiku]` | Development-only OpenAI-compatible server backed by `claude -p` ([docs/dev/operations.md](../dev/operations.md)). |
 
 ## Agents
 

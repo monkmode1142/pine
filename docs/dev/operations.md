@@ -25,7 +25,7 @@ git clone https://github.com/pmndre/pine ~/dev/pine
 
 ## `pine dev-model`
 
-`pine dev-model [--port 7464] [--model haiku]` serves an OpenAI-compatible API backed by
+`pine dev-model [--port 7125] [--model haiku]` serves an OpenAI-compatible API backed by
 `claude -p` (`src/dev/claude-model.ts`), with model ids `claude-haiku`, `claude-sonnet`,
 `claude-opus`. A configuration whose model is `dev/...` uses it; `pine service` starts it when
 nothing serves it. For development and the live tests only.
