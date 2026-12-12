@@ -9,9 +9,9 @@ import type { ToolCallsMode } from "./work-runs.ts";
 import { useEffect, useRef, useSyncExternalStore } from "react";
 import { toast } from "@/components/ui/toast";
 import { type AgentDetail, type AgentInfo, api, bytesOf, type BackgroundJob, type BrowserState, type CompactionMeta, type KeptQuestion, type Notice, type Approval, type AskedQuestion, type Conversation, type CostUse, type GitBrief, type GitPrBrief, type GitStackBrief, type GoalInfo, type RepoBranches, type SwarmInfo, type GroupList, media, type WorktreeInfo, type WorktreeMade, type WorktreeNudge, type BoardBrief, type PineEvent, type Program, type QueuedTask, type Quota, type Skill, type Stats, type Task, type Todo, type TranscriptEntry } from "./api.ts";
-import { approvalKind, type AttentionFilter, type AttentionItem, type AttentionProvenance, folderLabelOf, isYesNoApproval } from "./attention.ts";
+import { approvalKind, type AttentionFilter, type AttentionItem, type AttentionProvenance, folderLabelOf, isYesNoApproval, matchesAttentionFilter } from "./attention.ts";
 import { bridge, orderShareAgents, type AppState, type ChromeLayout, type IncomingShare, type NotifyOptions, type Prefs, type ServiceState, type ShareTarget, type SidebarLayout, type Update, type WindowAppearance, type WindowAppearanceSupport, type WindowDraft, type WindowLayout, type WindowTabRef, type WindowWidths } from "./bridge.ts";
-import { formatApprovalNotification, formatDoneNotification, formatQuestionNotification } from "../electron/notifications.ts";
+import { cleanText, formatApprovalNotification, formatDoneNotification, formatQuestionNotification } from "../electron/notifications.ts";
 import { cleanAppearance, isTranslucentMaterial } from "../electron/window-appearance.ts";
 import { cleanEnvSidebar, isChangesRange, isCodeView, isNonChatTab, sidebarOf, type ActiveTabRef, type ChangesRangeName, type CodeViewName, type DockItem, type EnvSidebar, type NonChatTab } from "../electron/window-layout.ts";
 import { addPrinted, baseName, childKind, describeEphemeral, errText, eventBody, eventLabel, isConversationTurn, isGoalRound, learnHome, localAddress, MODES, oneLine, parseCompactionTokens, plural, short, shortcut, type Speed, speedOf, speedText, taskSummary, threadFrom, tilde, took, undoLines } from "./text.ts";
@@ -987,6 +987,8 @@ export class Store extends Model {
 	allApprovals = new Map<string, { req: Approval; at: number }>();
 	/** Every open agent questionnaire across all agents and conversations (`GET /questions?status=open`). */
 	allQuestions = new Map<number, KeptQuestion>();
+	/** Active stock toasts for background-session attention items (`a:<id>` or `q:<agent>:<session>:<task>`). */
+	private attentionToasts = new Map<string, { toastId: string; agent: string; session?: string }>();
 	/** The sign-in choices the owner folded away: their card is not shown until they are opened again. */
 	later = new Set<string>();
 	/** What the app's icon last said, so that it is told only when that changes. */
@@ -2044,6 +2046,7 @@ export class Store extends Model {
 		this.attentionFocus = undefined;
 		this.allApprovals.clear();
 		this.allQuestions.clear();
+		this.clearAttentionToasts();
 		this.pendingFind = undefined;
 		this.settingsAgent = undefined;
 		this.codeFiles.clear();
@@ -4133,6 +4136,7 @@ export class Store extends Model {
 		if (tab.kind === "chat" && this.opened && !this.fromSidebar && options?.reveal !== false) this.revealConversation(tab.agent, tab.session, true);
 		if (tab.kind === "chat") ((this.chatLast = tab), this.ended.delete(`${tab.agent}:${tab.session}`));
 		this.placeNoModelNotice(tab);
+		this.closeAttentionToastsForTab(tab);
 		this.place(tab);
 		this.dock = dock.setFront(this.dock, tab.item);
 		this.focus = dock.groupHolding(this.dock, tab.item)?.id ?? this.focus;
@@ -8352,8 +8356,159 @@ export class Store extends Model {
 
 	openAttention(focus?: string): void {
 		this.attentionOpen = true;
-		if (focus !== undefined) this.attentionFocus = focus;
+		if (focus !== undefined) {
+			this.attentionFocus = focus;
+			if (this.attentionFilter !== "all") {
+				const target = this.attentionItems().find((it) => it.key === focus);
+				if (target && !matchesAttentionFilter(target, this.attentionFilter)) this.attentionFilter = "all";
+			}
+		}
+		this.clearAttentionToasts();
 		this.touch();
+	}
+
+	/** Whether a tab is currently drawn on screen (front of the active sheet or any visible split pane). */
+	private isTabVisible(tab: Tab | undefined): boolean {
+		if (!tab) return false;
+		if (this.sheets) return this.active === tab;
+		return dock.groupsOf(this.dock).some((g) => g.front === tab.item);
+	}
+
+	private closeAttentionToast(key: string): void {
+		const entry = this.attentionToasts.get(key);
+		if (!entry) return;
+		this.attentionToasts.delete(key);
+		toast.close(entry.toastId);
+	}
+
+	private closeAttentionToastsForTab(tab: Tab): void {
+		if (tab.kind !== "chat" || !this.attentionToasts.size) return;
+		for (const [key, entry] of [...this.attentionToasts]) {
+			const matchApproval = key.startsWith("a:") && tab.approvals.has(key.slice(2));
+			const matchSession = entry.agent === tab.agent && entry.session === tab.session;
+			if (matchApproval || matchSession) this.closeAttentionToast(key);
+		}
+	}
+
+	private clearAttentionToasts(): void {
+		for (const key of [...this.attentionToasts.keys()]) this.closeAttentionToast(key);
+	}
+
+	/** Jump to the conversation holding a pending approval (opening its tab if needed), falling back to Attention if it has no conversation. */
+	private async reviewAttentionApproval(req: Approval): Promise<void> {
+		const existing = this.tabFor(req);
+		if (existing) {
+			this.activate(existing);
+			this.ask(req.id);
+			return;
+		}
+		const prov = this.attentionProvenance(req.agent, req.session, req);
+		let session = prov.session;
+		if (!session && req.root !== undefined) {
+			const task = await this.attempt(() => api.taskRecord(req.root!));
+			if (task?.session) session = task.session.replace(/~u$/, "");
+		}
+		if (session && this.agent(prov.avatarAgent)) {
+			await this.openAttentionSource(prov.avatarAgent, session);
+			const opened = this.tabFor(req) ?? this.tabs.find((t) => t.kind === "chat" && t.agent === prov.avatarAgent && t.session === session);
+			if (opened) {
+				if (!opened.approvals.has(req.id) && this.allApprovals.has(req.id)) this.takeAsk(opened, req, false);
+				this.ask(req.id);
+				return;
+			}
+		}
+		this.openAttention(`a:${req.id}`);
+	}
+
+	/** Jump to the conversation holding an open questionnaire (opening its tab if needed) and unfold its question card. */
+	private async reviewAttentionQuestion(agent: string, session: string): Promise<void> {
+		const plain = session.replace(/~u$/, "");
+		const existing = this.tabs.find((t) => t.kind === "chat" && t.agent === agent && t.session === plain);
+		if (existing) {
+			this.activate(existing);
+		} else if (this.agent(agent)) {
+			await this.openAttentionSource(agent, plain);
+		} else {
+			this.openAttention();
+			return;
+		}
+		const target = this.tabs.find((t) => t.kind === "chat" && t.agent === agent && t.session === plain);
+		if (target) {
+			target.dockFolded = false;
+			target.folded = undefined;
+			target.dockOpen = "questions";
+			target.touch();
+			this.touch();
+		}
+	}
+
+	/**
+	 * Pop a transient stock toast when another (non-visible) session triggers a permission, secret/token
+	 * prompt, or sign-in choice. Suppressed when the item's own conversation is already visible on screen
+	 * or when the Attention drawer is open.
+	 */
+	private toastBackgroundApproval(req: Approval, tab?: Tab): void {
+		if (this.attentionOpen || this.isTabVisible(tab)) return;
+		const key = `a:${req.id}`;
+		this.closeAttentionToast(key);
+		const prov = this.attentionProvenance(req.agent, req.session, req);
+		const agent = cleanText(prov.agent, 40) || "Pine";
+		const kind = approvalKind(req);
+		const n = formatApprovalNotification(req);
+		const title = kind === "token" ? `${agent} · Secret needed` : kind === "choice" ? `${agent} · Choice needed` : n.title;
+		const ctx = prov.sessionTitle && prov.sessionTitle !== "main" ? prov.sessionTitle : prov.folderLabel;
+		const body = cleanText(ctx ? `${ctx} — ${n.body}` : n.body, 140);
+		const type = req.critical ? "error" : kind === "choice" ? "info" : "warning";
+		const toastId = toast.add({
+			title,
+			description: body,
+			type,
+			timeout: 8000,
+			priority: "high",
+			actionProps: {
+				children: "Review",
+				onClick: () => {
+					this.closeAttentionToast(key);
+					void this.reviewAttentionApproval(req);
+				},
+			},
+			onClose: () => {
+				if (this.attentionToasts.get(key)?.toastId === toastId) this.attentionToasts.delete(key);
+			},
+		});
+		this.attentionToasts.set(key, { toastId, agent: prov.avatarAgent, session: prov.session });
+	}
+
+	/**
+	 * Pop a transient stock toast when another (non-visible) session opens a questionnaire.
+	 * Suppressed when the conversation is already visible on screen or when the Attention drawer is open.
+	 */
+	private toastBackgroundQuestion(agent: string, session: string, task: number, q: { header?: string; question?: string }, tab?: Tab): void {
+		if (this.attentionOpen || this.isTabVisible(tab)) return;
+		const key = `q:${agent}:${session}:${task}`;
+		this.closeAttentionToast(key);
+		const prov = this.attentionProvenance(agent, session);
+		const n = formatQuestionNotification(agent, q);
+		const ctx = prov.sessionTitle && prov.sessionTitle !== "main" ? prov.sessionTitle : prov.folderLabel;
+		const body = cleanText(ctx ? `${ctx} — ${n.body}` : n.body, 140);
+		const toastId = toast.add({
+			title: n.title,
+			description: body,
+			type: "info",
+			timeout: 8000,
+			priority: "high",
+			actionProps: {
+				children: "Review",
+				onClick: () => {
+					this.closeAttentionToast(key);
+					void this.reviewAttentionQuestion(agent, session);
+				},
+			},
+			onClose: () => {
+				if (this.attentionToasts.get(key)?.toastId === toastId) this.attentionToasts.delete(key);
+			},
+		});
+		this.attentionToasts.set(key, { toastId, agent: prov.avatarAgent, session: prov.session });
 	}
 
 	closeAttention(): void {
@@ -8490,6 +8645,7 @@ export class Store extends Model {
 			if (!res) return;
 		}
 		for (const q of turn.questions) this.allQuestions.delete(q.id);
+		this.closeAttentionToast(`q:${turn.agent}:${turn.session}:${turn.task}`);
 		this.touch();
 		this.badge();
 	}
@@ -8498,6 +8654,7 @@ export class Store extends Model {
 	async dismissAttentionQuestion(turn: { agent: string; session: string; task: number; questions: KeptQuestion[] }): Promise<void> {
 		await Promise.all(turn.questions.map((q) => this.attempt(() => api.cancelQuestion(q.id))));
 		for (const q of turn.questions) this.allQuestions.delete(q.id);
+		this.closeAttentionToast(`q:${turn.agent}:${turn.session}:${turn.task}`);
 		this.touch();
 		this.badge();
 	}
@@ -8543,7 +8700,10 @@ export class Store extends Model {
 			}
 		}
 		for (const id of [...this.allApprovals.keys()]) {
-			if (!open.has(id)) this.allApprovals.delete(id);
+			if (!open.has(id)) {
+				this.allApprovals.delete(id);
+				this.closeAttentionToast(`a:${id}`);
+			}
 		}
 		if (includeNew) await this.pending(pending);
 		else await this.refreshOpenQuestions();
@@ -8938,6 +9098,7 @@ export class Store extends Model {
 
 		if (ns === "approval") {
 			if (e.topic === "approval/requested") {
+				const isNew = !this.allApprovals.has(p.id);
 				this.allApprovals.set(p.id, { req: p, at: e.ts ?? Date.now() });
 				this.dirty.add(this);
 				const tab = this.tabFor(p);
@@ -8952,8 +9113,10 @@ export class Store extends Model {
 					}
 					this.badge();
 				}
+				if (isNew) this.toastBackgroundApproval(p, tab);
 			} else if (e.topic === "approval/decided") {
 				this.allApprovals.delete(p.id);
+				this.closeAttentionToast(`a:${p.id}`);
 				if (this.attentionFocus === `a:${p.id}`) this.attentionFocus = undefined;
 				for (const tab of this.tabs) {
 					const item = tab.approvals.get(p.id);
@@ -8974,6 +9137,7 @@ export class Store extends Model {
 			return;
 		}
 		if (e.topic === "question/asked") {
+			const isNew = typeof p.id === "number" ? !this.allQuestions.has(p.id) : true;
 			if (typeof p.id === "number" && typeof p.agent === "string" && typeof p.session === "string" && typeof p.task === "number" && typeof p.question === "string") {
 				this.allQuestions.set(p.id, {
 					id: p.id,
@@ -8993,23 +9157,32 @@ export class Store extends Model {
 			// Said once for a turn's questions, in pine's words: what they ask is shown in the conversation or Attention.
 			if (p.at !== 0) return;
 			const tab = this.tabs.find((t) => t.kind === "chat" && t.agent === p.agent && t.session === p.session);
+			const qText = { header: typeof p.header === "string" ? p.header : undefined, question: typeof p.question === "string" ? p.question : undefined };
 			if (tab) {
-				const n = formatQuestionNotification(String(p.agent), { header: typeof p.header === "string" ? p.header : undefined, question: typeof p.question === "string" ? p.question : undefined }, this.notificationContext(tab));
+				const n = formatQuestionNotification(String(p.agent), qText, this.notificationContext(tab));
 				this.attention(n.title, n.body, tab, n.options, String(p.agent));
 				this.dirty.add(tab);
 			} else {
 				if (!this.focused && this.agent(String(p.agent))?.notify !== false) {
 					const ctx = p.session && p.session !== "main" ? this.titleOf(String(p.agent), String(p.session)) : undefined;
-					const n = formatQuestionNotification(String(p.agent), { header: typeof p.header === "string" ? p.header : undefined, question: typeof p.question === "string" ? p.question : undefined }, ctx ? short(oneLine(ctx), 48) : undefined);
+					const n = formatQuestionNotification(String(p.agent), qText, ctx ? short(oneLine(ctx), 48) : undefined);
 					void bridge.notify(n.title, n.body, `attention:q:${p.agent}:${p.session}:${p.task}`, n.options);
 				}
 				this.badge();
+			}
+			if (isNew && typeof p.agent === "string" && typeof p.session === "string" && typeof p.task === "number") {
+				this.toastBackgroundQuestion(p.agent, p.session, p.task, qText, tab);
 			}
 			return;
 		}
 		if (e.topic === "question/answered" || e.topic === "question/cancelled") {
 			if (typeof p.id === "number") {
+				const had = this.allQuestions.get(p.id);
 				this.allQuestions.delete(p.id);
+				if (had) {
+					const still = [...this.allQuestions.values()].some((q) => q.agent === had.agent && q.session === had.session && q.task === had.task);
+					if (!still) this.closeAttentionToast(`q:${had.agent}:${had.session}:${had.task}`);
+				}
 				this.dirty.add(this);
 			}
 			return;

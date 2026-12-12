@@ -233,10 +233,13 @@ below the input before sending. Closing an unsent draft leaves no empty session 
   expanded secret inputs save directly to `~/.pine/.env` while blocking pastes into the composer
   below. Question cards can still be turned off in Settings > General, and typing in the composer
   always answers in your own words.
-- **Cross-tab alerts and notifications**: Waiting items in another conversation show a non-blocking
-  banner above the rail with a **Go there** button (even while the current tab is busy or on
-  Settings/Events/Manual), alongside sidebar `!` badges and native OS notifications when Pine is
-  unfocused.
+- **Attention drawer, background toasts, and OS notifications**: Waiting permissions, secret
+  requests, and questionnaires from any conversation collect in the **Attention** drawer (top-bar
+  bell or `⇧⌘N` / `Ctrl+Shift+N`), with bulk allow/deny for safe permissions. While you're looking
+  at a different session and the Attention drawer is closed, a brief corner toast also appears with
+  a **Review** button that jumps straight to that conversation (opening its tab if closed) with the
+  item expanded; nothing pops up for a conversation already visible on screen. Native OS
+  notifications fire when Pine is unfocused.
 
 ### Rich media, Mermaid, and image lightbox
 
