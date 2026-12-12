@@ -5,19 +5,21 @@
 // is added through the route Settings > Models uses, so that the daemon chooses the agents' model as
 // it does there (`settleModel`). Pinecone (llama.cpp on 8080 with its MCP server on 8090) adds its
 // MCP server for all agents too, through the owner's own route for MCP servers.
-import { useEffect } from "react";
+import { type ReactNode, useEffect } from "react";
 import { FieldCard, FormCard } from "@/components/field-card";
 import { Pulse } from "@/components/pulse";
 import { type HostedCard, QuestionCard, useHostedCard } from "@/components/question-card";
 import { Button } from "@/components/ui/button";
 import { Item, ItemActions, ItemContent, ItemDescription, ItemTitle } from "@/components/ui/item";
 import { api, ApiError, type LocalServer } from "../api.ts";
+import { bridge } from "../bridge.ts";
 import { Model, store, useModel } from "../model.ts";
 import { errText } from "../text.ts";
 import type { SetupBranch, SetupContext } from "./types.ts";
 
 const WHICH = "Which server?";
 const OTHER = "Another address";
+const PING_URL = "https://github.com/pmndre/ping";
 /** What a server pine adds is called by the name it was found under; one given by its address is "local". */
 const TITLES: Record<string, string> = { ping: "Ping", pinecone: "Pinecone", llamacpp: "llama.cpp", ollama: "Ollama", lmstudio: "LM Studio" };
 
@@ -150,7 +152,7 @@ function idFor(url: string): string {
  * The card for one value the server needs: its address, its key (a secret field: never shown, and
  * sent straight to the daemon, never to a model), or the context of its models.
  */
-function AskCard({ title, about, field, label, help, secret, button, onSend, onBack }: {
+function AskCard({ title, about, field, label, help, secret, button, onSend, onBack, children }: {
 	title: string;
 	about: string;
 	field: "address" | "key" | "context";
@@ -160,6 +162,7 @@ function AskCard({ title, about, field, label, help, secret, button, onSend, onB
 	button: string;
 	onSend: (value: string) => void;
 	onBack: () => void;
+	children?: ReactNode;
 }) {
 	useModel(local);
 	useHostedCard(HOSTED[field]);
@@ -177,7 +180,9 @@ function AskCard({ title, about, field, label, help, secret, button, onSend, onB
 			busy={local.busy ? "Asking the server…" : undefined}
 			start={<Button size="sm" variant="ghost" data-action="back" onClick={onBack}>Back</Button>}
 			onSend={onSend}
-		/>
+		>
+			{children}
+		</FieldCard>
 	);
 }
 
@@ -238,11 +243,12 @@ function Card({ ctx }: { ctx: SetupContext }) {
 				onBack={back}
 			/>
 		);
-	if (local.typing || (found && !found.length) || (chosen && local.error))
+	if (local.typing || (found && !found.length) || (chosen && local.error)) {
+		const noneFound = !found?.length && !local.typing;
 		return (
 			<AskCard
-				title={found?.length || local.typing ? "The address of your model server" : `pine found no model server on ${where()}`}
-				about={found?.length || local.typing ? "A server that speaks OpenAI's API, as LM Studio, Ollama and llama.cpp do." : "pine checked the usual ports of llama.cpp (8080), Ollama (11434) and LM Studio (1234). If your server runs elsewhere, enter the address."}
+				title={noneFound ? `pine found no model server on ${where()}` : "The address of your model server"}
+				about={noneFound ? "pine checked the usual ports of Ping (7464), llama.cpp (8080), Ollama (11434) and LM Studio (1234). If your server runs elsewhere, enter the address." : "A server that speaks OpenAI's API, as Ping, LM Studio, Ollama and llama.cpp do."}
 				field="address"
 				label="Address"
 				help="For example http://127.0.0.1:8080"
@@ -252,14 +258,25 @@ function Card({ ctx }: { ctx: SetupContext }) {
 					local.choose({ id, title: TITLES[id] ?? url, url, answer: url }, ctx);
 				}}
 				onBack={back}
-			/>
+			>
+				{noneFound ? (
+					<p className="text-sm text-pretty text-muted-foreground select-text">
+						Want a minimal local LLM setup tailored to your system (minimum 6 GB RAM)? Try{" "}
+						<Button type="button" variant="link" className="h-auto p-0 align-baseline" onClick={() => void bridge.open(PING_URL)}>
+							Ping
+						</Button>
+						. Once it's installed, pine detects it here automatically.
+					</p>
+				) : null}
+			</AskCard>
 		);
+	}
 	if (!found || chosen)
 		return (
 			<FormCard
 				data-card="setup-local"
 				title={chosen ? `Adding ${chosen.title}` : `Looking for model servers on ${where()}`}
-				about={chosen ? "Asking the server which models it has…" : "llama.cpp, Ollama, LM Studio and Pinecone, on their usual ports…"}
+				about={chosen ? "Asking the server which models it has…" : "Ping, llama.cpp, Ollama, LM Studio and Pinecone, on their usual ports…"}
 				start={<Button size="sm" variant="ghost" onClick={back}>Back</Button>}
 				end={<Pulse label="Loading" />}
 			/>
