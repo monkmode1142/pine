@@ -988,6 +988,12 @@ export interface ApprovalRequest {
 	task: number;
 	/** The task at the top of the delegation tree this request belongs to. */
 	root?: number;
+	/** Provenance resolved by the daemon from the owning conversation (so multi-agent UIs can show and group requests). */
+	session?: string;
+	group?: string;
+	folder?: string;
+	branch?: string;
+	title?: string;
 	tool: string;
 	summary: string;
 	/** Structured breakdown of `summary` for readable dialogs, cards, TUI, and notifications. */
@@ -1033,17 +1039,26 @@ export interface ApprovalDecision {
 	values?: Record<string, string>;
 }
 
+/** Provenance fields attached to an approval request from its owning conversation. */
+export type ApprovalContext = Partial<Pick<ApprovalRequest, "session" | "group" | "folder" | "branch" | "title">>;
+
 /** Human-in-the-loop gate. Requests are events; anything that can reach the owner may answer them. */
 export class Approvals {
 	private bus: Bus;
 	private log: Logger;
 	private timeoutMs: number;
 	private open = new Map<string, { req: ApprovalRequest; resolve: (r: ApprovalDecision) => void; timer: NodeJS.Timeout; refresh: () => void }>();
+	private contextFor?: (req: ApprovalRequest) => ApprovalContext | undefined;
 
 	constructor(bus: Bus, log: Logger, timeoutMs: number) {
 		this.bus = bus;
 		this.log = log;
 		this.timeoutMs = timeoutMs;
+	}
+
+	/** Supplies conversation provenance (session, group, folder, branch, title) for every incoming request. */
+	setContext(fn: (req: ApprovalRequest) => ApprovalContext | undefined): void {
+		this.contextFor = fn;
 	}
 
 	/**
@@ -1053,6 +1068,14 @@ export class Approvals {
 	request(r: Omit<ApprovalRequest, "id" | "expires">, signal?: AbortSignal): Promise<ApprovalDecision> {
 		const details = clipDetails(r.details);
 		const req: ApprovalRequest = { ...r, summary: truncate(r.summary, 1500), ...(details ? { details } : {}), id: crypto.randomBytes(4).toString("hex"), expires: Date.now() + this.timeoutMs };
+		const ctx = this.contextFor?.(req);
+		if (ctx) {
+			if (ctx.session && !req.session) req.session = ctx.session;
+			if (ctx.group && !req.group) req.group = ctx.group;
+			if (ctx.folder && !req.folder) req.folder = ctx.folder;
+			if (ctx.branch && !req.branch) req.branch = ctx.branch;
+			if (ctx.title && !req.title) req.title = ctx.title;
+		}
 		return new Promise((resolve) => {
 			const finish = (allow: boolean, by: string, always = false, values?: Record<string, string>, persist = false) => {
 				const entry = this.open.get(req.id);

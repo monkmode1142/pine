@@ -142,6 +142,7 @@ export async function startPine(opts: { home?: string; config?: PineConfig; log?
 	};
 	const approvals = new Approvals(bus, log.child("approvals"), cfg.security.approvalTimeoutMs);
 	const agents = new AgentManager({ cfg, bus, state, kv, tasks, boards, approvals, log: log.child("agents") });
+	approvals.setContext((req) => agents.approvalContext(req));
 
 	const complete = async (o: CompleteOptions): Promise<string> => {
 		const ref = o.model ?? cfg.defaults.model ?? Object.values(cfg.agents)[0].model;

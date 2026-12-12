@@ -359,14 +359,36 @@ export interface ApprovalDetails {
 	more?: { label: string; text: string; mono?: boolean };
 }
 
+/** An open or settled question tracked by the daemon across all agents (`GET /questions`). */
+export interface KeptQuestion extends AskedQuestion {
+	id: number;
+	agent: string;
+	session: string;
+	task: number;
+	at: number;
+	state: "open" | "answered" | "cancelled";
+	answer?: string;
+	by?: string;
+	created: number;
+	decided?: number;
+}
+
 export interface Approval {
 	/** What `why` warns of, as values: the list of several requests marks each with them. */
 	critical?: boolean;
 	tainted?: boolean;
 	id: string;
 	agent: string;
+	/** For a question an event source asks itself (`agent` names the source): the agent that source belongs to. */
+	of?: string;
 	task: number;
 	root?: number;
+	/** Owning conversation provenance resolved by the daemon. */
+	session?: string;
+	group?: string;
+	folder?: string;
+	branch?: string;
+	title?: string;
 	tool: string;
 	summary: string;
 	details?: ApprovalDetails;
@@ -1219,6 +1241,9 @@ export const api = {
 	decide: (id: string, allow: boolean, always = false, values?: Record<string, string>, persist = false) => post<{ decided: boolean }>(`/approvals/${e(id)}`, { allow, always, values, ...(persist ? { persist: true } : {}) }),
 	permissions: () => get<PermissionsList>("/permissions"),
 	updatePermissions: (body: { scope: string; add?: PermissionRule; remove?: number }) => post<PermissionsList>("/permissions", body),
+	questions: (status: "open" | "answered" | "cancelled" | "all" = "open") => get<KeptQuestion[]>(`/questions${qs({ status, limit: 200 })}`),
+	answerQuestion: (id: number, answer: string) => post<{ decided: boolean; task?: number }>(`/questions/${id}/answer`, { answer }),
+	cancelQuestion: (id: number) => post<{ decided: boolean }>(`/questions/${id}/cancel`, {}),
 	tabs: () => get<{ tabs: Array<{ agent: string; session: string }>; active: number; code?: boolean; notify?: boolean }>("/ui/tabs"),
 	saveTabs: (tabs: Array<{ agent: string; session: string }>, active: number, code: boolean) => post<{ ok: boolean }>("/ui/tabs", { tabs, active, code }),
 	events: (topic?: string, limit = 200) => get<PineEvent[]>(`/events${qs({ topic, limit })}`),

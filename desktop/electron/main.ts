@@ -1538,6 +1538,7 @@ function buildMenu(): void {
 				item("Toggle Browser", "browser", "CmdOrCtrl+Shift+B"),
 				item("Toggle Design", "design", "CmdOrCtrl+Shift+U"),
 				item("Toggle View", "view", "CmdOrCtrl+Shift+O"),
+				item("Attention", "attention", "CmdOrCtrl+Shift+N"),
 				item("Events", "events", "CmdOrCtrl+Shift+L"),
 				{ type: "separator" },
 				// Off a Mac the window's controls are as tall as the bar, which zooms with the page: they follow it (zoomBy). The keys are the roles' own.

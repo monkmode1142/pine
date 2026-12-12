@@ -968,3 +968,54 @@ test("sandbox.write implies read access in checkPath, shellRefuses, and sandbox 
 	assert.equal(raw.sandbox?.write, undefined, "forget removes ~-prefixed sandbox.write entry");
 });
 
+test("approvals carry owning conversation provenance (session, group, folder, title) on bus and HTTP", async (t) => {
+	const h = await harness({
+		pine: { http: { port: 0 } },
+		agents: { dev: { agent: { approve: ["bash"] } } },
+	});
+	t.after(() => h.close());
+	const repoDir = fs.mkdtempSync(path.join(os.tmpdir(), "pine-prov-"));
+	t.after(() => fs.rmSync(repoDir, { recursive: true, force: true }));
+
+	await h.pine.agents.run({ agent: "dev", session: "release-work", prompt: mockMsg([{ text: "ready" }]), trust: "owner" });
+	h.pine.agents.setGroup("dev", "release-work", "ops");
+	await h.pine.agents.setFolder("dev", "release-work", repoDir);
+	h.pine.agents.nameSession("dev", "release-work", "Cut release");
+
+	const events: any[] = [];
+	h.pine.bus.subscribe("approval/requested", (e) => void events.push(e.payload));
+
+	const runP = h.pine.agents.run({
+		agent: "dev",
+		session: "release-work",
+		prompt: mockMsg([{ tools: [{ name: "bash", args: { command: "echo hi" } }] }, { text: "done" }]),
+		trust: "owner",
+	});
+
+	await until(() => events.length === 1);
+	const ev = events[0];
+	assert.equal(ev.agent, "dev");
+	assert.equal(ev.session, "release-work");
+	assert.equal(ev.group, "ops");
+	assert.equal(ev.folder, fs.realpathSync(repoDir));
+	assert.equal(ev.title, "Cut release");
+
+	const base = `http://127.0.0.1:${h.pine.http!.port}`;
+	const auth = { authorization: `Bearer ${h.pine.token}` };
+	const listedRes = await fetch(`${base}/approvals`, { headers: auth });
+	assert.equal(listedRes.status, 200);
+	const listed = (await listedRes.json()) as any[];
+	const found = listed.find((r) => r.id === ev.id);
+	assert.ok(found, "approval listed via GET /approvals");
+	assert.equal(found.session, "release-work");
+	assert.equal(found.group, "ops");
+	assert.equal(found.folder, fs.realpathSync(repoDir));
+	assert.equal(found.title, "Cut release");
+
+	await fetch(`${base}/approvals/${ev.id}`, {
+		method: "POST",
+		headers: { ...auth, "content-type": "application/json" },
+		body: JSON.stringify({ allow: false }),
+	});
+	await runP;
+});

@@ -4046,6 +4046,27 @@ export class AgentManager {
 		return typeof name === "string" && name ? name : undefined;
 	}
 
+	/** Conversation provenance for an approval request (session, group, folder, branch, title), resolved from its task or delegation root. */
+	approvalContext(req: { task: number; root?: number; agent: string; of?: string }): { session?: string; group?: string; folder?: string; branch?: string; title?: string } | undefined {
+		const own = req.task > 0 ? this.tasks.get(req.task) : undefined;
+		const root = req.root !== undefined && req.root > 0 ? this.tasks.get(req.root) : undefined;
+		const pick = own && !own.session.startsWith("_t") ? own : root && !root.session.startsWith("_t") ? root : undefined;
+		if (!pick) return undefined;
+		const plain = pick.session.replace(/~u$/, "");
+		const group = this.groupOf(pick.agent, plain);
+		const tree = this.worktreeOf(pick.agent, plain);
+		const folder = tree?.repo ?? this.folderOf(pick.agent, plain);
+		const branch = tree?.branch;
+		const title = this.nameOf(pick.agent, plain);
+		return {
+			session: plain,
+			...(group ? { group } : {}),
+			...(folder ? { folder } : {}),
+			...(branch ? { branch } : {}),
+			...(title ? { title } : {}),
+		};
+	}
+
 	/** Keep a conversation's explicit name as it was written; one that is its own non-auto key is not duplicated. */
 	nameSession(agentId: string, session: string, name: string): void {
 		const key = sessionKey(session.replace(/~u$/, ""));

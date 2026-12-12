@@ -1,7 +1,7 @@
 // The window: the list of agents and conversations at the side, the tabs along the top, one
 // conversation in the middle with its panel, and whatever lies over them for a moment (a list
 // to pick from, a question, the palette).
-import { AppWindowIcon, ArrowUpIcon, AudioLinesIcon, BookOpenIcon, CodeXmlIcon, DownloadIcon, HourglassIcon, RotateCwIcon, RadarIcon, ChevronDownIcon, ChevronLeftIcon, ChevronsUpDownIcon, LaptopIcon, ServerIcon, ExternalLinkIcon, FolderIcon, FolderTreeIcon, ListIcon, MenuIcon, MessageSquareIcon, PlusIcon, SettingsIcon, StarIcon, TerminalSquareIcon, TriangleAlertIcon, UnplugIcon, XIcon } from "lucide-react";
+import { AppWindowIcon, ArrowUpIcon, AudioLinesIcon, BellIcon, BookOpenIcon, CodeXmlIcon, DownloadIcon, HourglassIcon, RotateCwIcon, RadarIcon, ChevronDownIcon, ChevronLeftIcon, ChevronsUpDownIcon, LaptopIcon, ServerIcon, ExternalLinkIcon, FolderIcon, FolderTreeIcon, ListIcon, MenuIcon, MessageSquareIcon, PlusIcon, SettingsIcon, StarIcon, TerminalSquareIcon, TriangleAlertIcon, UnplugIcon, XIcon } from "lucide-react";
 import { useMediaQuery } from "usehooks-ts";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Button } from "@/components/ui/button";
@@ -30,6 +30,7 @@ import { HomeFiles } from "./HomeFiles.tsx";
 import { Manual } from "./Manual.tsx";
 import { computerWord, firstScreen, isLocalHome, isPaired, localHomeOf, noMachineSaid } from "./machines.ts";
 import { CrossTabWaitingBar } from "./ComposerDock.tsx";
+import { AttentionDrawer, AttentionToasts, AttentionTrigger } from "./Attention.tsx";
 import { Palette } from "./Palette.tsx";
 import { PairConfirm } from "./Pairing.tsx";
 import { PickDialog } from "./PickDialog.tsx";
@@ -781,6 +782,11 @@ function WindowControls() {
 							<DropdownMenuShortcut>{shortcut("⇧⌘O")}</DropdownMenuShortcut>
 						</DropdownMenuItem>
 					) : null}
+					<DropdownMenuItem data-window-menu="attention" data-toggle="attention" data-open={s.attentionOpen || undefined} disabled={waiting} onClick={() => s.toggleAttention()}>
+						<BellIcon />
+						Attention
+						<DropdownMenuShortcut>{shortcut("⇧⌘N")}</DropdownMenuShortcut>
+					</DropdownMenuItem>
 					<DropdownMenuItem data-window-menu="events" disabled={waiting} onClick={() => void s.openEvents()}>
 						<AudioLinesIcon />
 						Events
@@ -934,7 +940,7 @@ function GroupBar({ g, sides, column }: { g: dock.Group; sides: dock.Sides; colu
 		<header
 			data-slot="group-bar"
 			data-group={g.id}
-			className={cn("flex flex-none items-center gap-1 text-sm", sides.top ? "h-12 pt-2.5 pb-1.5 [-webkit-app-region:drag]" : "h-9", lead && "pl-window-buttons", tail && s.platform !== "darwin" && "pr-window-controls")}
+			className={cn("flex flex-none items-center gap-1 text-sm", sides.top ? "h-12 pt-2.5 pb-1.5 [-webkit-app-region:drag]" : "h-9", lead && "pl-window-buttons", tail && s.platform !== "darwin" && !s.attentionOpen && "pr-window-controls")}
 		>
 			{lead ? <HoverTooltip><TooltipTrigger render={<SidebarTrigger className="shrink-0 [-webkit-app-region:no-drag]" aria-label="Show the sidebar" />} /><TooltipContent side="bottom">Show the sidebar<Kbd>{shortcut("⌘B")}</Kbd></TooltipContent></HoverTooltip> : null}
 			{lead ? <ActivityRow calling={s.activity()} onOpen={(id) => void s.openCalling(id)} onClearUnread={() => s.clearUnread()} availableWidth={96} align="start" noDrag /> : null}
@@ -950,6 +956,7 @@ function GroupBar({ g, sides, column }: { g: dock.Group; sides: dock.Sides; colu
 			{tail ? (
 				<>
 					<span data-slot="drag-space" className={cn("h-full flex-1", s.local ? "min-w-16" : "min-w-0")} />
+					<AttentionTrigger noDrag />
 					<WindowControls />
 				</>
 			) : sides.top ? (
@@ -979,6 +986,7 @@ export function TitleBar() {
 				<NewConversationButton disabled={s.loadingWorkspace} noDrag />
 			</div>
 			<span data-slot="drag-space" className={cn("h-full flex-1", s.local ? "min-w-10 sm:min-w-16" : "min-w-0")} />
+			<AttentionTrigger noDrag />
 			<WindowControls />
 		</header>
 	);
@@ -1353,7 +1361,6 @@ function GlobalWaitingBar() {
 		</div>
 	);
 }
-
 function Help({ close }: { close: () => void }) {
 	const keys: Array<[string, string]> = [
 		["↩", "Send. If the agent is working, it reads the message at the next step"],
@@ -1606,6 +1613,17 @@ export function App() {
 	const [help, setHelp] = useState(false);
 	useEffect(() => void s.boot(), [s]);
 	useSignal("help", () => setHelp(true));
+	// Browser / preview shortcut for Attention (`⇧⌘N` / `Ctrl+Shift+N`), mirroring the Electron menu accelerator.
+	useEffect(() => {
+		const onKey = (e: KeyboardEvent) => {
+			if ((e.metaKey || e.ctrlKey) && e.shiftKey && !e.altKey && e.key.toLowerCase() === "n") {
+				e.preventDefault();
+				s.toggleAttention();
+			}
+		};
+		window.addEventListener("keydown", onKey);
+		return () => window.removeEventListener("keydown", onKey);
+	}, [s]);
 	// A file dropped beside the input must not take the window to that file.
 	useEffect(() => {
 		const stop = (e: DragEvent) => e.preventDefault();
@@ -1648,10 +1666,13 @@ export function App() {
 								<ResizableHandle className="bg-transparent" disableDoubleClick onDoubleClick={() => (side.current?.resize(SIDE_WIDTH), store.setPanelWidth("sidebar", SIDE_WIDTH), typeof bridge.windowLayout !== "function" && localStorage.setItem(SIDE_KEY, String(SIDE_WIDTH)))} title="Drag to resize the sidebar" />
 							</>
 						) : null}
-						<ResizablePanel id="main" className="flex flex-col" minSize={MAIN_MIN}>
-							<SidebarSignals />
-							<DockArea column={column} />
-							<GlobalWaitingBar />
+						<ResizablePanel id="main" className="flex" minSize={MAIN_MIN}>
+							<div className="flex min-h-0 min-w-0 flex-1 flex-col">
+								<SidebarSignals />
+								<DockArea column={column} />
+								<GlobalWaitingBar />
+							</div>
+							<AttentionDrawer />
 						</ResizablePanel>
 					</ResizablePanelGroup>
 				</SidebarProvider>
@@ -1668,6 +1689,7 @@ export function App() {
 			{s.newAgent ? <NewAgent close={() => ((s.newAgent = false), s.touch())} made={(id) => ((s.newAgent = false), s.touch(), void s.openTab(id, "main"))} /> : null}
 			{s.palette ? <Palette /> : null}
 			<ConversationPreviewHoverHost />
+			<AttentionToasts />
 			{help ? <Help close={() => setHelp(false)} /> : null}
 		</div>
 	);

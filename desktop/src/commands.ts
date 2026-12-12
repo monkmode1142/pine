@@ -227,6 +227,7 @@ export const COMMANDS: Command[] = [
 		},
 	},
 	{ name: "mcp", title: "MCP servers", about: "List them, add one, or sign in to one", run: menu("settings:mcp") },
+	{ name: "attention", title: "Attention", about: "Handle waiting permissions, tokens, and questionnaires", keys: "⇧⌘N", run: menu("attention") },
 	{ name: "events", title: "Event log", about: "Watch everything that happens, live", keys: "⇧⌘L", run: menu("events") },
 	{ name: "files", title: "Files", about: "Look through the files in pine's home", run: menu("files") },
 	{ name: "manual", title: "Manual", about: "Read pine's manual: what pine can do and how", run: menu("manual") },
