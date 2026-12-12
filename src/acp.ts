@@ -1121,10 +1121,11 @@ export class AcpHost {
 
 	/**
 	 * Whether MCP tool-result and mid-tool steered images should be delivered via a concurrent `session/prompt`
-	 * instead of inside the MCP `tools/call` response (Antigravity offloads external MCP images to disk).
+	 * instead of inside the MCP `tools/call` response (Antigravity's native Go CLI offloads external MCP images
+	 * to disk and supports concurrent prompt takeover; legacy `agy_acp_server` rejects concurrent prompts).
 	 */
 	private shouldSteerMcpImages(sess: Sess): boolean {
-		return sess.harness.startsWith("antigravity") && sess.proc.caps?.agentCapabilities?.promptCapabilities?.image === true && sess.prompting && sess.cancelled !== sess.seq;
+		return canSteerMcpImages(sess.harness, this.file.harnesses[sess.harness]) && sess.proc.caps?.agentCapabilities?.promptCapabilities?.image === true && sess.prompting && sess.cancelled !== sess.seq;
 	}
 
 	private prompt(sess: Sess, prompt: any[]): void {
@@ -2002,7 +2003,7 @@ export function harnessExecutorError(content: AssistantMessage["content"], harne
 		if (block.type === "thinking" && block.thinking.trim()) return undefined;
 		if (block.type === "text") text += block.text;
 	}
-	const m = /^(?:⚠\uFE0F?\s*)?(agent execut(?:or|ion) error:\s*\S[\s\S]*)$/i.exec(text.trim());
+	const m = /^(?:⚠\uFE0F?\s*)?((?:agent execut(?:or|ion) error|agent connection was lost and could not be re-established):\s*\S[\s\S]*)$/i.exec(text.trim());
 	return m ? m[1].trim() : undefined;
 }
 
@@ -2166,6 +2167,18 @@ export function prefixBlocks(prefix: string, items: AcpBlock[]): AcpBlock[] {
 		}
 	}
 	return out;
+}
+
+/**
+ * Whether an Antigravity harness supports concurrent `session/prompt` takeover for steering images out of
+ * MCP tool results. Only the native Go CLI (`antigravity acp ...`) supports concurrent prompt handoff; the
+ * legacy Python `agy_acp_server` (`.par` / standalone server without the `acp` subcommand) rejects overlapping
+ * prompts with `Concurrent receive_steps() calls are not supported on this connection.`.
+ */
+export function canSteerMcpImages(harness: string, entry: Pick<AcpEntry, "command" | "args"> | undefined): boolean {
+	if (!harness.startsWith("antigravity") || !entry) return false;
+	if (/\.par$/i.test(entry.command) || /(?:^|[/\\])agy[-_]acp[-_]server(?:\.[^/\\]+)?$/i.test(entry.command)) return false;
+	return Array.isArray(entry.args) && entry.args.includes("acp");
 }
 
 /**

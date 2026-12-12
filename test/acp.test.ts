@@ -6,7 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { promisify } from "node:util";
-import { cannotRun, DEFAULT_REPLAY_CHARS, harnessExecutorError, harnessRoots, MAX_REPLAY_CHARS, pickEffort, planHeldAnswers, prefixBlocks, promptUsageOf, readAcp, replayChars, resolveToolDeclarations, sanitizeAcpSchema, stopText, systemDelta, toolsPrint, transcript, windowOf } from "../src/acp.ts";
+import { cannotRun, canSteerMcpImages, DEFAULT_REPLAY_CHARS, harnessExecutorError, harnessRoots, MAX_REPLAY_CHARS, pickEffort, planHeldAnswers, prefixBlocks, promptUsageOf, readAcp, replayChars, resolveToolDeclarations, sanitizeAcpSchema, stopText, systemDelta, toolsPrint, transcript, windowOf } from "../src/acp.ts";
 import { install as acpInstall, platformKey } from "../src/acp-install.ts";
 import { pineOwn } from "../src/actions.ts";
 import { bwrapArgs } from "../src/sandbox-linux.ts";
@@ -2093,6 +2093,10 @@ test("acp: harnessExecutorError matches Antigravity executor and execution error
 	assert.equal(harnessExecutorError([{ type: "text", text: `⚠️ ${errText.slice(2)}` }], "antigravity-acp"), 'agent executor error: building toolbox: tool "mcp_pine_demo" advertises an invalid parameter schema');
 	assert.equal(harnessExecutorError([{ type: "text", text: streamErr }], "antigravity-acp"), streamErr);
 	assert.equal(harnessExecutorError([{ type: "text", text: streamErr.replaceAll("\r\n", "\n") }], "antigravity-acp"), streamErr.replaceAll("\r\n", "\n"));
+	const connLostErr = "Agent connection was lost and could not be re-established: Failed to rebuild agent: received 1000 (OK); then sent 1000 (OK)";
+	assert.equal(harnessExecutorError([{ type: "text", text: connLostErr }], "antigravity-acp"), connLostErr);
+	assert.equal(harnessExecutorError([{ type: "text", text: connLostErr }], "claude-acp"), undefined, "non-Antigravity harnesses are not matched for connection-lost errors");
+	assert.equal(harnessExecutorError([{ type: "text", text: `The log showed:\n${connLostErr}` }], "antigravity-acp"), undefined);
 	assert.equal(harnessExecutorError([{ type: "text", text: "Agent execution error:   " }], "antigravity-acp"), undefined, "empty error body is not matched");
 	assert.equal(harnessExecutorError([{ type: "text", text: errText }], "claude-acp"), undefined, "non-Antigravity harnesses are not matched");
 	assert.equal(harnessExecutorError([{ type: "text", text: streamErr }], "claude-acp"), undefined, "non-Antigravity harnesses are not matched for execution errors");
@@ -2482,4 +2486,16 @@ test("acp: planHeldAnswers preserves steered images, strips unsupported images, 
 	);
 	assert.equal(agyText.steerBlocks.length, 0);
 	assert.ok(agyText.answers[0].content.some((b) => b.type === "text" && b.text.includes("plain note")));
+});
+
+test("acp: canSteerMcpImages enables concurrent steering only for native Antigravity CLI, not legacy agy_acp_server", () => {
+	assert.equal(canSteerMcpImages("antigravity-acp", { command: "/opt/acp/antigravity-acp/1.5.29/antigravity", args: ["acp", "--process-per-session"] }), true);
+	assert.equal(canSteerMcpImages("antigravity-acp", { command: "C:\\acp\\antigravity-acp\\1.5.29\\cli_windows_x64.exe", args: ["acp", "--process-per-session"] }), true);
+	assert.equal(canSteerMcpImages("antigravity-acp", { command: "/opt/acp/antigravity-acp/1.5.25/antigravity", args: ["acp", "--process-per-session", "--app-data-dir", "antigravity-acp"] }), true);
+	assert.equal(canSteerMcpImages("antigravity-acp", { command: "/opt/acp/antigravity-acp/1.5.2/agy_acp_server.par", args: [] }), false);
+	assert.equal(canSteerMcpImages("antigravity-acp", { command: "/opt/acp/antigravity-acp/1.5.2/agy_acp_server.par", args: ["--uid="] }), false);
+	assert.equal(canSteerMcpImages("antigravity-acp", { command: "/opt/acp/antigravity-acp/1.4.5/agy_acp_server", args: [] }), false);
+	assert.equal(canSteerMcpImages("antigravity-acp", { command: "C:\\acp\\agy_acp_server.exe", args: ["acp"] }), false);
+	assert.equal(canSteerMcpImages("antigravity-acp", undefined), false);
+	assert.equal(canSteerMcpImages("claude-acp", { command: "/opt/acp/claude-acp/claude", args: ["acp"] }), false);
 });
