@@ -248,6 +248,38 @@ export function compileVideos(inputPaths, outputPath) {
 }
 
 /**
+ * Downloads (deduplicated per URL) and compiles one or more MP4 URLs into a single MP4 path,
+ * reusing already-compiled files when X and LinkedIn share the exact same reel sequence.
+ * @param {string[]} urls
+ * @param {{ tmpDir: string; urlCache: Map<string, string>; compiledCache: Map<string, string> }} ctx
+ * @returns {Promise<string>}
+ */
+async function resolveVideoMedia(urls, { tmpDir, urlCache, compiledCache }) {
+	const clean = urls.filter(Boolean);
+	if (clean.length === 0) return "";
+	/** @type {string[]} */
+	const clipPaths = [];
+	for (const url of clean) {
+		let localPath = urlCache.get(url);
+		if (!localPath) {
+			localPath = path.join(tmpDir, `clip-${urlCache.size + 1}.mp4`);
+			await downloadFile(url, localPath);
+			urlCache.set(url, localPath);
+		}
+		clipPaths.push(localPath);
+	}
+	if (clipPaths.length === 1) return clipPaths[0];
+	const cacheKey = clean.join("\n");
+	let compiled = compiledCache.get(cacheKey);
+	if (!compiled) {
+		compiled = path.join(tmpDir, `compiled-${compiledCache.size + 1}.mp4`);
+		compileVideos(clipPaths, compiled);
+		compiledCache.set(cacheKey, compiled);
+	}
+	return compiled;
+}
+
+/**
  * Uploads an MP4 video to X using v2 chunked media upload, falling back to v1.1 if needed.
  * @param {string} videoPath
  * @param {Record<string, string>} env
@@ -397,10 +429,11 @@ async function uploadVideoToX(videoPath, env) {
 
 /**
  * Posts a thread (or appends to an existing thread via replyToId) on X.
- * @param {{ replyToId?: string | null; posts: Array<{ text: string; videoUrl?: string; prNumber?: number }> }} xPlan
- * @param {{ env: Record<string, string>; tmpDir: string; dryRun: boolean }} opts
+ * Supports either a single `videoUrl` (per-PR reply) or `videoUrls` (compiled multi-reel lead video).
+ * @param {{ replyToId?: string | null; posts: Array<{ text: string; videoUrl?: string; videoUrls?: string[]; prNumber?: number }> }} xPlan
+ * @param {{ env: Record<string, string>; tmpDir: string; dryRun: boolean; urlCache?: Map<string, string>; compiledCache?: Map<string, string> }} opts
  */
-async function postToX(xPlan, { env, tmpDir, dryRun }) {
+async function postToX(xPlan, { env, tmpDir, dryRun, urlCache = new Map(), compiledCache = new Map() }) {
 	const posts = xPlan?.posts || [];
 	if (posts.length === 0) return { skipped: true, reason: "no x posts in plan" };
 
@@ -413,14 +446,21 @@ async function postToX(xPlan, { env, tmpDir, dryRun }) {
 
 	/** @type {string[]} */
 	const downloadedPaths = [];
+	/** @type {number[]} */
+	const clipCounts = [];
 	for (let i = 0; i < posts.length; i++) {
-		if (!posts[i].videoUrl) {
+		const urls = Array.isArray(posts[i].videoUrls) && posts[i].videoUrls.length > 0
+			? posts[i].videoUrls
+			: posts[i].videoUrl
+				? [posts[i].videoUrl]
+				: [];
+		clipCounts.push(urls.length);
+		if (urls.length === 0) {
 			downloadedPaths.push("");
 			continue;
 		}
-		const dest = path.join(tmpDir, `x-clip-${i + 1}.mp4`);
-		await downloadFile(posts[i].videoUrl, dest);
-		downloadedPaths.push(dest);
+		const resolved = await resolveVideoMedia(urls, { tmpDir, urlCache, compiledCache });
+		downloadedPaths.push(resolved);
 	}
 
 	if (dryRun) {
@@ -432,6 +472,7 @@ async function postToX(xPlan, { env, tmpDir, dryRun }) {
 				prNumber: p.prNumber ?? null,
 				chars: xWeightedLength(p.text),
 				text: p.text,
+				clipCount: clipCounts[i],
 				videoBytes: downloadedPaths[i] ? fs.statSync(downloadedPaths[i]).size : 0,
 				durationSec: downloadedPaths[i] ? probeDurationSec(downloadedPaths[i]) : null,
 			})),
@@ -634,23 +675,14 @@ async function uploadVideoToLinkedin(videoPath, personUrn, ctx) {
 /**
  * Posts a single compiled-video update on LinkedIn.
  * @param {{ text: string; title?: string; videoUrls?: string[]; prNumbers?: number[] }} liPlan
- * @param {{ env: Record<string, string>; tmpDir: string; dryRun: boolean; keepCompiled?: string | null }} opts
+ * @param {{ env: Record<string, string>; tmpDir: string; dryRun: boolean; keepCompiled?: string | null; urlCache?: Map<string, string>; compiledCache?: Map<string, string> }} opts
  */
-async function postToLinkedin(liPlan, { env, tmpDir, dryRun, keepCompiled }) {
+async function postToLinkedin(liPlan, { env, tmpDir, dryRun, keepCompiled, urlCache = new Map(), compiledCache = new Map() }) {
 	if (!liPlan || !liPlan.text) return { skipped: true, reason: "no linkedin post in plan" };
-	const videoUrls = liPlan.videoUrls || [];
-	/** @type {string[]} */
-	const clipPaths = [];
-	for (let i = 0; i < videoUrls.length; i++) {
-		const dest = path.join(tmpDir, `li-clip-${i + 1}.mp4`);
-		await downloadFile(videoUrls[i], dest);
-		clipPaths.push(dest);
-	}
-
+	const videoUrls = (liPlan.videoUrls || []).filter(Boolean);
 	let finalVideoPath = null;
-	if (clipPaths.length > 0) {
-		finalVideoPath = path.join(tmpDir, "linkedin-compiled.mp4");
-		compileVideos(clipPaths, finalVideoPath);
+	if (videoUrls.length > 0) {
+		finalVideoPath = await resolveVideoMedia(videoUrls, { tmpDir, urlCache, compiledCache });
 		if (keepCompiled) {
 			fs.mkdirSync(path.dirname(path.resolve(keepCompiled)), { recursive: true });
 			fs.copyFileSync(finalVideoPath, keepCompiled);
@@ -665,7 +697,7 @@ async function postToLinkedin(liPlan, { env, tmpDir, dryRun, keepCompiled }) {
 			chars: [...liPlan.text].length,
 			text: liPlan.text,
 			title: liPlan.title || null,
-			clipCount: clipPaths.length,
+			clipCount: videoUrls.length,
 			videoBytes: finalVideoPath ? fs.statSync(finalVideoPath).size : 0,
 			durationSec: finalVideoPath ? probeDurationSec(finalVideoPath) : null,
 			compiledPath: keepCompiled || null,
@@ -1104,6 +1136,8 @@ async function main() {
 	}
 
 	const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pine-social-"));
+	const urlCache = new Map();
+	const compiledCache = new Map();
 
 	try {
 		/** @type {Record<string, unknown>} */
@@ -1113,10 +1147,10 @@ async function main() {
 			...(linkedinTokenWarning ? { linkedinTokenWarning } : {}),
 		};
 		if (platform === "x" || platform === "all") {
-			out.x = await postToX(plan.x, { env, tmpDir, dryRun });
+			out.x = await postToX(plan.x, { env, tmpDir, dryRun, urlCache, compiledCache });
 		}
 		if (platform === "linkedin" || platform === "all") {
-			out.linkedin = await postToLinkedin(plan.linkedin, { env, tmpDir, dryRun, keepCompiled });
+			out.linkedin = await postToLinkedin(plan.linkedin, { env, tmpDir, dryRun, keepCompiled, urlCache, compiledCache });
 		}
 
 		// Guardrail 3: persist state atomically on any live publish (including partial X threads).
