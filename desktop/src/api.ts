@@ -790,7 +790,7 @@ export interface ModelServer {
 	runs?: number;
 }
 
-/** A model server that answered on one of the usual ports of this computer (`GET /models/local`). */
+/** A model server that answered on one of the usual ports of this computer, or was detected on disk (`GET /models/local`). */
 export interface LocalServer {
 	/** The name it is added under. */
 	id: string;
@@ -801,6 +801,8 @@ export interface LocalServer {
 	models: string[];
 	/** Pinecone's MCP server, which answered beside it. */
 	mcp?: string;
+	/** Home directory where a local installation (such as Ping) was detected on disk. */
+	home?: string;
 }
 
 export interface Provider {
@@ -1391,6 +1393,8 @@ export const api = {
 	/** The model servers on the usual ports of this computer, asked by the daemon. */
 	localServers: () => get<{ found: LocalServer[] }>("/models/local"),
 	addModelServer: (body: { name: string; url: string; key?: string; context?: number }) => post<{ models: string[]; chosen?: string }>("/models/servers", body),
+	/** Re-query a connected model server and sync its models in models.json. */
+	refreshModelServer: (name: string) => post<{ name: string; models: string[]; added: string[]; removed: string[]; chosen?: string }>("/models/servers/refresh", { name }),
 	/** How many runs a model takes at a time: a number, or `null` for pine's own limit. */
 	limitModel: (name: string, model: string, limit: number | null) => post<{ name: string; model: string; limit?: number; runs: number }>("/models/servers/limit", { name, model, limit }),
 	removeModelServer: (name: string) => post<{ removed: boolean }>("/models/servers/remove", { name }),

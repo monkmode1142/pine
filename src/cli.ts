@@ -753,7 +753,7 @@ async function main(): Promise<void> {
 	if (cmd === "agent") return agentCommand(cfg, process.argv.slice(process.argv.indexOf("agent") + 1), out);
 
 	if (cmd === "model") {
-		const { addModelServer, checkServerName, listModelServers, lookAt, modelKeyName, removeModelServer, serverUrl } = await import("./models.ts");
+		const { addModelServer, checkServerName, listModelServers, lookAt, modelKeyName, removeModelServer, serverUrl, setDefaultLimits } = await import("./models.ts");
 		const sub = rest.shift() ?? "list";
 		const sized = (m: { contextWindow?: number; images: boolean; reasoning: boolean }) => `${m.contextWindow ? `${m.contextWindow} tokens of context` : "context not given"}, ${m.images ? "text and pictures" : "text"}${m.reasoning ? ", thinks" : ""}`;
 		// A running daemon reads the file again at once; without one it is read at the next start.
@@ -803,6 +803,7 @@ async function main(): Promise<void> {
 			}
 			const context = flags.context === undefined ? undefined : Number(flags.context);
 			const models = addModelServer(cfg.home, { name, baseUrl, key, models: look.models, context, images: typeof flags.images === "boolean" ? flags.images : undefined, reasoning: typeof flags.reasoning === "boolean" ? flags.reasoning : undefined });
+			if (look.ping) setDefaultLimits(cfg, models, 1);
 			const live = await refreshed();
 			out(`Added "${name}" at ${baseUrl}`);
 			for (const m of listModelServers(cfg.home).find((s) => s.name === name)?.models ?? []) out(`    ${name}/${m.id}  ${sized(m)}`);

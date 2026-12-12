@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { parseEnv } from "node:util";
 import type { ModelRuntime } from "@earendil-works/pi-coding-agent";
@@ -166,7 +167,7 @@ const plainTitle = (v: unknown) => (typeof v === "string" && /^[\p{L}\p{N} .,()+
 const plainState = (v: unknown) => (typeof v === "string" && /^[A-Za-z][A-Za-z_-]{0,15}$/.test(v) ? v.toLowerCase() : undefined);
 
 /** What a server answered: its models, or that it wants a key first. */
-export type Look = { locked: true } | { locked: false; models: ServerModel[] };
+export type Look = { locked: true } | { locked: false; models: ServerModel[]; ping?: boolean };
 
 const MODEL_ID = /^[A-Za-z0-9._:@/+=,()[\]-]{1,160}$/;
 const SERVER_NAME = /^[a-z][a-z0-9-]{0,30}$/;
@@ -233,9 +234,10 @@ export async function lookAt(baseUrl: string, key?: string, timeoutMs = 10_000):
 	const list: any[] | undefined = Array.isArray(body?.data) ? body.data : undefined;
 	if (!list) throw new Error(`${baseUrl}/models did not answer with a list of models${res.ok ? "" : ` (HTTP ${res.status})`}. A server that speaks OpenAI's API has one there; check the address and the path`);
 
-	// llama.cpp says in /props what one request really gets: the context of a slot, and whether it reads pictures.
+	// llama.cpp (single-model) and Ping report slot context, vision, and reasoning capabilities on /props.
+	const isPing = list.some((m) => m?.owned_by === "pmndre-ping");
 	let props: any;
-	if (baseUrl.endsWith("/v1") && list.length === 1) {
+	if (baseUrl.endsWith("/v1") && (list.length === 1 || isPing)) {
 		const r = await get(`${baseUrl.slice(0, -3)}/props`).catch(() => undefined);
 		props = r?.ok ? await r.json().catch(() => undefined) : undefined;
 	}
@@ -245,9 +247,12 @@ export async function lookAt(baseUrl: string, key?: string, timeoutMs = 10_000):
 		if (typeof m?.id !== "string" || !MODEL_ID.test(m.id)) continue;
 		const caps = props?.chat_template_caps;
 		const reasoning = caps?.supports_reasoning_effort === true;
+		const modelCtx = positive(m.max_model_len) ?? positive(m.context_length) ?? positive(m.context_window);
+		const propCtx = positive(props?.default_generation_settings?.n_ctx);
 		models.push({
 			id: m.id,
-			contextWindow: positive(props?.default_generation_settings?.n_ctx) ?? positive(m.max_model_len) ?? positive(m.context_length) ?? positive(m.context_window),
+			// Single-model llama.cpp overrides trained ctx with slot n_ctx; multi-model servers report each model's own ctx.
+			contextWindow: list.length === 1 ? (propCtx ?? modelCtx) : (modelCtx ?? propCtx),
 			images: props?.modalities?.vision === true || (Array.isArray(m.architecture?.input_modalities) && m.architecture.input_modalities.includes("image")),
 			reasoning,
 			// Only the names pine knows are kept: what a server says goes into a file.
@@ -257,10 +262,10 @@ export async function lookAt(baseUrl: string, key?: string, timeoutMs = 10_000):
 		});
 	}
 	if (!models.length) throw new Error(`${baseUrl} lists no model with a usable name${list.length ? ` (it has ${list.length}, named with spaces or other characters; llama-server takes a plain name with --alias)` : ""}`);
-	return { locked: false, models };
+	return { locked: false, models, ...(isPing ? { ping: true } : {}) };
 }
 
-/** A model server that answered on one of the usual ports of this computer. */
+/** A model server that answered on one of the usual ports of this computer, or was detected on disk (Ping). */
 export interface LocalServer {
 	/** The name it is added under, unless the owner gives another. */
 	id: string;
@@ -272,6 +277,159 @@ export interface LocalServer {
 	models: string[];
 	/** Pinecone's MCP server, which answered beside it. */
 	mcp?: string;
+	/** Home directory where a local installation (such as Ping) was detected on disk. */
+	home?: string;
+}
+
+export const PING_DEFAULT_PORT = 7464;
+const PING_MARKERS = ["state.json", "config.json", "models", "app", "ping.pid"];
+const PING_AUXILIARY = /(?:^|[-_/])(drafter|mtp|vision)$/i;
+const PING_KNOWN_FAMILIES = ["inkling-2-mini", "qwen4-35b-a3b"] as const;
+
+/** Cross-platform Ping home directory matching standalone `ping` (`PING_HOME`, `%LOCALAPPDATA%\ping` on Windows, or `~/.ping`). */
+export function pingHomeDir(platform: NodeJS.Platform = process.platform, env: NodeJS.ProcessEnv = process.env): string {
+	const p = platform === process.platform ? path : platform === "win32" ? path.win32 : path.posix;
+	const custom = env.PINE_PING_HOME?.trim() || env.PING_HOME?.trim();
+	if (custom) return p.resolve(custom);
+	if (platform === "win32") {
+		const localAppData = env.LOCALAPPDATA?.trim();
+		if (localAppData) return p.join(localAppData, "ping");
+		const profile = env.USERPROFILE?.trim();
+		if (profile) return p.join(profile, "AppData", "Local", "ping");
+	}
+	return p.join(os.homedir(), ".ping");
+}
+
+/** Normalize a loopback-only HTTP URL from Ping's state.json so a malformed file can never direct probes off-host. */
+function loopbackPingUrl(raw: unknown): { url: string; port: number } | undefined {
+	if (typeof raw !== "string" || !raw.trim()) return undefined;
+	const parsed = read(() => new URL(raw.trim()), undefined);
+	if (!parsed || parsed.protocol !== "http:" || parsed.username || parsed.password || parsed.search || parsed.hash) return undefined;
+	if (!["127.0.0.1", "localhost", "::1", "[::1]"].includes(parsed.hostname)) return undefined;
+	const port = Number(parsed.port || "80");
+	if (!Number.isInteger(port) || port <= 0 || port >= 65536) return undefined;
+	return { url: `${parsed.origin}/v1`, port };
+}
+
+/** Detect a standalone Ping installation on disk without running any code from it. */
+function detectPingOnDisk(dir: string): { home: string; state?: { url: string; port: number } } | undefined {
+	const isDir = read(() => fs.statSync(dir).isDirectory(), false);
+	if (!isDir) return undefined;
+	if (!PING_MARKERS.some((name) => fs.existsSync(path.join(dir, name)))) return undefined;
+	const raw = read(() => JSON.parse(fs.readFileSync(path.join(dir, "state.json"), "utf8")), undefined);
+	const fromUrl = loopbackPingUrl(raw?.url);
+	const fromParts = !fromUrl && typeof raw?.host === "string" && typeof raw?.port === "number" ? loopbackPingUrl(`http://${raw.host}:${raw.port}`) : undefined;
+	return { home: dir, ...(fromUrl ?? fromParts ? { state: fromUrl ?? fromParts } : {}) };
+}
+
+/** Estimate Ping's default context window for a variant when Ping is read offline from disk. */
+function pingVariantContext(variant?: string): number {
+	if (!variant) return 65536;
+	const gb = /^(\d+(?:\.\d+)?)gb$/i.exec(variant);
+	if (gb) return Number(gb[1]) >= 8 ? 65536 : 32768;
+	if (/-/.test(variant) && /gb$/i.test(variant)) return 32768;
+	if (/q[34568]/i.test(variant)) return 65536;
+	if (/iq1|iq2|q2/i.test(variant)) return 32768;
+	return 65536;
+}
+
+/** Read verified installed Ping models from `<pingHome>/models/` without requiring Ping to be running. */
+export function readPingDiskModels(dir: string): ServerModel[] {
+	const modelsDir = path.join(dir, "models");
+	const entries = read(() => fs.readdirSync(modelsDir, { withFileTypes: true }), []);
+	if (!entries.length) return [];
+
+	const saved = read(() => JSON.parse(fs.readFileSync(path.join(dir, "config.json"), "utf8")), undefined);
+	const savedVariants = new Set<string>();
+	if (Array.isArray(saved?.models)) {
+		for (const item of saved.models) {
+			if (typeof item?.family === "string" && typeof item?.variant === "string") savedVariants.add(`${item.family.toLowerCase()}:${item.variant.toLowerCase()}`);
+		}
+	} else if (typeof saved?.model === "string" && typeof saved?.variant === "string") {
+		savedVariants.add(`${saved.model.toLowerCase()}:${saved.variant.toLowerCase()}`);
+	}
+
+	const byFamily = new Map<string, Array<{ variant?: string; contextWindow: number }>>();
+	for (const entry of entries) {
+		if (!entry.isDirectory()) continue;
+		const manifest = read(() => JSON.parse(fs.readFileSync(path.join(modelsDir, entry.name, ".ping-verified.json"), "utf8")), undefined);
+		if (!manifest || !manifest.files || typeof manifest.files !== "object" || !Object.keys(manifest.files).length) continue;
+		const repo = typeof manifest.repo === "string" && manifest.repo.trim() ? manifest.repo.trim() : entry.name.replace(/__/g, "/");
+		if (PING_AUXILIARY.test(repo) || PING_AUXILIARY.test(entry.name)) continue;
+
+		const lower = `${repo} ${entry.name}`.toLowerCase();
+		let family: string | undefined = PING_KNOWN_FAMILIES.find((f) => lower.includes(f));
+		if (!family) {
+			const tail = repo.split("/").pop() ?? entry.name;
+			const cleaned = tail
+				.replace(/-LookAtMyQuant.*$/i, "")
+				.replace(/-GGUF.*$/i, "")
+				.toLowerCase()
+				.replace(/[^a-z0-9._-]+/g, "-")
+				.replace(/^-+|-+$/g, "");
+			if (cleaned && MODEL_ID.test(cleaned)) family = cleaned;
+		}
+		if (!family) continue;
+
+		const lamqVar = /-LookAtMyQuant-([^/]+)$/i.exec(repo)?.[1]?.toLowerCase();
+		const ggufVar = /__(?:Mainline_Support__)?((?:ud|q|iq)[^/]+)$/i.exec(entry.name)?.[1]?.toLowerCase();
+		const variant = lamqVar ?? ggufVar;
+		const list = byFamily.get(family) ?? [];
+		if (!list.some((x) => x.variant === variant)) {
+			list.push({ variant, contextWindow: pingVariantContext(variant) });
+			byFamily.set(family, list);
+		}
+	}
+
+	const rankVariant = (family: string, variant?: string) => {
+		const isSaved = variant && savedVariants.has(`${family}:${variant}`) ? 1 : 0;
+		const singleGb = variant ? /^(\d+(?:\.\d+)?)gb$/i.exec(variant) : null;
+		return { isSaved, gb: singleGb ? Number(singleGb[1]) : 0 };
+	};
+
+	const familyOrder = (a: string, b: string) => {
+		const ia = PING_KNOWN_FAMILIES.indexOf(a as (typeof PING_KNOWN_FAMILIES)[number]);
+		const ib = PING_KNOWN_FAMILIES.indexOf(b as (typeof PING_KNOWN_FAMILIES)[number]);
+		if (ia !== -1 || ib !== -1) return (ia === -1 ? 999 : ia) - (ib === -1 ? 999 : ib);
+		return a.localeCompare(b);
+	};
+
+	const models: ServerModel[] = [];
+	for (const family of [...byFamily.keys()].sort(familyOrder)) {
+		const variants = byFamily.get(family)!;
+		variants.sort((a, b) => {
+			const ra = rankVariant(family, a.variant);
+			const rb = rankVariant(family, b.variant);
+			if (ra.isSaved !== rb.isSaved) return rb.isSaved - ra.isSaved;
+			if (ra.gb !== rb.gb) return rb.gb - ra.gb;
+			return (a.variant ?? "").localeCompare(b.variant ?? "");
+		});
+		variants.forEach((item, idx) => {
+			const id = idx === 0 || !item.variant ? family : `${family}:${item.variant}`;
+			if (!MODEL_ID.test(id)) return;
+			models.push({ id, contextWindow: item.contextWindow, images: false, reasoning: true, efforts: [...EFFORTS] });
+		});
+	}
+	return models;
+}
+
+/**
+ * When `baseUrl` points to the local Ping address and Ping is installed on disk, read its verified
+ * models from `<pingHome>/models/` so connecting or refreshing Ping does not require Ping to be running.
+ */
+export function pingDiskModels(baseUrl: string): { home: string; models: ServerModel[] } | undefined {
+	const movedPorts = Boolean(process.env.PINE_LOCAL_PORTS);
+	const checkDisk = !movedPorts || Boolean(process.env.PINE_PING_HOME?.trim());
+	if (!checkDisk) return undefined;
+	const disk = detectPingOnDisk(pingHomeDir());
+	if (!disk) return undefined;
+	const parsed = read(() => new URL(baseUrl), undefined);
+	if (!parsed || parsed.protocol !== "http:" || !["127.0.0.1", "localhost", "::1", "[::1]"].includes(parsed.hostname)) return undefined;
+	const port = Number(parsed.port || "80");
+	const defaultPort = localPort(PING_DEFAULT_PORT) ?? PING_DEFAULT_PORT;
+	const matchesPing = port === defaultPort || port === PING_DEFAULT_PORT || (disk.state !== undefined && port === disk.state.port);
+	if (!matchesPing) return undefined;
+	return { home: disk.home, models: readPingDiskModels(disk.home) };
 }
 
 /**
@@ -317,13 +475,44 @@ async function answersMcp(url: string, timeoutMs: number): Promise<boolean> {
 	}
 }
 
+/** Check for a running Ping server or a standalone Ping home directory (~/.ping, %LOCALAPPDATA%\ping, or PING_HOME). */
+async function probePing(skip: number | undefined, timeoutMs: number): Promise<LocalServer | undefined> {
+	const movedPorts = Boolean(process.env.PINE_LOCAL_PORTS);
+	const checkDisk = !movedPorts || Boolean(process.env.PINE_PING_HOME?.trim());
+	const disk = checkDisk ? detectPingOnDisk(pingHomeDir()) : undefined;
+	const defaultPort = localPort(PING_DEFAULT_PORT);
+
+	const candidates: string[] = [];
+	if (disk?.state && disk.state.port !== skip) candidates.push(disk.state.url);
+	if (defaultPort && defaultPort !== skip) {
+		const defUrl = `http://127.0.0.1:${defaultPort}/v1`;
+		if (!candidates.includes(defUrl)) candidates.push(defUrl);
+	}
+
+	for (const url of candidates) {
+		const look = await lookAt(url, undefined, timeoutMs).catch(() => undefined);
+		if (look) {
+			return { id: "ping", title: "Ping", url, locked: look.locked, models: look.locked ? [] : look.models.map((m) => m.id) };
+		}
+	}
+	if (disk) {
+		const diskModels = readPingDiskModels(disk.home);
+		if (diskModels.length) {
+			const url = disk.state?.url ?? `http://127.0.0.1:${defaultPort ?? PING_DEFAULT_PORT}/v1`;
+			return { id: "ping", title: "Ping", url, locked: false, models: diskModels.map((m) => m.id), home: disk.home };
+		}
+	}
+	return undefined;
+}
+
 /**
- * Ask the usual ports of this computer what they serve: 127.0.0.1 and those fixed ports alone,
- * never an address somebody gave, and never `skip` (pine's own control port).
+ * Ask the usual ports of this computer what they serve: 127.0.0.1 and those fixed ports alone
+ * (plus Ping's ~/.ping home directory), never an address somebody gave, and never `skip` (pine's own control port).
  */
 export async function lookAround(skip: number | undefined, timeoutMs = 1500): Promise<LocalServer[]> {
-	const found = await Promise.all(
-		LOCAL_SERVERS.map(async (s): Promise<LocalServer | undefined> => {
+	const [ping, ...rest] = await Promise.all([
+		probePing(skip, timeoutMs),
+		...LOCAL_SERVERS.map(async (s): Promise<LocalServer | undefined> => {
 			const port = localPort(s.port);
 			if (!port || port === skip) return undefined;
 			const url = `http://127.0.0.1:${port}/v1`;
@@ -335,8 +524,8 @@ export async function lookAround(skip: number | undefined, timeoutMs = 1500): Pr
 			if (s.pinecone && mcp && (await answersMcp(mcp, timeoutMs))) return { id: s.pinecone.id, title: s.pinecone.title, ...server, mcp };
 			return { id: s.id, title: s.title, ...server };
 		}),
-	);
-	return found.filter((s) => s !== undefined);
+	]);
+	return [ping, ...rest].filter((s) => s !== undefined);
 }
 
 export interface NewServer {
@@ -637,6 +826,47 @@ function dropLimits(cfg: PineConfig, refs: string[]): void {
 		fs.writeFileSync(file, `${JSON.stringify(json, null, 2)}\n`);
 	}
 	for (const ref of mine) delete cfg.limits.models[ref];
+}
+
+/** Write a default concurrency limit (`limits.models`) for newly added models that do not already have one. */
+export function setDefaultLimits(cfg: PineConfig, refs: string[], limit: number): void {
+	const missing = refs.filter((ref) => cfg.limits.models[ref] === undefined);
+	if (!missing.length) return;
+	const file = path.join(cfg.home, "pine.json");
+	const json = read(() => JSON.parse(fs.readFileSync(file, "utf8")), undefined);
+	if (json && typeof json === "object") {
+		json.limits = typeof json.limits === "object" && json.limits ? json.limits : {};
+		json.limits.models = typeof json.limits.models === "object" && json.limits.models && !Array.isArray(json.limits.models) ? json.limits.models : {};
+		for (const ref of missing) {
+			if (json.limits.models[ref] === undefined) json.limits.models[ref] = limit;
+		}
+		fs.writeFileSync(file, `${JSON.stringify(json, null, 2)}\n`);
+	}
+	for (const ref of missing) cfg.limits.models[ref] = limit;
+}
+
+/** Update a connected model server's models in models.json to match what it now serves, keeping limits for models that stay and dropping limits for models that left. */
+export function refreshModelServer(cfg: PineConfig, name: string, models: ServerModel[], opts?: { defaultLimit?: number }): { models: string[]; added: string[]; removed: string[] } {
+	const entry = serverEntry(cfg.home, name);
+	const prevList: any[] = Array.isArray(entry.models) ? entry.models : [];
+	const prevById = new Map<string, any>(prevList.filter((m) => typeof m?.id === "string").map((m) => [m.id, m]));
+	const fallbackCtx = prevList.map((m) => positive(m?.contextWindow)).find((n) => n !== undefined);
+	const unsized = models.filter((m) => !m.contextWindow && !positive(prevById.get(m.id)?.contextWindow) && !fallbackCtx).map((m) => m.id);
+	if (unsized.length) throw new Error(`the server does not say how much context ${unsized.length === 1 ? `the model ${unsized[0]} gets` : "the models get"}`);
+	const nextEntries = models.map((m) => {
+		const prev = prevById.get(m.id);
+		const context = m.contextWindow ?? positive(prev?.contextWindow) ?? fallbackCtx!;
+		return modelEntry(m, context);
+	});
+	const nextIds = new Set(models.map((m) => m.id));
+	const added = models.filter((m) => !prevById.has(m.id)).map((m) => m.id);
+	const removed = [...prevById.keys()].filter((id) => !nextIds.has(id));
+	editModels(cfg.home, (providers) => {
+		providers[name].models = nextEntries;
+	});
+	if (removed.length) dropLimits(cfg, removed.map((id) => `${name}/${id}`));
+	if (opts?.defaultLimit !== undefined && added.length) setDefaultLimits(cfg, added.map((id) => `${name}/${id}`), opts.defaultLimit);
+	return { models: nextEntries.map((m) => `${name}/${m.id}`), added, removed };
 }
 
 /** Take a server out of models.json again, with the key pine keeps for it. False when there is none of that name. */

@@ -251,10 +251,10 @@ Owner-only administration routes (`src/owner.ts`) reuse the same validators as m
 | `GET /git/github`, `POST /git/github/key`, `POST /git/github/key/remove` | GitHub PAT state for PR/CI status; save `{ key \| token }` or remove |
 | `GET /sources/types`, `POST /sources/propose` | Registered source types (schemas) and dry-run proposal `{ name, type, options, agent?, ask? }` |
 | `POST /sources`, `POST /sources/remove` | Add source `{ name, type, description, options, agent?, own?, values?, ask? }` (`values` written to `.env`) or remove `{ name, agent? }` |
-| `GET /models/servers`, `POST /models/servers`, `POST /models/servers/remove` | Local/custom model servers (`{ name, url, key?, context?, reasoning? }`, `409 { locked: true }` if key needed; `409 { users }` on remove while used) |
+| `GET /models/servers`, `POST /models/servers`, `POST /models/servers/refresh`, `POST /models/servers/remove` | Local/custom model servers (`{ name, url, key?, context?, reasoning? }`, `409 { locked: true }` if key needed; refresh `{ name }` re-reads live models or installed Ping models on disk and updates `models.json`; `409 { users }` on remove while used) |
 | `POST /models/servers/limit` | `{ name, model, limit }`: per-model concurrency limit (`1`–`64` or `null`) |
 | `POST /models/model`, `/models/model/set`, `/models/model/remove` | Add `{ model, context?, like? }`, configure `{ model, context?, maxTokens?, images?, reasoning?, runs? }`, or remove `{ model }` |
-| `GET /models/local` | Probe local servers (llama.cpp 8080, Ollama 11434, LM Studio 1234, Pinecone 8080/8090) |
+| `GET /models/local` | Probe local servers (Ping `7464` or installed models under `PING_HOME` / `%LOCALAPPDATA%\ping` / `~/.ping`, llama.cpp `8080`, Ollama `11434`, LM Studio `1234`, Pinecone `8080`/`8090`) |
 | `GET /models/providers` | Providers with `signedIn`, `via` (`oauth\|api_key`), `models` count, `oauth`, and `hidden` booleans |
 | `POST /models/providers/hidden` | Hide or unhide one provider `{ provider, hidden }` in `providers.hidden` |
 | `POST /models/login`, `GET /models/login/<id>`, `POST /models/login/<id>`, `POST /models/logout` | Interactive provider sign-in (`{ provider, type?: "api_key" \| "oauth" }` → `{ id }`; poll state; post `{ answer }` or `{ cancel: true }`; up to 4 concurrent sign-ins) and logout `{ provider }` |

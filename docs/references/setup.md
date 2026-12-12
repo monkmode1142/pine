@@ -126,10 +126,11 @@ Main agent only; changes roll back if pine's config loader rejects them.
 
 ### A model server on this computer
 
-Pine app **Onboarding** > **A model on this computer** ([desktop.md](desktop.md)) probes only `127.0.0.1` on three ports and adds nothing until picked:
+Pine app **Onboarding** > **A model on this computer** and **Settings > Models > Connect a server** ([desktop.md](desktop.md)) probe only `127.0.0.1` and add nothing until picked:
 
 | Port | Offered as |
 |---|---|
+| `7464` | **Ping** (reads live models or installed models on disk from `PING_HOME`, `%LOCALAPPDATA%\ping` on Windows, or `~/.ping` on macOS/Linux; works even when Ping is stopped; models default to `1` concurrent run) |
 | `8080` | **llama.cpp**, or **Pinecone** if its MCP server also answers on `8090` (picking Pinecone also registers its `pinecone` MCP server globally) |
 | `11434` | **Ollama** |
 | `1234` | **LM Studio** |

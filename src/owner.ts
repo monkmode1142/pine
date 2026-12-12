@@ -20,7 +20,7 @@ import { findServer, piMcp, serverStates } from "./mcp-config.ts";
 import { isKeyed, KEYED, searchState, signInSearch, signOutSearch } from "./search.ts";
 import { githubState, signInGitHub, signOutGitHub } from "./github.ts";
 import { addDecision, checkDecision, removeDecision, signInTypesafe, signOutTypesafe, TYPESAFE, typesafeSignedIn, usersOf, whereIs } from "./decisions.ts";
-import { addModelServer, checkServerName, listModelServers, lookAround, lookAt, modelKeys, modelRuntime, modelServerUsers, removeModelServer, serverUrl } from "./models.ts";
+import { addModelServer, checkServerName, listModelServers, lookAround, lookAt, modelKeys, modelRuntime, modelServerUsers, pingDiskModels, refreshModelServer, removeModelServer, serverKey, serverUrl, setDefaultLimits } from "./models.ts";
 import type { Router } from "./router.ts";
 import { pineVersion } from "./service.ts";
 import { audit, isInside, realish, sandboxAvailable, skillFolders } from "./security.ts";
@@ -764,7 +764,15 @@ export class OwnerApi {
 			const given = str(body.key);
 			if (given) this.sources?.keepOut([given]);
 			// Asked without a key first: one that the server does not want is not kept.
-			let look = await lookAt(baseUrl);
+			// If Ping is installed on disk but not currently running, fall back to its verified models folder.
+			let look: Awaited<ReturnType<typeof lookAt>>;
+			try {
+				look = await lookAt(baseUrl);
+			} catch (e) {
+				const disk = !given ? pingDiskModels(baseUrl) : undefined;
+				if (disk?.models.length) look = { locked: false, models: disk.models, ping: true };
+				else throw e;
+			}
 			let key: string | undefined;
 			if (look.locked) {
 				if (!given) throw new Refusal(409, `${new URL(baseUrl).host} wants a key. Send it as "key"`, { locked: true });
@@ -781,6 +789,7 @@ export class OwnerApi {
 				const unsized = !context && look.models.some((m) => !m.contextWindow);
 				throw new Refusal(400, errText(e), unsized ? { unsized: true } : undefined);
 			}
+			if (look.ping) setDefaultLimits(cfg, models, 1);
 			const chosen = await this.modelsChanged(name);
 			return { models, ...(chosen ? { chosen } : {}) };
 		}
@@ -810,6 +819,26 @@ export class OwnerApi {
 			}
 			await plan.apply();
 			return { model: plan.ref, changed: plan.lines.slice(1) };
+		}
+		if (at === "models/servers/refresh") {
+			const name = String(body.name ?? "");
+			const existing = listModelServers(cfg.home).find((s) => s.name === name);
+			if (!existing) throw new Refusal(404, `there is no model server "${name}"`);
+			let look: Awaited<ReturnType<typeof lookAt>>;
+			try {
+				look = await lookAt(existing.baseUrl, serverKey(cfg.home, name));
+			} catch (e) {
+				const disk = pingDiskModels(existing.baseUrl);
+				const isPingServer = /^ping(?:-\d+)?$/i.test(name) || Boolean(disk && existing.models.some((m) => disk.models.some((d) => d.id === m.id)));
+				if (disk && isPingServer) {
+					if (!disk.models.length) throw new Refusal(400, `no installed models found in ${disk.home}/models`);
+					look = { locked: false, models: disk.models, ping: true };
+				} else throw e;
+			}
+			if (look.locked) throw new Refusal(409, `${name} did not accept the key pine has for it`, { locked: true });
+			const res = refreshModelServer(cfg, name, look.models, look.ping || /^ping(?:-\d+)?$/i.test(name) ? { defaultLimit: 1 } : undefined);
+			const chosen = await this.modelsChanged(name);
+			return { name, ...res, ...(chosen ? { chosen } : {}) };
 		}
 		if (at === "models/servers/remove") {
 			const name = String(body.name ?? "");

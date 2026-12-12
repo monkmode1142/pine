@@ -19,7 +19,7 @@ import type { SetupBranch, SetupContext } from "./types.ts";
 const WHICH = "Which server?";
 const OTHER = "Another address";
 /** What a server pine adds is called by the name it was found under; one given by its address is "local". */
-const TITLES: Record<string, string> = { pinecone: "Pinecone", llamacpp: "llama.cpp", ollama: "Ollama", lmstudio: "LM Studio" };
+const TITLES: Record<string, string> = { ping: "Ping", pinecone: "Pinecone", llamacpp: "llama.cpp", ollama: "Ollama", lmstudio: "LM Studio" };
 
 /** A server the owner chose, on its way to being added. */
 interface Chosen {
@@ -143,7 +143,7 @@ function idFor(url: string): string {
 			return "";
 		}
 	})();
-	return { "8080": "llamacpp", "11434": "ollama", "1234": "lmstudio" }[port] ?? "local";
+	return { "7464": "ping", "8080": "llamacpp", "11434": "ollama", "1234": "lmstudio" }[port] ?? "local";
 }
 
 /**

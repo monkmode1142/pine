@@ -24,7 +24,7 @@ import { Progress, ProgressLabel, ProgressValue } from "@/components/ui/progress
 import { Spinner } from "@/components/ui/spinner";
 import { cn } from "cn";
 import { Activity, type ComponentProps, Fragment, type ReactNode, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { type AcpAnswer, type AcpAvailable, type AcpProgram, type AgentDetail, api, type Decisions, type Extension, type ExtensionProposal, type ModelServer, type PermissionRule, type Provider, type Route, type Schedule, type Setting, type Skill, type SourceInfo, type SourceType, type Storage as StorageReport, type WebSearch } from "./api.ts";
+import { type AcpAnswer, type AcpAvailable, type AcpProgram, type AgentDetail, api, type Decisions, type Extension, type ExtensionProposal, type LocalServer, type ModelServer, type PermissionRule, type Provider, type Route, type Schedule, type Setting, type Skill, type SourceInfo, type SourceType, type Storage as StorageReport, type WebSearch } from "./api.ts";
 import { bridge, type WindowMaterial } from "./bridge.ts";
 import { MAX_OPACITY, materialsFor, MIN_OPACITY } from "../electron/window-appearance.ts";
 import { AgentFiles, changedFiles, FilesSkeleton, FileTabs, UnsavedBar } from "./AgentFiles.tsx";
@@ -1983,12 +1983,70 @@ function ProviderRow({ p, reload }: { p: Provider; reload: () => void }) {
 	);
 }
 
-/** The content of a stock Dialog: a model server of your own, by its address and a short name. */
-function NewModelServer({ made }: { made: () => void }) {
+/** The content of a stock Dialog: auto-detected local servers (Ping, Ollama, LM Studio, llama.cpp) or a custom address. */
+function NewModelServer({ existing, taken, made }: { existing: ModelServer[]; taken: string[]; made: () => void }) {
 	const [f, setF] = useState({ name: "", url: "", key: "", context: "" });
 	const [locked, setLocked] = useState(false);
 	const [busy, setBusy] = useState(false);
+	const [connectingId, setConnectingId] = useState<string | undefined>();
+	const [found, setFound] = useState<LocalServer[] | undefined>();
+	const [scanError, setScanError] = useState<string | undefined>();
+	const [scanning, setScanning] = useState(false);
 	const field = useId();
+	const scan = async () => {
+		setScanning(true);
+		setScanError(undefined);
+		try {
+			const res = await api.localServers();
+			setFound(Array.isArray(res.found) ? res.found : []);
+		} catch (e) {
+			setFound([]);
+			setScanError(errText(e));
+		}
+		setScanning(false);
+	};
+	useEffect(() => {
+		void scan();
+	}, []);
+	const pickName = (base: string) => {
+		const used = new Set(taken);
+		let name = base;
+		for (let n = 2; used.has(name); n++) name = `${base}-${n}`;
+		return name;
+	};
+	const hostOf = (url: string) => {
+		try {
+			return new URL(url).host;
+		} catch {
+			return url;
+		}
+	};
+	const detected = found ?? [];
+	const connectFound = async (s: LocalServer) => {
+		const name = pickName(s.id);
+		if (s.locked) {
+			setF((cur) => ({ ...cur, name, url: s.url }));
+			setLocked(true);
+			return;
+		}
+		setBusy(true);
+		setConnectingId(s.id);
+		try {
+			const done = await api.addModelServer({ name, url: s.url });
+			store.flash(`Connected ${name} with ${done.models.join(", ")}.${done.chosen ? ` Your agents now use ${done.chosen}.` : ""}`, "good");
+			made();
+		} catch (e: any) {
+			if (e?.data?.locked) {
+				setF((cur) => ({ ...cur, name, url: s.url }));
+				setLocked(true);
+			} else if (e?.data?.unsized) {
+				setF((cur) => ({ ...cur, name, url: s.url }));
+			}
+			store.flash(errText(e), "bad");
+		}
+		setBusy(false);
+		setConnectingId(undefined);
+	};
 	const add = async () => {
 		setBusy(true);
 		try {
@@ -2005,39 +2063,89 @@ function NewModelServer({ made }: { made: () => void }) {
 		<>
 			<DialogHeader>
 				<DialogTitle>Connect a model server</DialogTitle>
-				<DialogDescription>Connect a local AI server you run yourself, like LM Studio, Ollama, or llama.cpp. Start the server first so Pine can ask which models it has.</DialogDescription>
+				<DialogDescription>Connect a local AI server you run yourself, like Ping, LM Studio, Ollama, or llama.cpp.</DialogDescription>
 			</DialogHeader>
-			<ScrollArea className="-mx-4 flex max-h-[50vh] min-w-0 wrap-break-word min-h-0 flex-col *:data-[slot=scroll-area-viewport]:scroll-fade">
+			<ScrollArea className="-mx-4 flex max-h-[55vh] min-w-0 wrap-break-word min-h-0 flex-col *:data-[slot=scroll-area-viewport]:scroll-fade">
 				<ScrollContent>
-					<FieldGroup className="px-4 select-text">
-						<Field>
-							<FieldLabel htmlFor={`${field}-url`}>Address</FieldLabel>
-							<Input id={`${field}-url`} autoFocus className="font-mono" placeholder="http://127.0.0.1:1234/v1" value={f.url} onChange={(e) => setF({ ...f, url: e.target.value })} />
-							<FieldDescription>LM Studio: http://127.0.0.1:1234/v1. Ollama: http://127.0.0.1:11434/v1.</FieldDescription>
-						</Field>
-						<Field>
-							<FieldLabel htmlFor={`${field}-name`}>Name</FieldLabel>
-							<Input id={`${field}-name`} className="font-mono" placeholder="studio" value={f.name} onChange={(e) => setF({ ...f, name: e.target.value.toLowerCase() })} />
-							<FieldDescription>Pick a short nickname. Its models will show up as {f.name.trim() || "studio"}/model.</FieldDescription>
-						</Field>
-						{locked || f.key ? (
-							<Field>
-								<FieldLabel htmlFor={`${field}-key`}>API key</FieldLabel>
-								<Input id={`${field}-key`} className="font-mono" type="password" autoComplete="off" value={f.key} onChange={(e) => setF({ ...f, key: e.target.value })} />
-								<FieldDescription>This server asks for an API key. Pine saves it in its .env file, where no agent can read it.</FieldDescription>
-							</Field>
+					<div className="flex flex-col gap-4 px-4 select-text">
+						{scanning && !found ? (
+							<div className="flex items-center gap-2 text-xs text-muted-foreground">
+								<Spinner />
+								<span>Looking for local servers on this computer…</span>
+							</div>
+						) : scanError ? (
+							<div className="rounded-lg border px-3 py-2 text-xs text-muted-foreground">
+								Could not scan local servers: {scanError}
+							</div>
+						) : detected.length ? (
+							<div className="flex flex-col gap-2" data-detected-servers="true">
+								<span className="text-xs font-medium text-muted-foreground">Found on this computer</span>
+								<ItemGroup className={cn(FLUSH_LIST, "overflow-hidden rounded-lg border")}>
+									{detected.map((s, idx) => {
+										const sameUrls = existing.filter((e) => e.baseUrl === s.url);
+										const alreadyConnected = sameUrls.some((e) => e.name === s.id || s.models.some((m) => e.models.some((em) => em.id === m)));
+										const modelsText = s.models.length > 3 ? `${s.models.slice(0, 3).join(", ")} and ${s.models.length - 3} more` : s.models.join(", ");
+										const desc = s.locked
+											? `${hostOf(s.url)} · requires an API key`
+											: `${hostOf(s.url)}${modelsText ? ` · ${modelsText}` : ""}`;
+										return (
+											<Fragment key={`${s.id}:${s.url}`}>
+												{idx > 0 ? <ItemSeparator className="my-0" /> : null}
+												<SettingsItem
+													variant="default"
+													data-local-server={s.id}
+													media={<ServerIcon />}
+													mediaVariant="icon"
+													title={<>
+														<span>{s.title}</span>
+														{alreadyConnected ? <Badge variant="secondary">connected</Badge> : null}
+													</>}
+													description={desc}
+													actions={
+														alreadyConnected ? null : (
+															<Button variant="outline" size="sm" data-action={`connect-${s.id}`} disabled={busy} onClick={() => void connectFound(s)}>
+																{connectingId === s.id ? <Spinner data-icon="inline-start" /> : null}
+																Connect
+															</Button>
+														)
+													}
+												/>
+											</Fragment>
+										);
+									})}
+								</ItemGroup>
+							</div>
 						) : null}
-						<Field>
-							<FieldLabel htmlFor={`${field}-context`}>Context size (tokens)</FieldLabel>
-							<Input id={`${field}-context`} className="font-mono" placeholder="ask the server" value={f.context} onChange={(e) => setF({ ...f, context: e.target.value.replace(/\D/g, "") })} />
-							<FieldDescription>Optional. Leave this blank and Pine will ask the server automatically. Only fill it in if the server doesn't report its limit.</FieldDescription>
-						</Field>
-					</FieldGroup>
+						<FieldGroup>
+							<Field>
+								<FieldLabel htmlFor={`${field}-url`}>Address</FieldLabel>
+								<Input id={`${field}-url`} autoFocus className="font-mono" placeholder="http://127.0.0.1:1234/v1" value={f.url} onChange={(e) => setF({ ...f, url: e.target.value })} />
+								<FieldDescription>Ping: http://127.0.0.1:7464/v1. LM Studio: http://127.0.0.1:1234/v1. Ollama: http://127.0.0.1:11434/v1.</FieldDescription>
+							</Field>
+							<Field>
+								<FieldLabel htmlFor={`${field}-name`}>Name</FieldLabel>
+								<Input id={`${field}-name`} className="font-mono" placeholder="studio" value={f.name} onChange={(e) => setF({ ...f, name: e.target.value.toLowerCase() })} />
+								<FieldDescription>Pick a short nickname. Its models will show up as {f.name.trim() || "studio"}/model.</FieldDescription>
+							</Field>
+							{locked || f.key ? (
+								<Field>
+									<FieldLabel htmlFor={`${field}-key`}>API key</FieldLabel>
+									<Input id={`${field}-key`} className="font-mono" type="password" autoComplete="off" value={f.key} onChange={(e) => setF({ ...f, key: e.target.value })} />
+									<FieldDescription>This server asks for an API key. Pine saves it in its .env file, where no agent can read it.</FieldDescription>
+								</Field>
+							) : null}
+							<Field>
+								<FieldLabel htmlFor={`${field}-context`}>Context size (tokens)</FieldLabel>
+								<Input id={`${field}-context`} className="font-mono" placeholder="ask the server" value={f.context} onChange={(e) => setF({ ...f, context: e.target.value.replace(/\D/g, "") })} />
+								<FieldDescription>Optional. Leave this blank and Pine will ask the server automatically. Only fill it in if the server doesn't report its limit.</FieldDescription>
+							</Field>
+						</FieldGroup>
+					</div>
 				</ScrollContent>
 			</ScrollArea>
 			<DialogFooter>
 				<DialogClose render={<Button variant="outline" />}>Cancel</DialogClose>
-				<Button disabled={!f.name.trim() || !f.url.trim() || busy} onClick={() => void add()}>{busy ? <><Pulse label="Loading" data-icon="inline-start" />Asking the server…</> : "Connect"}</Button>
+				<Button disabled={!f.name.trim() || !f.url.trim() || busy} onClick={() => void add()}>{busy && !connectingId ? <><Pulse label="Loading" data-icon="inline-start" />Asking the server…</> : "Connect"}</Button>
 			</DialogFooter>
 		</>
 	);
@@ -2056,6 +2164,8 @@ const RUNS = [1, 2, 3, 4, 6, 8, 12, 16];
  * A model on one's own computer serves one or two requests at once, and one server's models are set up differently.
  */
 function ModelServerCard({ server: x, inUse, fallback, hidden, reload }: { server: ModelServer; inUse: string[]; fallback?: string; hidden?: boolean; reload: () => void }) {
+	const [open, setOpen] = useState(false);
+	const [refreshing, setRefreshing] = useState(false);
 	const runs = x.runs ?? 8;
 	const numbers = (own?: number) => [...new Set([...RUNS, ...(own ? [own] : [])])].sort((a, b) => a - b).map((n) => ({ value: String(n), label: `${n} at a time` }));
 	const set = (v: string, model: string) => void store.attempt(() => api.limitModel(x.name, model, v === "default" ? null : Number(v))).then((r) => r && reload());
@@ -2065,56 +2175,93 @@ function ModelServerCard({ server: x, inUse, fallback, hidden, reload }: { serve
 			store.flash(hidden ? `Showing ${x.name} in model pickers.` : `Hidden ${x.name} from model pickers.`, "good", 3000);
 			reload();
 		});
+	const refresh = async () => {
+		setRefreshing(true);
+		const res = await store.attempt(() => api.refreshModelServer(x.name));
+		setRefreshing(false);
+		if (!res) return;
+		const changes: string[] = [];
+		if (res.added.length) changes.push(`added ${res.added.join(", ")}`);
+		if (res.removed.length) changes.push(`removed ${res.removed.join(", ")}`);
+		store.flash(changes.length ? `Refreshed ${x.name}: ${changes.join("; ")}.` : `Refreshed ${x.name}: models are up to date.`, "good");
+		reload();
+	};
 	return (
-		<ItemGroup data-find={`model-server:${x.name}`} data-server={x.name} data-hidden={hidden ? "true" : undefined} className={cn(FLUSH_LIST, "overflow-hidden rounded-lg border")}>
-			<SettingsItem
-				variant="muted"
-				className="rounded-none border-0 px-4 py-3"
-				media={<ServerIcon />}
-				mediaVariant="icon"
-				title={<>
-					{x.name}
-					{hidden ? <Badge variant="secondary">hidden</Badge> : null}
-				</>}
-				description={<span className="font-mono">{x.baseUrl}</span>}
-				actions={<>
-					<Button variant="outline" size="sm" data-action={hidden ? "show-provider" : "hide-provider"} onClick={toggleHidden}>
-						{hidden ? "Show" : "Hide"}
-					</Button>
-					<ConfirmButton
-						label="Remove"
-						title={`Remove the model server ${x.name}?`}
-						confirmLabel="Remove"
-						onConfirm={() => store.attempt(() => api.removeModelServer(x.name)).then((r) => r && (store.flash(`Removed ${x.name}.`), reload()))}
-					/>
-				</>}
-			>
-				{inUse.length ? <ItemDescription>Used by {inUse.join(", ")}.</ItemDescription> : null}
-				{x.models.length ? null : <ItemDescription>This server lists no models.</ItemDescription>}
-			</SettingsItem>
-			{/* (Each model says how many agents may use it at once, pine's own limit unless it was given a number: one server can serve models that are set up differently.) */}
-			{x.models.map((m) => {
-				const ref = `${x.name}/${m.id}`;
-				return (
-					<Fragment key={m.id}>
-						<ItemSeparator className="my-0" />
-						<SettingsItem
-							variant="default"
-							data-model={ref}
-							contentClassName="basis-full @lg/settings:basis-0"
-							title={<>
-									<span className="font-mono wrap-anywhere">{m.id}</span>
-									{ref === fallback ? <Badge variant="secondary">default</Badge> : null}
-								</>}
-							description={[m.contextWindow ? `${Math.round(m.contextWindow / 1000)}k context` : "", m.images ? "sees pictures" : "text only", m.reasoning ? "can reason" : ""].filter(Boolean).join(" · ")}
-							actionsClassName="w-full @lg/settings:w-48 @lg/settings:shrink-0"
-							actionsProps={{ "data-setting": `model-runs:${ref}` }}
-							actions={<Choose id={`model-runs-${ref}`} items={[{ value: "default", label: `Pine default (${runs})` }, ...numbers(m.limit)]} value={m.limit ? String(m.limit) : "default"} onChange={(v) => set(v, m.id)} />}
+		<Collapsible open={open} onOpenChange={setOpen}>
+			<ItemGroup data-find={`model-server:${x.name}`} data-server={x.name} data-hidden={hidden ? "true" : undefined} className={cn(FLUSH_LIST, "overflow-hidden rounded-lg border")}>
+				<div className="flex flex-wrap items-center gap-3 bg-muted/50 px-4 py-3">
+					<CollapsibleTrigger
+						render={
+							<button
+								type="button"
+								data-action="toggle-server"
+								className="group flex min-w-0 flex-1 cursor-pointer items-center gap-3 rounded-md text-left outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+							/>
+						}
+					>
+						<ChevronRightIcon className="size-4 shrink-0 text-muted-foreground transition-transform group-data-panel-open:rotate-90" />
+						<span className="flex size-8 shrink-0 items-center justify-center rounded-sm border bg-muted [&_svg]:size-4">
+							<ServerIcon />
+						</span>
+						<span className="flex min-w-0 flex-1 flex-col gap-0.5">
+							<span className="flex flex-wrap items-center gap-2 text-sm font-medium leading-snug text-foreground">
+								<span>{x.name}</span>
+								<Badge variant="secondary">{plural(x.models.length, "model")}</Badge>
+								{hidden ? <Badge variant="secondary">hidden</Badge> : null}
+							</span>
+							<span className="truncate font-mono text-xs text-muted-foreground">{x.baseUrl}</span>
+							{inUse.length ? <span className="text-xs text-muted-foreground">Used by {inUse.join(", ")}.</span> : null}
+						</span>
+					</CollapsibleTrigger>
+					<div className="flex shrink-0 items-center gap-2">
+						<Button variant="outline" size="sm" data-action="refresh-server" disabled={refreshing} onClick={() => void refresh()}>
+							{refreshing ? <Spinner data-icon="inline-start" /> : <RotateCwIcon data-icon="inline-start" />}
+							Refresh
+						</Button>
+						<Button variant="outline" size="sm" data-action={hidden ? "show-provider" : "hide-provider"} onClick={toggleHidden}>
+							{hidden ? "Show" : "Hide"}
+						</Button>
+						<ConfirmButton
+							label="Remove"
+							title={`Remove the model server ${x.name}?`}
+							confirmLabel="Remove"
+							onConfirm={() => store.attempt(() => api.removeModelServer(x.name)).then((r) => r && (store.flash(`Removed ${x.name}.`), reload()))}
 						/>
-					</Fragment>
-				);
-			})}
-		</ItemGroup>
+					</div>
+				</div>
+				<CollapsibleContent>
+					{x.models.length ? (
+						/* (Each model says how many agents may use it at once, pine's own limit unless it was given a number: one server can serve models that are set up differently.) */
+						x.models.map((m) => {
+							const ref = `${x.name}/${m.id}`;
+							return (
+								<Fragment key={m.id}>
+									<ItemSeparator className="my-0" />
+									<SettingsItem
+										variant="default"
+										data-model={ref}
+										contentClassName="basis-full @lg/settings:basis-0"
+										title={<>
+												<span className="font-mono wrap-anywhere">{m.id}</span>
+												{ref === fallback ? <Badge variant="secondary">default</Badge> : null}
+											</>}
+										description={[m.contextWindow ? `${Math.round(m.contextWindow / 1000)}k context` : "", m.images ? "sees pictures" : "text only", m.reasoning ? "can reason" : ""].filter(Boolean).join(" · ")}
+										actionsClassName="w-full @lg/settings:w-48 @lg/settings:shrink-0"
+										actionsProps={{ "data-setting": `model-runs:${ref}` }}
+										actions={<Choose id={`model-runs-${ref}`} items={[{ value: "default", label: `Pine default (${runs})` }, ...numbers(m.limit)]} value={m.limit ? String(m.limit) : "default"} onChange={(v) => set(v, m.id)} />}
+									/>
+								</Fragment>
+							);
+						})
+					) : (
+						<>
+							<ItemSeparator className="my-0" />
+							<div className="px-4 py-3 text-sm text-muted-foreground">This server lists no models.</div>
+						</>
+					)}
+				</CollapsibleContent>
+			</ItemGroup>
+		</Collapsible>
 	);
 }
 
@@ -2135,7 +2282,7 @@ function Models() {
 	const [fallbackSeen, setFallbackSeen] = useState(false);
 	if (!fallbackSeen && !fallback.loading) setFallbackSeen(true);
 	const stuck = s.agents.filter((a) => a.modelProblem);
-	const reload = () => (providers.reload(), servers.reload(), fallback.reload(), void store.refreshAgents());
+	const reload = () => (LISTS.touch(), providers.reload(), servers.reload(), fallback.reload(), void store.refreshAgents());
 	const mine = new Set((servers.data ?? []).map((x) => x.name));
 	const hosted = (providers.data ?? []).filter((p) => !mine.has(p.id) && p.id !== "mock");
 	const q = query.trim().toLowerCase();
@@ -2217,12 +2364,18 @@ function Models() {
 					<Section
 						title="Models on your own computer"
 						data-find="model-servers"
-						about="Run AI models right on your own computer with LM Studio, Ollama, or llama.cpp, then connect them here and pick how many chats each model handles at once."
+						about="Run AI models right on your own computer with Ping, LM Studio, Ollama, or llama.cpp, then connect them here and pick how many chats each model handles at once."
 						flush={!servers.data && !servers.error}
 						actions={
 							<Dialog actionsRef={connecting}>
 								<DialogTrigger render={<Button variant="outline" size="sm" />}><PlusIcon data-icon="inline-start" />Connect a server</DialogTrigger>
-								<DialogContent showCloseButton={false} className="sm:max-w-xl"><NewModelServer made={() => (connecting.current?.close(), reload())} /></DialogContent>
+								<DialogContent showCloseButton={false} className="sm:max-w-xl">
+									<NewModelServer
+										existing={servers.data ?? []}
+										taken={[...(servers.data ?? []).map((x) => x.name), ...(providers.data ?? []).map((p) => p.id)]}
+										made={() => (connecting.current?.close(), reload())}
+									/>
+								</DialogContent>
 							</Dialog>
 						}
 					>

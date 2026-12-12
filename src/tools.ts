@@ -19,7 +19,7 @@ import { setEnv } from "./env-file.ts";
 import { type ApprovalDetails, type ApprovalFact, type ApprovalRequest, attachLongText, isInside, levelOf, type QuestionOption, realish, skillFolders } from "./security.ts";
 import { isKeyed, SEARCH, searchLine, signInSearch, signOutSearch } from "./search.ts";
 import { type Part, pineManual, showRead, showSearch } from "./manual.ts";
-import { addModelServer, checkServerName, listModelServers, lookAt, modelServerUsers, removeModelServer, type ServerModel, servedBy, serverUrl } from "./models.ts";
+import { addModelServer, checkServerName, listModelServers, lookAt, modelServerUsers, removeModelServer, type ServerModel, servedBy, serverUrl, setDefaultLimits } from "./models.ts";
 import { allSkills, checkSkill, checkSkillFolder, deleteSkill, findSkillFolder, listAllSkills, SKILL_KINDS, SKILL_REMOVAL, skillDir, skillFolderChange, skillFolderNamed, skillsBeside, unreadSkills, unreadText, writeSkill } from "./skills.ts";
 import { describeOptions, FRESH } from "./sources.ts";
 import { type ExtensionInfo, install as installExtension, listExtensions, newer as newerExtension, proposalText, propose as proposeExtension, uninstall as uninstallExtension } from "./extensions.ts";
@@ -2757,6 +2757,7 @@ ${found.description}`,
 							if (look.locked) throw new Error("the server did not accept the key your owner typed. Nothing was added. Tell them; when they have the right key, call this again.");
 						}
 						const models = addModelServer(cfg.home, { name: p.name, baseUrl, key, models: look.models, context: p.context });
+						if (look.ping) setDefaultLimits(cfg, models, 1);
 						await manager.reloadModels();
 						return ok(`${asked || key ? "Your owner confirmed it. " : ""}Added the model server "${p.name}" with ${models.join(", ")}.${key ? " The server's key is in pine's .env file." : ""} Nothing uses it yet: your owner chooses a model with /model ${models[0]} in the terminal UI, or you give one to a new agent with create_agent.`);
 					},
