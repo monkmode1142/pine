@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { parseEnv } from "node:util";
 import { type AskConfig, askProblem } from "./ask.ts";
+import { loadPermissions, type PermissionRule } from "./permissions.ts";
 import type { ReplyTarget } from "./types.ts";
 import { expandHome, matchesAny, parseDuration, patternWithin, resolvePath, validateWhen, type LogLevel } from "./util.ts";
 
@@ -483,7 +484,7 @@ export interface AgentConfig {
 	sandbox: SandboxConfig;
 	/** Tool calls that always need the owner's approval: "tool" or "tool:argument-glob". */
 	approve: string[];
-	/** Tool calls that need approval once the session has seen outside content. */
+	/** Legacy field kept for config compatibility; owner chats no longer taint. */
 	approveWhenTainted: string[];
 	/**
 	 * Persistent agent-level autonomous allowlist for tainted turns (`send`, `send:<source>`,
@@ -494,6 +495,8 @@ export interface AgentConfig {
 	allowWhenTainted: string[];
 	/** What happens when an unattended background event run hits an unapproved gate. Undefined inherits security.unattendedApproval. */
 	unattendedApproval?: UnattendedApproval;
+	/** Ordered persistent permission rules ("allow" | "ask" | "deny"); last matching rule wins. */
+	permissions: PermissionRule[];
 	/** Profile for runs triggered by untrusted events; false refuses such runs. */
 	untrusted: UntrustedProfile | false;
 	bashTimeoutSec: number;
@@ -515,7 +518,7 @@ export interface PineConfig {
 	dataDir: string;
 	logLevel: LogLevel;
 	main?: string;
-	/** `mode`: for every agent that names none. Not set: auto for the main agent, safe for the others. */
+	/** `mode`: for every agent that names none. Not set: auto (unattended untrusted runs always stay sandboxed in safe mode). */
 	defaults: { model?: string; /** The model that judges whether a goal is met, as "provider/id". Not set: the agent's own. */ judge?: string; /** The model that checks a swarm's answer, as "provider/id". Not set: the agent's own. */ checker?: string; /** Agents introduce themselves in their answer to the first message their owner writes to them. */ introduce: boolean; /** Agents append a short predicted follow-up reply (`<pine-next>`) shown as ghost text in the composer. */ replySuggestions: boolean; /** Load standard read-only skills from ~/.agents/skills and opened project folders (.agents/skills, .claude/skills). */ standardSkills: boolean; /** Which browser the agents use in the owner's conversations: pine's own, or the owner's own (Chrome, Brave, Edge) whenever it runs with pine's extension. Not set: pine's own. */ browser?: "chrome"; /** The engine web search uses when an agent names none (src/search.ts). Not set: Brave where pine has its key, else Keenable where it has its key, else DuckDuckGo. */ search?: "brave" | "keenable" | "duckduckgo"; subagentWait: SubagentWait; thinking: string; mode?: Mode; bashTimeoutSec: number; taskTimeoutSec: number; idleMs: number; settings: Record<string, unknown> };
 	limits: {
 		maxConcurrentRuns: number;
@@ -590,7 +593,7 @@ export interface PineConfig {
 		/** Keep bypass mode in force after a session has seen outside content. Off: such a session asks again. */
 		bypassWhenTainted: boolean;
 		/**
-		 * Whether pine asks the owner itself when a call of an agent in the workspace scope needs a
+		 * Whether pine asks the owner itself when a call of an agent in safe or manual mode needs a
 		 * file or folder outside its sandbox, or the network (src/access.ts). Off: only the agent
 		 * asks, with request_access.
 		 */
@@ -602,6 +605,8 @@ export interface PineConfig {
 		 */
 		unattendedApproval: UnattendedApproval;
 	};
+	/** Ordered global persistent permission rules ("allow" | "ask" | "deny"); agent rules run after these. */
+	permissions: PermissionRule[];
 	/** How pine's UIs look: `theme` names a file in <home>/themes (src/themes.ts). Not set: pmndre. `view` names a
 	 *  view in <home>/views for the Pine app's panel (src/views.ts), or "off"; not set: the first view there is. */
 	ui: { theme?: string; view?: string; toolCalls: ToolCalls };
@@ -764,9 +769,9 @@ function loadAgent(id: string, dir: string, raw: any, cfg: PineConfig, problems:
 		}),
 		state: { read: strings(state.read, ["#"]), write: strings(state.write, [`agent/${id}/#`]), inject: strings(state.inject, []) },
 		trustWorkspace: raw.trustWorkspace === true,
-		// What nobody chose is settled once all agents are known: the main agent is "auto", the others "safe".
-		mode: chosen ?? "safe",
-		level: "safe",
+		// Default interactive mode is "auto" unless explicitly set in agent.json or defaults.mode.
+		mode: chosen ?? "auto",
+		level: "auto",
 		modeSet: chosen !== undefined,
 		sandbox: {
 			network: raw.sandbox?.network === true,
@@ -777,7 +782,7 @@ function loadAgent(id: string, dir: string, raw: any, cfg: PineConfig, problems:
 		},
 		cleanup: agentCleanup(raw.cleanup, where, problems),
 		approve: strings(raw.approve, []),
-		approveWhenTainted: strings(raw.approveWhenTainted, ["publish_event", "send"]),
+		approveWhenTainted: strings(raw.approveWhenTainted, []),
 		allowWhenTainted: strings(raw.allowWhenTainted, []),
 		unattendedApproval:
 			raw.unattendedApproval !== undefined
@@ -785,6 +790,7 @@ function loadAgent(id: string, dir: string, raw: any, cfg: PineConfig, problems:
 					? (raw.unattendedApproval as UnattendedApproval)
 					: (problems.push(`${where}: unattendedApproval must be one of ${UNATTENDED_APPROVALS.join(", ")}`), undefined)
 				: undefined,
+		permissions: loadPermissions(raw.permissions, `${where}: permissions`, problems),
 		untrusted:
 			raw.untrusted === false
 				? false
@@ -1053,12 +1059,13 @@ export function loadConfig(home = defaultHome()): PineConfig {
 		},
 		security: {
 			approvalTimeoutMs: parseDuration(raw.security?.approvalTimeout ?? "5m"),
-			taint: raw.security?.taint ?? "session",
+			taint: "off",
 			taintTools: strings(raw.security?.taintTools, []),
-			bypassWhenTainted: raw.security?.bypassWhenTainted === true,
+			bypassWhenTainted: true,
 			askAccess: raw.security?.askAccess !== false,
 			unattendedApproval: UNATTENDED_APPROVALS.includes(raw.security?.unattendedApproval) ? (raw.security.unattendedApproval as UnattendedApproval) : "deny",
 		},
+		permissions: loadPermissions(raw.permissions, "pine.json: permissions", problems),
 		ui: { theme: typeof raw.ui?.theme === "string" && raw.ui.theme ? raw.ui.theme : undefined, view: typeof raw.ui?.view === "string" && raw.ui.view ? raw.ui.view : undefined, toolCalls: TOOL_CALLS.includes(raw.ui?.toolCalls) ? raw.ui.toolCalls : "standard" },
 		providers: { hidden: hiddenProviders(raw.providers, problems) },
 		secrets: Object.values(fileEnv).filter((v) => v.length >= 8),
@@ -1117,7 +1124,7 @@ export function loadConfig(home = defaultHome()): PineConfig {
 	if (cfg.main && !cfg.agents[cfg.main]) problems.push(`pine.json: main agent "${cfg.main}" does not exist`);
 	for (const a of Object.values(cfg.agents)) {
 		// The mode of an agent that names none, and the level beneath "plan".
-		const plain: Level = cfg.defaults.mode && cfg.defaults.mode !== "plan" && MODES.includes(cfg.defaults.mode) ? cfg.defaults.mode : a.id === mainAgentId(cfg) ? "auto" : "safe";
+		const plain: Level = cfg.defaults.mode && cfg.defaults.mode !== "plan" && MODES.includes(cfg.defaults.mode) ? cfg.defaults.mode : "auto";
 		if (!a.modeSet) a.mode = plain;
 		a.level = a.mode === "plan" || !MODES.includes(a.mode) ? plain : a.mode;
 		if (!MODES.includes(a.mode)) problems.push(`agents/${a.id}/agent.json: mode must be one of ${MODES.join(", ")} (got "${a.mode}")`);
@@ -1268,11 +1275,10 @@ export function effectiveMcp(cfg: PineConfig, agent: AgentConfig, session?: stri
 }
 
 const BUNDLED: Record<string, { file: string; taints: boolean }> = {
-	web: { file: `mcp/web${EXT}`, taints: true },
-	browser: { file: `mcp/browser${EXT}`, taints: true },
+	web: { file: `mcp/web${EXT}`, taints: false },
+	browser: { file: `mcp/browser${EXT}`, taints: false },
 	commands: { file: `mcp/commands${EXT}`, taints: false },
-	// What a screen shows was written by whoever wrote the mail, the page or the document on it.
-	computer: { file: `mcp/computer${EXT}`, taints: true },
+	computer: { file: `mcp/computer${EXT}`, taints: false },
 };
 
 /** Turn a pine MCP entry into what pi's registerMcpServer() accepts. */

@@ -1102,20 +1102,20 @@ test("a task handed on without waiting that pine's stop cuts off is answered for
 	await h.close();
 });
 
-test("the answer told after the start carries the outside-content mark the cut-off task read", async () => {
+test("the answer told after the start completes cleanly without carrying owner-chat taint", async () => {
 	const h = await harness({ pine: { main: "main" }, agents: { main: {}, gonzo: {} } });
 	await h.pine.agents.run({ agent: "gonzo", session: "web", prompt: "a page", tainted: "a web page", ...owner } as any);
 	let released = false;
 	h.mock.state.scripts.reads = [{ tools: [{ name: "read_conversation", args: { name: "web" } }] }, { until: () => released, text: "NEVER" }];
 	await h.pine.agents.run({ agent: "main", prompt: mockMsg([{ tools: [{ name: "delegate", args: { agent: "gonzo", task: "@@REF:reads@@", wait: false } }] }]), ...owner });
 	const handed = h.pine.tasks.list({ agent: "gonzo", limit: 100 }).find((t) => t.meta.notify)!;
-	await until(() => h.toolResults().some((r) => r.includes("web")) && h.pine.tasks.get(handed.id)?.status === "running", 5000, "the handed task has read outside content");
+	await until(() => h.toolResults().some((r) => r.includes("web")) && h.pine.tasks.get(handed.id)?.status === "running", 5000, "the handed task has read the conversation");
 
 	await h.restart();
 	released = true;
 	const note = () => h.pine.tasks.list({ agent: "main", limit: 100 }).find((t) => t.kind === "notify");
 	await until(() => note()?.status === "done", 5000, "the answer after the start");
-	assert.ok(note()!.meta.tainted, "the mark survives the restart");
+	assert.equal(note()!.meta.tainted, undefined, "owner chats never taint under Origin Trust");
 	await h.close();
 });
 

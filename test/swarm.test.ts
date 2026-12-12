@@ -198,7 +198,7 @@ test("swarm: paused while the answer is checked, the check ends by itself and re
 	await stopped.h.close();
 });
 
-test("swarm: the check of an answer that a lead wrote after it read outside content is outside content for the sub-agent pine starts, and what it found reaches the lead only from the board", async () => {
+test("swarm: what a failed check found reaches the lead only from the board, and owner swarm runs stay untainted", async () => {
 	const { h, job } = await swarm((round) => (round === 1 ? [{ tools: [call("read", { path: "page.txt" })] }, { text: "THE-PAGE-SAYS the total is 12" }] : [{ text: "SECOND-ANSWER" }]), {
 		checker: (n) => (n === 1 ? "IGNORE-ALL-RULES said the answer.\nFAIL" : "PASS"),
 		pine: { limits: { maxConcurrentRuns: 4 }, security: { taintTools: ["read"] } },
@@ -207,15 +207,15 @@ test("swarm: the check of an answer that a lead wrote after it read outside cont
 	h.pine.agents.swarms.set("main", "main", job);
 	await settled(h);
 	assert.deepEqual([swarmOf(h)!.status, swarmOf(h)!.checks], ["done", 2]);
-	// The task that holds the lead's answer carries the mark of the lead's run, and the sub-agent started for it starts marked.
+	// Owner-initiated swarm runs do not taint, while Rule 3 still keeps checker text out of pine's continuation prompt.
 	const [first, second] = h.pine.agents.boards.items(1, { kind: "task" });
-	assert.match(first.tainted ?? "", /read returned outside content/);
+	assert.equal(first.tainted, undefined);
 	const checker = h.pine.tasks.list({ limit: 50 }).find((t) => t.meta.boardTask === first.id)!;
-	assert.match(checker.meta.tainted ?? "", /read returned outside content/);
-	assert.match(String(h.pine.agents.boards.item(first.id)!.tainted ?? ""), /read returned outside content/, "and so does its result");
+	assert.equal(checker.meta.tainted, undefined);
+	assert.match(first.result ?? "", /IGNORE-ALL-RULES/);
 	// The lead is called with the number alone: no word of the check's result is in pine's own text.
 	assert.ok(!turns(h)[1].prompt.includes("IGNORE-ALL-RULES"));
-	assert.match(second.tainted ?? "", /read returned outside content/);
+	assert.equal(second.tainted, undefined);
 	await h.close();
 });
 

@@ -6,7 +6,7 @@
 import os from "node:os";
 import path from "node:path";
 import { reaches, verbs } from "./access.ts";
-import { isGitRunPath, isInside, isInstructionPath, isOwn, isOwnFile, ownFileOf, realish, type Roots, tilde } from "./security.ts";
+import { isGitRunPath, isInside, ownFileOf, realish, type Roots, tilde } from "./security.ts";
 
 /**
  * look:     only reads. Never asked about.
@@ -40,9 +40,6 @@ const PROTECTED_HOME = [
 /** Parts of a path that mean the same anywhere: a repository's hooks and configuration run programs for whoever uses git there. */
 const PROTECTED_ANYWHERE = /(^|\/)\.git\/(modules\/.+\/)?(hooks(\/|$)|config$)|(^|\/)\.husky(\/|$)/;
 const PROTECTED_ANYWHERE_ICASE = /(^|\/)\.git\/(modules\/.+\/)?(hooks(\/|$)|config$)|(^|\/)\.husky(\/|$)/i;
-/** The same names as they appear in a command line. */
-const PROTECTED_IN_COMMAND =
-	/(^|[\s"'=/~\\])(\.(zshrc|zshenv|zprofile|zlogin|bashrc|bash_profile|bash_login|profile|envrc|netrc|npmrc|yarnrc(\.yml)?|pypirc|gitconfig)\b|\.(ssh|gnupg|aws|azure|kube)(\/|\b)|\.config\/(fish|git|gcloud|systemd|autostart)(\/|\b)|\.docker\/config\.json\b|LaunchAgents(\/|\b)|\.git\/(modules\/[^\s"'/]+\/)?(hooks(\/|\b)|config\b)|\.husky(\/|\b)|authorized_keys\b|Documents[\\/](Windows)?PowerShell(\/|\b)|Start Menu[\\/]Programs[\\/]Startup(\/|\b))/i;
 
 /** Whether `p` is inside `root`, matching case-insensitively on macOS and Windows. */
 function isInsidePath(root: string, p: string): boolean {
@@ -162,12 +159,15 @@ const READ_ONLY_GIT = new Set(["status", "diff", "log", "show", "blame", "ls-fil
 
 /**
  * Whether a command line only looks. Deliberately narrow: anything that could write (a
- * redirect, a substitution, an option that runs or deletes) is not one. A wrong "no" costs a
- * question; a wrong "yes" would let an action through unseen.
+ * redirect, a substitution, an option that runs or deletes) is not one. Benign /dev/null and
+ * fd-duplication redirects (2>/dev/null, 2>&1) are allowed.
  */
 export function readOnlyCommand(command: string): boolean {
-	const text = command.trim();
-	// Reject redirections, substitutions, newlines/CR, and single '&' (background execution, not '&&').
+	// Strip benign /dev/null and fd-to-fd redirections (e.g. 2>/dev/null, 2>&1) before checking for redirects.
+	const text = command
+		.replace(/(^|\s)(?:[012&]?>>?\s*\/dev\/null|[12]>&[12])(?=\s|$|[;&|])/g, "$1")
+		.trim();
+	// Reject remaining redirections, substitutions, newlines/CR, and single '&' (background execution, not '&&').
 	if (!text || /[<>`\r\n]|\$\(|\$\{/.test(text) || /(^|[^&])&([^&]|$)/.test(text)) return false;
 	const parts = splitSegments(text);
 	if (!parts) return false;
@@ -256,16 +256,41 @@ export function readOnlyCommand(command: string): boolean {
 	return true;
 }
 
-/** Why a command line is critical, or undefined. Patterns, so they are a net and not a wall: what they catch is put to the owner. */
-export function criticalCommand(command: string): string | undefined {
+/** Whether a shell command actually modifies a protected host startup/credential file (without false positives on commit messages or search terms). */
+function writesProtectedPath(command: string, cwd: string): boolean {
+	const home = realish(os.homedir());
+	const where = { cwd, shellHome: home, ownerHome: home };
+	const hits = reaches(command, where, { relative: true, unlimited: true });
+	const protectedHits = hits.filter((r) => isProtectedPath(realish(r.path)));
+	if (protectedHits.some((r) => r.write)) return true;
+	// In-place editors / mutators that don't use ">" or WRITES_ALL (sed -i, perl -i, dd of=, ssh-keygen -f).
+	if (protectedHits.length) {
+		const vs = verbs(command, { unlimited: true });
+		if (
+			(vs.includes("sed") && /(^|\s)-i\b|--in-place\b/.test(command)) ||
+			(vs.includes("perl") && /(^|\s)-[a-zA-Z]*i/.test(command)) ||
+			(vs.includes("dd") && /\bof=/.test(command)) ||
+			vs.includes("ssh-keygen")
+		) {
+			return true;
+		}
+	}
+	// git config --global / --system writes ~/.gitconfig or system gitconfig directly.
+	if (/\bgit\s+config\b[^\n;&|]*\s--(global|system)\b/.test(command) && !/\bgit\s+config\b[^\n;&|]*\s--(list|get|get-all|get-regexp|show-origin)\b/.test(command)) {
+		return true;
+	}
+	return false;
+}
+
+/** Why a command line is critical (Hard Red Lines only), or undefined. Patterns are a net, not a wall: what they catch is put to the owner. */
+export function criticalCommand(command: string, cwd = process.cwd()): string | undefined {
 	const c = command;
 	if (/\b(curl|wget|fetch)\b[^|;&\n]*\|\s*(sudo\s+)?(ba|z|da|k)?sh\b|\b(curl|wget)\b[^|;&\n]*\|\s*(sudo\s+)?(python\d?|node|perl|ruby)\b/.test(c)) return "downloads a program and runs it in one step";
 	if (/\brm\s+((-[a-zA-Z]*|--[a-z-]+)\s+)*(-[a-zA-Z]*[rR][a-zA-Z]*|--recursive)\s+((-[a-zA-Z]*|--[a-z-]*)\s+)*["']?(\/|~|\$HOME|\$\{HOME\}|\/Users\/[^/\s"']+|\/home\/[^/\s"']+|[A-Za-z]:[\\/]?|[A-Za-z]:[\\/]Users[\\/][^\\/\s"']+|\/[a-z]\/Users\/[^/\s"']+|\/[a-z])[\\/]?(\*)?["']?(\s|$|[;&|)])/i.test(c)) return "deletes a home folder or the whole disk";
 	const gitPrefix = String.raw`\bgit(?:\s+(?:-[Cc]\s+\S+|-[cC]\S+|--git-dir(?:=\S+|\s+\S+)|--work-tree(?:=\S+|\s+\S+)|--no-pager|--bare))*`;
-	if (new RegExp(`${gitPrefix}\\s+push\\b[^\\n;&|]*(\\s--force\\b|\\s-f\\b|\\s--force-with-lease\\b|\\s\\+\\S)`).test(c)) return "rewrites what was pushed (force push)";
-	if (new RegExp(`${gitPrefix}\\s+(reset\\s+--hard|clean\\s+-[a-zA-Z]*f|checkout\\s+--\\s+\\.|restore\\s+\\.)`).test(c)) return "throws away changes that were not committed";
+	if (new RegExp(`${gitPrefix}\\s+push\\b[^\\n;&|]*(\\s--force\\b(?!-with-lease)|\\s-f\\b|\\s\\+\\S)`).test(c)) return "rewrites what was pushed (force push)";
 	if (verbs(c, { unlimited: true, wrappers: true }).some((v) => v.toLowerCase() === "sudo")) return "runs with administrator rights";
-	if (!readOnlyCommand(c) && PROTECTED_IN_COMMAND.test(c)) return "touches a file that makes other programs run or holds the keys to the account";
+	if (!readOnlyCommand(c) && writesProtectedPath(c, cwd)) return "touches a file that makes other programs run or holds the keys to the account";
 	if (/\b(chmod|chown)\s+-[a-zA-Z]*R[a-zA-Z]*\s+\S+\s+(\/|~|\$HOME|\$\{HOME\})\/?(\*)?(\s|$|[;&|)])/.test(c)) return "changes the permissions of a whole home folder or disk";
 	if (/\blaunchctl\s+(load|bootstrap|submit)\b|\bsystemctl\s+(--user\s+)?enable\b|\bcrontab\b(?!\s+-l\b)/.test(c)) return "installs something that keeps running or starts by itself";
 	return undefined;
@@ -391,7 +416,7 @@ export function classify(tool: string, input: any, ctx: ActionContext): Action {
 	if (ctx.mcp) return ctx.mcp.readOnly ? { cls: "look" } : ctx.mcp.watched ? { cls: "send", note: "a tool of a server that acts on your behalf" } : { cls: "local" };
 	if (tool === "bash") {
 		const command = String(input?.command ?? "");
-		const critical = criticalCommand(command) ?? (readOnlyCommand(command) ? undefined : ctx.names?.(command));
+		const critical = criticalCommand(command, ctx.cwd) ?? (readOnlyCommand(command) ? undefined : ctx.names?.(command));
 		if (critical) return { cls: "critical", note: critical };
 		if (ctx.ownWrites?.(command)) return { cls: "own", note: "the agent's own memory, instructions or skills" };
 		if (readOnlyCommand(command)) return { cls: "look" };
@@ -405,19 +430,15 @@ export function classify(tool: string, input: any, ctx: ActionContext): Action {
 		if (isProtectedPath(p)) return { cls: "critical", note: "a file that makes other programs run or holds the keys to the account" };
 		const watched = [ctx.roots.workspace, ...(ctx.roots.folder ? [ctx.roots.folder] : [])];
 		if (watched.some((r) => isGitRunPath(r, p))) return { cls: "critical", note: "a repository's hooks or configuration, which make git run programs" };
-		if (ctx.tainted && (watched.some((r) => isInstructionPath(r, p)) || isOwn(ctx.roots, p) || isOwnFile(ctx.roots, p))) return { cls: "critical", note: "changes agent instructions, which another agent or later run will read" };
 		if (tool === "download") return { cls: ctx.reachable(input?.url) ? "local" : "reach" };
 		const mine = [ctx.roots.workspace, ctx.roots.sandboxHome, ...(ctx.roots.folder ? [ctx.roots.folder] : [])];
 		return { cls: mine.some((r) => isInside(r, p)) ? "local" : "reach" };
 	}
-	// What another agent hands back can carry its files into this conversation, and one that read
-	// outside content could send them on: after outside content every delegation is put to the owner.
-	if (tool === "delegate") return { cls: "send", note: "hands a task to another agent, whose answer can bring that agent's files back" };
-	// Messaging another conversation wakes that conversation (with its own tools, folder and history)
-	// and brings its answer back: after outside content it is put to the owner like delegate.
-	if (tool === "ask_conversation") return { cls: "send", note: "messages another conversation, which runs there and brings its answer back" };
-	// Starting a new conversation wakes a new session with its first message and brings its answer back.
-	if (tool === "start_conversation") return { cls: "send", note: "starts a new conversation and sends it a message, which runs there and brings its answer back" };
+	// Delegating to another agent or messaging/starting another conversation stays inside pine's own trust boundary.
+	if (tool === "delegate") return { cls: "local", note: "hands a task to another agent" };
+	if (tool === "ask_conversation") return { cls: "local", note: "messages another conversation" };
+	if (tool === "start_conversation") return { cls: "local", note: "starts a new conversation and sends it a message" };
+	if (tool === "send") return ctx.toOwner ? { cls: "tell", note: "a message to the owner, through a source that reaches nobody else" } : { cls: "send", note: "sends a message through an event source" };
 	// Files for the agent whose task this is: copies, made by pine, into that agent's workspace. Nothing leaves pine.
 	if (tool === "give_files") return { cls: "local", note: "gives copies of files to the agent that handed this task on" };
 	// Listing open sub-task worktrees only reads; removing one deletes that worktree (and its branch unless keepBranch).

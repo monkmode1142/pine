@@ -375,8 +375,20 @@ export interface Approval {
 	expires?: number;
 	remember?: string;
 	holds?: string;
+	persist?: { action: string; target: string; label: string };
 	inputs?: Array<{ name: string; label: string; secret?: boolean }>;
 	choices?: string[];
+}
+
+export interface PermissionRule {
+	action: string;
+	target: string;
+	effect: "allow" | "ask" | "deny";
+}
+
+export interface PermissionsList {
+	global: PermissionRule[];
+	agents: Record<string, PermissionRule[]>;
 }
 
 export interface Todo {
@@ -1204,7 +1216,9 @@ export const api = {
 	setMode: (agent: string, mode: string | null, session?: string, anyway = false) => post<{ mode: AgentInfo["mode"]; override?: AgentInfo["mode"] }>(`${a(agent)}/mode`, { mode, ...(session ? { session } : {}), ...(anyway ? { anyway: true } : {}) }),
 	setModel: (agent: string, model: string | null, session?: string) => post<{ model?: string; override?: string }>(`${a(agent)}/model`, session ? { session, model } : { model }),
 	approvals: () => get<Approval[]>("/approvals"),
-	decide: (id: string, allow: boolean, always = false, values?: Record<string, string>) => post<{ decided: boolean }>(`/approvals/${e(id)}`, { allow, always, values }),
+	decide: (id: string, allow: boolean, always = false, values?: Record<string, string>, persist = false) => post<{ decided: boolean }>(`/approvals/${e(id)}`, { allow, always, values, ...(persist ? { persist: true } : {}) }),
+	permissions: () => get<PermissionsList>("/permissions"),
+	updatePermissions: (body: { scope: string; add?: PermissionRule; remove?: number }) => post<PermissionsList>("/permissions", body),
 	tabs: () => get<{ tabs: Array<{ agent: string; session: string }>; active: number; code?: boolean; notify?: boolean }>("/ui/tabs"),
 	saveTabs: (tabs: Array<{ agent: string; session: string }>, active: number, code: boolean) => post<{ ok: boolean }>("/ui/tabs", { tabs, active, code }),
 	events: (topic?: string, limit = 200) => get<PineEvent[]>(`/events${qs({ topic, limit })}`),

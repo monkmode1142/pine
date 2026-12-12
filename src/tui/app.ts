@@ -1158,7 +1158,7 @@ export function grouped(list: Conversation[], groups: GroupList): Conversation[]
 }
 const oneLine = (s: string) => s.replace(/\s+/g, " ").trim();
 
-type ApprovalAnswer = "allow" | "always" | "deny" | "later";
+type ApprovalAnswer = "allow" | "always" | "persist" | "deny" | "later";
 
 /** Modal question for one approval request. */
 class ApprovalDialog implements Component {
@@ -1191,6 +1191,7 @@ class ApprovalDialog implements Component {
 					{ answer: "allow", label: req.holds ? "Allow (a)" : "Allow once (a)" },
 					// Only where the daemon offers it: not for actions that are configured to ask every time.
 					...(req.remember ? [{ answer: "always" as const, label: "Always here (s)" }] : []),
+					...(req.persist ? [{ answer: "persist" as const, label: "Always allow (p)" }] : []),
 					{ answer: "deny", label: "Deny (d)" },
 					{ answer: "later", label: "Later (esc)" },
 				];
@@ -1220,6 +1221,7 @@ class ApprovalDialog implements Component {
 		const n = this.options.length;
 		if (data === "a" || data === "y") return this.done("allow");
 		if (data === "s" && this.req.remember) return this.done("always");
+		if (data === "p" && this.req.persist) return this.done("persist");
 		if (data === "d" || data === "n") return this.done("deny");
 		if (matchesKey(data, "escape")) return this.done("later");
 		if (matchesKey(data, "left") || matchesKey(data, "up") || matchesKey(data, "shift+tab")) this.choice = (this.choice + n - 1) % n;
@@ -3024,25 +3026,7 @@ export class PineTui {
 		const info = this.agents.find((a) => a.id === t.agent)!;
 		const reset = mode === "default";
 		if (!reset && !MODE_ITEMS.some((m) => m.value === mode)) return this.flash("modes: auto, plan, safe, manual, bypass, or default");
-		let anyway = false;
-		await this.refreshTaints();
-		if (mode === "bypass" && this.isTainted(t) && !this.bypassWhenTainted) {
-			// Bypass normally stops applying once a conversation has read outside content. Make that a choice, not a surprise.
-			const choice = await this.pick("This conversation has read outside content", [
-				{ value: "new", label: "Bypass in a new, clean conversation", description: "recommended" },
-				{ value: "anyway", label: "Bypass here anyway", description: "what it read could steer an agent with your whole account" },
-				{ value: "cancel", label: "Cancel" },
-			]);
-			if (!choice || choice === "cancel") return;
-			if (choice === "anyway") anyway = true;
-			else {
-				const next = `s${Date.now().toString(36)}`;
-				await this.client.setMode(t.agent, mode, next);
-				await this.openTab(t.agent, next);
-				return void this.say(this.active, `${c.gray("this new conversation is in")} ${c.bold("bypass")} ${c.gray("mode.")}${c.yellow(" Nothing waits for approval, and the agent's shell and file tools reach your whole account and the network.")}`);
-			}
-		}
-		const res = await this.client.setMode(t.agent, reset ? null : mode, t.session, anyway);
+		const res = await this.client.setMode(t.agent, reset ? null : mode, t.session, false);
 		t.mode = res.override;
 		t.pauseNoted = false;
 		const effective = res.mode;
@@ -3724,7 +3708,7 @@ export class PineTui {
 		const dialog = new ApprovalDialog(req, (answer, values) => {
 			this.closeDialog();
 			if (answer === "later") return; // the status line keeps saying that an approval is open
-			void this.client.decide(req.id, answer !== "deny", answer === "always", values).catch((e) => this.flash(errText(e)));
+			void this.client.decide(req.id, answer !== "deny", answer === "always", values, answer === "persist").catch((e) => this.flash(errText(e)));
 		});
 		const handle = this.tui.showOverlay(dialog, { anchor: "center", width: "76%", minWidth: 40 });
 		handle.focus();
@@ -4379,8 +4363,8 @@ export class PineTui {
 		}
 	}
 
-	private bypassPaused(t: Tab): boolean {
-		return this.modeOf(t) === "bypass" && this.sessionModes.get(`${t.agent}:${t.session}`) === "auto";
+	private bypassPaused(_t: Tab): boolean {
+		return false;
 	}
 
 	// ---- chrome ----------------------------------------------------------------------------------

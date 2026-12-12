@@ -61,62 +61,58 @@ a UI tab and refuses existing or reserved names; both `start_conversation` and `
 enforce mode boundaries, depth limits and two-way taint.
 `read_conversation` hands on the messages and the answers and of a tool call only its name
 and subject, never what the tool returned (another agent's files are closed to the main
-agent), and marks the reading conversation when the one it reads holds outside content
-(`outsideMark`). No tool sets a conversation's folder or goal (rules 3 and 11). An agent that is removed leaves nothing: `eraseAgent` is the
+agent). No tool sets a conversation's folder or goal (rules 3 and 11). An agent that is removed leaves nothing: `eraseAgent` is the
 one place that knows what carries an agent's name (routes, lists of others, secrets, stored
 keys, folders under `data/`, its folder and private home), for the tool, the control API and
 `pine agent remove` alike, and `test/admin.test.ts` looks for anything named after a removed
 agent. Whatever is added to pine that is kept by agent goes into `eraseAgent` too, and into
 `renameAgent` beside it, which is the same list the other way round: what one takes away, the
 other moves (`rename_agent`, the control API and `pine agent rename` alike). Each change is
-a few named values that are checked one by one, never text into a file; it is put to the
-owner outside `bypass` mode (in `bypass` mode, routine setup and admin calls without secret `inputs` skip the modal, while calls with `inputs`, `add_extension`/`update_extension`/`remove_extension`, `add_source_type`/`remove_source_type`, and `remove_agent` still confirm in every mode); the configuration is read back through `loadConfig` and the file put
-back if it does not load; and the ones that change something are refused in a tainted
-conversation without asking (unless the owner explicitly keeps `bypass` there via `bypassAnyway` or `security.bypassWhenTainted`, which unblocks routine admin and model tools while keeping extensions, `add_source_type`, and sign-in tools refused), except routes and decision models (`add_route`, `remove_route`,
-`add_decision_model`, `remove_decision_model`), which are event plumbing that such a conversation
-is often building: they are put to the owner with the outside content named (`afterOutside`), and
-a route with `trust: "owner"` stays refused there outside active `bypass`. A new setting gets an entry in `SETTINGS` with what a value has
-to be, never a way to write a key by name. For another agent the main agent uses the tools
-that agent has itself (`FOR_ANY_AGENT`, the end of `pineTools`): the call is handed to that
-agent's own tool with a stand-in for its conversation, so there is one implementation and
-one set of rules. Do not write a second road for "the admin does X to agent Y". What takes
-something away from another agent asks the owner in every non-`bypass` mode. A new kind of thing an agent can set up follows the same scopes and
-wording (`scopeOf`, `forWhom`, `whoIs` in `src/tools.ts`), not rules of its own.
+a few named values that are checked one by one, never text into a file; the configuration is
+read back through `loadConfig` and the file put back if it does not load. Setup and admin
+confirmations follow three tiers in `src/tools.ts`: routine setup and admin calls run silently
+in `auto` and `bypass` (`routineAsks()` confirms only in sandboxed `safe` and `manual` modes);
+host code, trust elevation, and risky defaults confirm outside `bypass` (local-command
+`add_mcp_server`, `add_route` with `run_command` or `trust: "owner"`, `add_source` with `own`,
+widening `set_setting` via `checked.wider`, `update_agent` setting `mode: "bypass"`, and
+`cleanup` with `trashDays: 0`); and mandatory confirmations ask in every mode including
+`bypass` (secret `inputs` dialogs, `sign_in`/`sign_out`/`sign_in_mcp_server`,
+`add_extension`/`update_extension`/`remove_extension`, `add_source_type`/`remove_source_type`,
+`remove_agent`, shortening `cleanup` retention, and shared `board_remove`). Untrusted `~u` runs
+never get setup or admin tools registered (rule 4). A new setting gets an entry in `SETTINGS`
+with what a value has to be, never a way to write a key by name. For another agent the main
+agent uses the tools that agent has itself (`FOR_ANY_AGENT`, the end of `pineTools`): the call
+is handed to that agent's own tool with a stand-in for its conversation, so there is one
+implementation and one set of rules. Do not write a second road for "the admin does X to agent Y".
+What takes something away from another agent asks the owner in sandboxed modes (`routineAsks()`).
+A new kind of thing an agent can set up follows the same scopes and wording (`scopeOf`, `forWhom`,
+`whoIs` in `src/tools.ts`), not rules of its own.
 What an agent writes and pine reads back is text for a prompt, never code or
 configuration: `AGENTS.md`, `SOUL.md`, `TOOLS.md` and `MEMORY.md` at the top of its workspace
 (`WORKSPACE_FILES`; the main agent replaces another agent's with `update_agent`), and for
 the main agent the files for all agents in pine's home (`AGENTS.md`, `TOOLS.md`, `USER.md`:
 `SHARED_FILES` in `src/config.ts`), the only files there an agent may write, and text for
-every agent's prompt. A new file of that kind goes into that list and nowhere else. A
-conversation of the owner's writes them also after it has handled outside content: in
-`safe` and `manual` mode only after the owner's yes, asked once for the conversation
-(`ownAsks` in `coreExtension`, rule 5), in `auto` and `bypass` mode without a question,
-where there is no sandbox to hold a command to a no. Once written, nothing checks what it
-wrote there: the manual says so under "What is not solved" (`ownFiles` and `roots.ownOpen`
-in `src/security.ts` open exactly these files in the sandbox, and nothing else that is read
-as instructions; `ownOpenNow` keeps them closed there until the owner's yes). The yes is kept with the outside-content mark (`keep:` in the store, which
-reset, rename, undo and `eraseAgent` already carry), and for a conversation that is not kept in
-`ownAllowed`; a no holds only for the current run (`RunContext.ownRefused`, cleared when the owner
-steers in) so a conversation is never locked out after the owner speaks again. A run started from
-outside never writes them.
+every agent's prompt. A new file of that kind goes into that list and nowhere else. Owner
+conversations write them directly in `auto`, `safe`, and `bypass` (and with approval in `manual`);
+once written, nothing checks the prose, as the manual notes under "What is not solved". Runs
+started from outside (`~u`, `trust === "untrusted"`) are always restricted and never write them
+(`ownFiles` and `roots.ownOpen` in `src/security.ts` keep them closed in the `restricted` sandbox).
 Skills are instructions too, and need no configuration entry: where the folder lies says
-whom it is for (`src/skills.ts`). They are written by `add_skill` into pine's home, which
-the agent reads and cannot write. In a tainted conversation `add_skill` is put to the
-owner with its instructions, as `add_schedule` does with a task.
+whom it is for (`src/skills.ts`). Managed skills are written by `add_skill` into pine's home,
+which the agent reads and cannot write; adding or removing one confirms in `safe` and `manual`
+(`routineAsks()`).
 The one kind an agent writes itself is a skill folder: a folder in its own workspace, listed
 under `skills` in its `agent.json` (`add_skill` and `remove_skill` given `folder` in place of
 a name, `addSkillFolder` and `dropSkillFolder` in `src/tools.ts`; or the owner's own entry).
 There is one pair of tools for both kinds, and what it is given decides which: do not add a
 second pair. Where a folder lies decides the kind, not who listed it (`skillFolders` in
-`src/security.ts`). With `folder` the tools take only a folder inside the agent's workspace
-and are put to the owner in every mode, with what a skill folder costs said in the dialog. What lies in one
-is guarded as the agent's own files are (`Roots.ownDirs`, `isOwn`): a tainted conversation
-asks once in `safe` and `manual` mode (`ownAsks`), both sandboxes close the folder until the
-yes and hold the folders above it in place (`pinned`), an `AGENTS.md` or a repository's hooks
-stay closed inside it after the yes, and a run started from outside never writes it. The
-tool descriptions, the `skills` list and the manual tell an agent how the two kinds differ
-(`SKILL_KINDS` in `src/skills.ts`): keep them true to each other. `test/skills.test.ts` fails
-without the deny and without the pins.
+`src/security.ts`). With `folder` the tools take only a folder inside the agent's workspace and
+confirm in sandboxed modes (`routineAsks()`), with what a skill folder costs said in the dialog.
+In an untrusted `~u` run, both sandboxes close workspace skill folders (`Roots.ownDirs`, `isOwn`)
+and hold the folders above them in place (`pinned`), an `AGENTS.md` or a repository's hooks stay
+closed inside them, and the run never writes them. The tool descriptions, the `skills` list and
+the manual tell an agent how the two kinds differ (`SKILL_KINDS` in `src/skills.ts`): keep them
+true to each other. `test/skills.test.ts` fails without the deny and without the pins.
 
 ## Rule 2: The mode says whether there is a sandbox, and where there is one the OS enforces file access, not a path check
 
@@ -124,30 +120,32 @@ One setting says how much an agent asks and how far it reaches
 (`Level` in `src/config.ts`): `safe` and `manual` work in the sandbox, `auto` and `bypass`
 without one, with the owner's whole account, in the owner's own conversations only
 (`live.wide()`, from `effectiveLevel()` in `src/agents.ts`). `plan` lies on top of a level
-(`AgentConfig.level`). A run started from outside is held to `safe` whatever the agent's
-mode. Do not add a second setting that decides the sandbox, and do not add another way to
-work without one.
+(`AgentConfig.level`). Every agent (main and non-main) defaults to `auto` for owner
+conversations unless `defaults.mode` or per-agent `mode` says otherwise. An unattended run
+started from outside (`~u`, `trust === "untrusted"`) is always held to `safe` whatever the
+agent's mode. Do not add a second setting that decides the sandbox, and do not add another way
+to work without one.
 In the sandbox, shell commands and all six file tools run behind `sandboxArgv()`:
 `sandbox-exec` with the profile from `sandboxProfile()` on macOS, `bwrap` with the mounts
 from `bwrapArgs()` on Linux. A rule goes into both or into neither, and a helper that
 touches bytes from anywhere goes behind `helperArgv()`; nothing else names either program.
-What the OS enforces there depends on what the conversation has read: `live.variant()`
-picks the normal or restricted profile for each call, and access the owner granted with
+`live.variant()` picks `"open"` when `live.wide()`, `"restricted"` for untrusted `~u` runs,
+and `"normal"` for sandboxed owner chats (`safe`/`manual`); access the owner granted with
 `request_access` is written into that session's profiles. `checkPath()` only produces a
 clear error early there; do not rely on it. Never add a tool that reads or writes files in
 the daemon process on a path the model chose.
-Without a sandbox (`live.variant()` is `open` or `open-restricted`, and the session's
-`jail` is an empty prefix) the same tools run as they are. pine's home and pine's code stay
-closed all the same, by `checkPath` and `pineOwn` (rule 1); after outside content the file
-tools ask the owner as a critical action before writing what is read as instructions or a
-repository's hooks and configuration, and nothing looks at ordinary shell commands (rule 5).
+Without a sandbox (`live.variant()` is `"open"`, and the session's `jail` is an empty prefix)
+the same tools run as they are. pine's home and pine's code stay closed all the same, by
+`checkPath` and `pineOwn` (rule 1); Hard Red Lines (`critical` in rule 5) — including writes
+to protected host files, shell startup files, keys, and repository hooks or configuration —
+pause in `auto` (and every non-`bypass` mode), while ordinary shell commands and edits run
+freely.
 App control (`mcp/computer.ts`) is the same reach by another road: it acts in the owner's
 apps, outside any sandbox. So it follows the modes without a sandbox and adds nothing to
 them: `computerSession()` gives the server only to an agent in `auto` or `bypass` mode, in
 the owner's own conversations, and the gate refuses it where `live.wide()` is false.
-A conversation that has read outside content keeps what its mode gives it: outside
-content takes no reach away. What changes is what is asked (rule 5). A run started from
-outside never has any of it.
+Owner conversations never taint and keep their chosen mode; a run started from outside (`~u`)
+is always held to `safe` and never has account-wide reach or app control.
 Windows has no sandbox of pine's: an AppContainer cannot run Git's bash or git, and `safe`
 mode there is pine in WSL (`docs/adr/0004-three-systems.md`). Do not add a sandbox for
 Windows that does not run the shell and the git an agent uses.
@@ -178,28 +176,30 @@ are first on the PATH and the BROWSER of sandboxed MCP servers and the sandboxed
 (`openerEnv`), and hand the address to the control port with the conversation's word
 (`POST /open/<word>`, no token, refused with an `Origin`). The daemon opens a checked `http(s)`
 address and nothing else (`webLink`, `openInBrowser` in `src/open-link.ts`), for an owner's
-conversation only, after the owner's yes where outside content or manual mode would ask about a
-`send`, and tells the program and the agent what came of it (`openFromSandbox`). Do not let it
-open a file, an app or another scheme. `test/open-link.test.ts` fails without each of these.
+conversation only, after the owner's yes in `manual` mode, and tells the program and the agent
+what came of it (`openFromSandbox`). Do not let it open a file, an app or another scheme.
+`test/open-link.test.ts` fails without each of these.
 
 ## Rule 3: Trust comes from where an event entered, never from what it says
 
-Out of the box three
-things publish `trust: "owner"`: a Telegram account the owner paired in pine (or listed), the
-authenticated control API, and a schedule. Everything else is `untrusted`
+Origin Trust draws the line strictly at entry. Owner conversations (`trust === "owner"`) never
+taint during normal use; unattended runs started by external events (`trust === "untrusted"`,
+`~u` sessions) stay OS-sandboxed in `safe` mode (`restricted` variant) with capability-by-registration
+(rule 4) and zero prompts.
+Out of the box three things publish `trust: "owner"`: a Telegram account the owner paired in
+pine (or listed), the authenticated control API, and a schedule. Everything else is `untrusted`
 unless the configuration opts in (`trust` on a route or on a source). A source type may vouch
 for its sender (`owner` in its plan), which the owner is told before confirming. `audit()`
 reports the opt-ins on routes and on sources other than Telegram. A schedule acts in the
-owner's name, so one made from a tainted conversation is always put to the owner with its
-task (`add_schedule`). Time is the scheduler's business (`src/timers.ts`): there is no timer
-source, and nothing else should fire on a clock of its own. pine's start is a moment of that
-kind: a schedule with `start` fires each time pine is up (`Scheduler.started`, called once by
-`startPine`), with the owner's trust like every schedule and under the same questions, and
-it is how an agent acts at the start. `pine/started` itself stays untrusted. Children
-inherit the weaker trust (`AgentManager.submit`).
-Clearing a conversation's outside-content mark (`AgentManager.clearTaint`, `POST /agents/:id/untaint`,
-`/untaint`) is owner-only through the control API: never expose it as an agent tool, and refuse
-`~u` conversations started by outside content.
+owner's name (`add_schedule` confirms in `safe` and `manual` via `routineAsks()`). Time is the
+scheduler's business (`src/timers.ts`): there is no timer source, and nothing else should fire
+on a clock of its own. pine's start is a moment of that kind: a schedule with `start` fires
+each time pine is up (`Scheduler.started`, called once by `startPine`), with the owner's trust
+like every schedule, and it is how an agent acts at the start. `pine/started` itself stays
+untrusted. Children inherit the weaker trust (`AgentManager.submit`).
+`POST /agents/:id/untaint` (`AgentManager.clearTaint`, `/untaint`) stays owner-only through the
+control API (never an agent tool) and refuses `~u` sessions; because owner chats never taint,
+it acts as a compatibility no-op on owner conversations.
 A goal (`src/goals.ts`) calls an agent again in the owner's name too. Only the owner sets,
 resumes or clears one, through the control API; there is no tool for it, and a run started
 from outside has none. The task that continues the agent holds the owner's objective and
@@ -211,61 +211,73 @@ owner starts, pauses, resumes or clears one, through the control API, there is n
 it, and a run started from outside has none. The task that calls the lead again holds the
 owner's job and fixed text of pine's with the numbers of tasks (`continuePrompts`), never a
 word of the lead's answer, of a sub-agent's result or of what a check found (the lead reads
-that from the board with `board_read`, which marks its run). What decides whether it is called
-again is the board (tasks that are not done, a check of the lead's answer that failed), never
-a model. The check pine posts (`checkTask`) holds the lead's answer, and what the owner said while the
-swarm worked with the lead's question beside it (`Swarm.told`): it is a task on the board
-with the mark of the lead's run (rule 14), which is how any task the lead writes reaches a
-sub-agent, and never a prompt in the owner's voice. pine starts the sub-agent for it itself
+that from the board with `board_read`). What decides whether it is called again is the board
+(tasks that are not done, a check of the lead's answer that failed), never a model. The check
+pine posts (`checkTask`) holds the lead's answer, and what the owner said while the swarm
+worked with the lead's question beside it (`Swarm.told`): it is a task on the board carrying
+the lead run's trust (rule 14), which is how any task the lead writes reaches a sub-agent, and
+never a prompt in the owner's voice. pine starts the sub-agent for it itself
 (`startBoardTask` in `src/agents.ts`), on the model the owner set for it where they set one
-(`defaults.checker`, like the judge's `defaults.judge`): a sub-agent of that conversation under the lead's turn,
-with that turn's mark, the conversation's permissions and no way to ask the owner, whose run
+(`defaults.checker`, like the judge's `defaults.judge`): a sub-agent of that conversation under
+the lead's turn, with the conversation's permissions and no way to ask the owner, whose run
 holds the task like a pool's. Nothing else is started that way.
 
 ## Rule 4: Untrusted runs get their capabilities by registration
 
-Tools and MCP servers that the
-untrusted profile does not list are not registered in that session at all, and the session
-key gets `~u` so history is never shared with the owner's session. The app control server
-is never registered for such a run, whatever the profile lists (`profileFor`). Where its
-profile gives it sub-agents, they are copies and nothing else: `model` and `thinking` of
-`subagent` are the owner's conversations' to give, and are not declared to such a run.
+Runs started by external events (`trust === "untrusted"`) are always forced to `safe` mode in
+the `restricted` OS sandbox with zero prompts. Tools and MCP servers that the untrusted profile
+does not list are not registered in that session at all, and the session key gets `~u` so
+history is never shared with the owner's session. The app control server is never registered
+for such a run, whatever the profile lists (`profileFor`). Where its profile gives it
+sub-agents, they are copies and nothing else: `model` and `thinking` of `subagent` are the
+owner's conversations' to give, and are not declared to such a run.
 
 ## Rule 5: Every tool call passes `tool_call` in `coreExtension()`, and has a class
 
-That is where
-deny patterns, the bash time limit, path checks, taint marking and approvals happen.
-`classify()` in `src/actions.ts` is the one place that says what a call is (look, local,
-reach, send, tell, own, critical, setup); the gate decides by class and mode. A new tool gets its
-class there, not a check of its own somewhere else: one that sends information out is
-added to the default `approveWhenTainted` list in `config.ts` (class `send`), one that only
-reads to `LOOK_TOOLS`. No model judges a call: pine has no reviewer, and
-none is to be added. What asks is the owner, and the list is short on purpose: a `critical`
-call in every conversation, a `send` call (and `subscribe`) after outside content, the
-owner's own `approve` list, everything in manual mode, and in `safe` mode an `own` call
-that changes the agent's memory or instructions after outside content, once for the
-conversation (`ownAsks`: a shell command that names such a file is class `own` too, through
-`ownWrites`, and the sandbox holds every other command to the answer). A `send` through a source whose
-type reaches the owner and nobody else (`toOwner`, Telegram) is class `tell`, not `send`:
-a message to the owner is not information leaving, and an agent that watches something
-has to be able to say what it saw with nobody there. Do not make `tell` ask outside manual
-mode and the `approve` list, and do not give `toOwner` to a type that can reach anybody else. "Always here" is offered wherever
-the same question would come again; for a critical call it is kept by the kind of action
-(`action.note`), not for the whole tool. Do not make `reach` or `local` ask outside manual
-mode, nor `own` outside manual mode and that one question of `safe` mode. Do not make it
-ask in `auto` or `bypass`, where no sandbox holds the shell to the answer. A sub-agent never waits for the owner: where anything would ask, a sub-agent's
-session is refused with `SUBAGENT_CANNOT_ASK` (`lone` in `coreExtension`, `profile.leaf` in
-`src/tools.ts`), and its conversation can ask. A new place that asks does the same. The UIs
-show several open requests as one list with closed rows and one yes for all: so a place that
-asks also sets `tainted` (and `critical`) on its request where its `why` says so, which is
-what a closed row warns with. The list holds no request with something to type or pick, and
-its yes to all waits a moment after a row has joined; grouping changes how it is answered,
-never what is asked. A
-sub-agent differs from its conversation in the model it runs on and how much it reasons
-(`TaskMeta.model`, `.thinking`; `modelOf`), and in nothing the gate looks at.
-A tool of the app control server has its class from `ctx.app`: looking is
-`look`, acting is `local`, so that a click is not asked about. What stands in for that is
-the owner's yes per app (rule 13); do not take one away without the other.
+That is where deny patterns, the bash time limit, path checks, persistent permission rules,
+Hard Red Lines, and approvals happen. `classify()` in `src/actions.ts` is the one place that
+says what a call is (`look`, `local`, `reach`, `send`, `tell`, `own`, `critical`, `setup`); the
+gate decides by ordered permission rules, Hard Red Lines, and mode. A new tool gets its class
+there, not a check of its own somewhere else: one that only reads goes into `LOOK_TOOLS`. No
+model judges a call: pine has no reviewer, and none is to be added.
+Persistent ordered rules (`src/permissions.ts`, `permissions` in `pine.json` then `agent.json`,
+last match wins) run at the gate (`matchPermission`): `deny` blocks in every mode including
+`bypass`; `allow` skips prompting; `ask` pauses outside `bypass` unless already remembered in
+the conversation. Approval requests that can be saved permanently carry `req.persist`
+(`PersistOffer`), so "Always allow" (`persist: true`) writes `{ action, target, effect: "allow" }`
+to `agent.json`.
+What asks in `auto` (the default for every agent) is short on purpose: Hard Red Lines
+(`critical`: `curl|sh`, `rm -rf /|~`, force push excluding `--force-with-lease`, `sudo`,
+`chmod`/`chown -R /|~`, persistence hooks, and actual writes to protected host files like
+`~/.ssh`, `~/.aws`, shell rc files, `.git/config`, and `.git/hooks`), explicit `permissions`
+`ask` rules, `agent.approve` / MCP `"approve": "always"`, LAN browser hosts (loopback
+auto-allows in `auto`), per-app `computer` control, and high-impact setup/admin tools (secrets,
+host code, trust elevation, destructive actions). `delegate`, `ask_conversation`, `send`
+(guarded by each source's own allowlists), `AGENTS.md`/memory edits, added MCP servers, and
+routine setup/admin tools run silently in `auto`. `safe` mode OS-sandboxes to the workspace and
+prompts when reaching outside or changing non-local setup; `manual` mode OS-sandboxes and
+prompts on every mutating, outbound, or setup action; `bypass` skips interactive prompts while
+still blocking Pine's home/code/port, cloud metadata IPs, and explicit `deny` rules, and still
+requiring secret `inputs` dialogs, `remove_agent`, and host-code installs.
+A `send` through a source whose type reaches the owner and nobody else (`toOwner`, Telegram) is
+class `tell`, not `send`: a message to the owner is not information leaving, and an agent that
+watches something has to be able to say what it saw with nobody there. Do not make `tell` ask
+outside `manual` mode, explicit `ask` rules, and the `approve` list, and do not give `toOwner`
+to a type that can reach anybody else. "Always here" is offered wherever the same question
+would come again; for a critical call it is kept by the kind of action (`critical:<note>`), not
+for the whole tool.
+A sub-agent never waits for the owner: where anything would ask, a sub-agent's session is
+refused with `SUBAGENT_CANNOT_ASK` (`lone` in `coreExtension`, `profile.leaf` in `src/tools.ts`),
+and its conversation can ask. A new place that asks does the same. The UIs show several open
+requests as one list with closed rows and one yes for all: a place that asks sets `critical` on
+its request where its `why` says so, which is what a closed row warns with. The list holds no
+request with something to type or pick, and its yes to all waits a moment after a row has
+joined; grouping changes how it is answered, never what is asked. A sub-agent differs from its
+conversation in the model it runs on and how much it reasons (`TaskMeta.model`, `.thinking`;
+`modelOf`), and in nothing the gate looks at.
+A tool of the app control server has its class from `ctx.app`: looking is `look`, acting is
+`local`, so that a click is not asked about. What stands in for that is the owner's yes per app
+(rule 13); do not take one away without the other.
 
 ## Rule 6: Secrets stay in `.env`
 
@@ -342,28 +354,27 @@ not looked at goes there. The gap in the status line is fixed text and times.
 A source that can be asked (`reads` on the type, `onRead` in the source, the agent's
 `read_source`) decides what may be read as it decides where it sends: never more than it
 was set up to listen to, checked in the type's own code whatever the call names (slack:
-`listensTo`). `read_source` is class `look` and is not asked about, and what it returns
-always marks the conversation (`isTaintSource`): it is other people's words. It is
-registered only in the owner's own conversations, never for a run started from outside,
-and never for a sub-agent. A new type that can be read keeps all three.
+`listensTo`). `read_source` is class `look` and is not asked about. It is registered only in
+the owner's own conversations, never for a run started from outside, and never for a
+sub-agent. A new type that can be read keeps those checks.
 A type that reads what people write (mail, slack, matrix, discord, zulip) is a watcher: never
 `talks`, never `toOwner`, never `owner` in its plan. A sender line can be forged, and a
 channel reaches other people. What it sends goes only where the owner listed (`sendTo`).
-A new type is a program inside the daemon: `add_source_type` is the main agent's, refuses in
-a tainted conversation, asks the owner in every mode, and runs the copy pine took, not the
-agent's file. Keep all four.
+A new type is a program inside the daemon: `add_source_type` is the main agent's alone (never
+registered for untrusted `~u` runs), asks the owner in every mode including `bypass`, and runs
+the copy pine took, not the agent's file. Keep all three.
 An extension (`src/extensions.ts`) is a program inside the daemon in the same way, and
-`add_extension`, `update_extension` and `remove_extension` keep the same four: the main
-agent's alone, refused in a tainted conversation without asking, put to the owner in every
-mode with what `propose` found (the pinned version; that it is a program), and what runs is
-what pine installed into its own home (`<home>/packages`, `agents/<id>/packages`), which no
-agent writes. A file an agent names has to lie in its workspace and is copied as files, a link
-in it refused. A source is `npm:`, a git address on `https` or a path, checked to be nothing
-git or npm could take for an option (`kindOf`, `GIT`). npm runs a package's install scripts
-only when the owner's dialog said so (`scripts`). Nothing updates by itself, and looking at
-the list never fetches anything. pi's own folder (`~/.pi`) is looked at for the owner's
-Settings (`inPi`) and never loaded from: other programs write there. `test/extensions.test.ts`
-fails without each of these.
+`add_extension`, `update_extension` and `remove_extension` keep the same three: the main
+agent's alone (never registered for untrusted `~u` runs), put to the owner in every mode
+including `bypass` with what `propose` found (the pinned version; that it is a program), and
+what runs is what pine installed into its own home (`<home>/packages`, `agents/<id>/packages`),
+which no agent writes. A file an agent names has to lie in its workspace and is copied as files,
+a link in it refused. A source is `npm:`, a git address on `https` or a path, checked to be
+nothing git or npm could take for an option (`kindOf`, `GIT`). npm runs a package's install
+scripts only when the owner's dialog said so (`scripts`). Nothing updates by itself, and
+looking at the list never fetches anything. pi's own folder (`~/.pi`) is looked at for the
+owner's Settings (`inPi`) and never loaded from: other programs write there.
+`test/extensions.test.ts` fails without each of these.
 
 ## Rule 8: Web access never reaches the local network
 
@@ -448,11 +459,18 @@ the browser would send it to every address the page loads from. It cannot go beh
 `helperArgv()`, which has no network: like the browser server, what contains it is
 Chromium's own sandbox and the proxy.
 The browser has one exception, and it is the owner's: when an agent itself opens an address
-that is local by its own name (`localTarget` in `src/net.ts`), the gate in `coreExtension`
-asks, and a yes allows that host and port for the conversation (`AgentManager.allowLocal`
-writes it into pine's home, where the guard reads it and no agent can write). Nothing a page
-reaches by itself is asked about, a run started from outside cannot ask, a name that needs a
-lookup cannot be allowed, and pine's control port is refused without a question.
+that is local by its own name (`localTarget` in `src/net.ts`), link-local and cloud metadata
+addresses (`isMetadataHost`: `169.254.0.0/16`, `fe80::/10`, `fd00:ec2::254`,
+`metadata.google.internal`, `metadata.goog`, `metadata`, `instance-data`) and pine's control
+port are hard-blocked in every mode including `bypass`. Next, ordered `permissions` rules for
+`("browser:local", local.key)` run (`deny` blocks in every mode, `allow` passes silently, `ask`
+prompts even for loopback). Loopback hosts (`127.0.0.1`, `localhost`, `::1`, via
+`isLoopbackHost`) auto-allow in `auto` mode unless an `ask` or `deny` rule says otherwise; LAN
+and other private hosts ask once per `host:port` per conversation (with `persist` to save a
+`browser:local` rule) unless allowed by `permissions` or `bypass`. Once allowed,
+`AgentManager.allowLocal` writes the host and port into pine's home, where the guard reads it
+and no agent can write. Nothing a page reaches by itself is asked about, a run started from
+outside (`~u`) cannot ask, and a name that needs a lookup cannot be allowed.
 The owner's own browser (Chrome, Brave, Edge with pine's extension: `extension/`, `mcp/chrome.ts`,
 `src/chrome.ts`) is the one place where a browser of an agent's is not behind the guard, and it is the
 owner's decision: it is their browser, with their logins and their network, and they said the agent may
@@ -466,8 +484,9 @@ let go at once. The host (`mcp/chrome.ts`) is started by the browser for pine's 
 word kept in pine's data, it refuses whoever names an origin, and a tab's session has no say over other
 tabs or the browser (`NOT_IN_A_TAB`). No login is carried into the owner's browser or out of it (`moveNow`
 in `mcp/browser.ts`), the blocked tools are the same, and since the owner uses those tabs every call is
-guarded as with a window. pine's control port stays refused by the gate, and a local address the agent
-opens itself is still asked about there. Only the owner registers the host with the browsers
+guarded as with a window. Cloud metadata addresses and pine's control port stay hard-blocked by
+the gate, and a local address the agent opens itself still passes the same `localTarget` and
+`permissions` checks there. Only the owner registers the host with the browsers
 (`connectChrome`: Settings, `pine chrome install`; no tool), nothing is written before they did, and what
 is written is fixed text and paths of pine's own. `test/chrome.test.ts` fails without each of these.
 
@@ -741,38 +760,39 @@ what `Guard` takes away after a command protects nothing while a command runs on
 
 ## Rule 13: App control acts in the app that was named, and the owner said yes to that app
 
-The
-gate asks once per app in a conversation, by the name in the call (`appTarget` in
-`src/computer.ts`; the yes is kept in `AgentManager.grants`, like a local address of the
-browser). `mcp/computer.ts` makes the name true: a reference has to belong to that app, a
-position has to lie in one of its windows (`landsIn`), keys are sent to its process alone. It never
-clicks, types or presses in the app pine itself runs in, nor in the Pine app wherever it runs
-(`answersHere`: the helper's `host`, or the Pine app's bundle id, `PINE_APP`, which the copy of
-Electron a checkout starts carries too), where the owner answers pine's questions. That is
-pine's own place, not a list of forbidden apps: there is none, on purpose, and none is to be added. The helper only
-does what it is told; a check that decides who may do what belongs in `computer.ts`, where
-the tests reach it with a stand-in for the helper. Windows and Linux cannot send keys to a
-process: there the helper checks, right before each key, that the named app is in front, and
-before each click that the window under the point is that app's, and stops otherwise
-(`mcp/computer.cs`, `mcp/computer-linux.py`). Where there is no desktop it can act in (Linux
-under Wayland or without a display, any other system) the server is not registered, and
-started by hand it offers nothing and says so.
+The gate checks ordered `permissions` rules for `("computer", appName)` (or `"screen"` for
+whole-screen captures) first (`deny` blocks in every mode; `allow` passes silently). Otherwise
+it asks once per app in a conversation in non-`bypass` modes, by the name in the call
+(`appTarget` in `src/computer.ts`; the yes is kept in `AgentManager.grants`, like a local
+address of the browser, and the prompt offers `persist` to save a permanent `computer` allow
+rule to `agent.json`). `mcp/computer.ts` makes the name true: a reference has to belong to that
+app, a position has to lie in one of its windows (`landsIn`), keys are sent to its process
+alone. It never clicks, types or presses in the app pine itself runs in, nor in the Pine app
+wherever it runs (`answersHere`: the helper's `host`, or the Pine app's bundle id, `PINE_APP`,
+which the copy of Electron a checkout starts carries too), where the owner answers pine's
+questions. That is pine's own place, not a list of forbidden apps: there is none, on purpose,
+and none is to be added. The helper only does what it is told; a check that decides who may do
+what belongs in `computer.ts`, where the tests reach it with a stand-in for the helper. Windows
+and Linux cannot send keys to a process: there the helper checks, right before each key, that the
+named app is in front, and before each click that the window under the point is that app's, and
+stops otherwise (`mcp/computer.cs`, `mcp/computer-linux.py`). Where there is no desktop it can
+act in (Linux under Wayland or without a display, any other system) the server is not
+registered, and started by hand it offers nothing and says so.
 
-## Rule 14: A board is no way around the outside-content mark, and nothing on it stays taken
+## Rule 14: Boards preserve run trust, and nothing on a board stays taken
 
-A post
-(`src/boards.ts`) carries the trust and the mark of the run that wrote it, a result that of the
-run that settled it, and whatever shows a post to a run marks that run (`shown` in
-`src/tools.ts`): `board_read`, the notes at the end of the other board tools' answers, the
-answer of a pool, and a sub-agent the pool starts for a task that such a run posted, or with such
-a run's note or result (the notes for all, and what came of the tasks its own waited for, go
-with its task; and the note with which a failed check gives its work out again, `Boards.rework`,
-which carries the mark of the check's run). A new place that hands board text to a model goes through `shown`. An event of a board
-(`boardChanged` in `src/agents.ts`, on `board/<name>/...`, a reserved topic) has the trust of
-what was written, never more. The board tools are registered where `Profile.board` says so:
-in the owner's conversations, and for a run from outside only where its agent's `untrusted`
-profile opts in; such a run makes no board beyond its own conversation, and neither does a
-sub-agent. A task is held by a run of pine's, never by an agent's word: `boardsAfter` settles
+A post (`src/boards.ts`) carries the trust of the run that wrote it, a result that of the run
+that settled it, and whatever shows a post to a run goes through `shown` in `src/tools.ts`:
+`board_read`, the notes at the end of the other board tools' answers, the answer of a pool, and
+a sub-agent the pool starts for a task, note, or rework (`Boards.rework`). A new place that
+hands board text to a model goes through `shown`. An event of a board (`boardChanged` in
+`src/agents.ts`, on `board/<name>/...`, a reserved topic) has the trust of what was written,
+never more. The board tools are registered where `Profile.board` says so: in the owner's
+conversations, and for a run from outside (`~u`) only where its agent's `untrusted` profile
+opts in; such a run makes no board beyond its own conversation, and neither does a sub-agent.
+Removing a shared board or item (`board_remove` with scope `"agent"` or `"global"`) asks the
+owner in every mode. A task is held by a run of pine's, never by an agent's word: `boardsAfter`
+settles
 or gives back what a run still holds when it ends, and `init` gives back everything after a
 restart. Do not add a claim that outlives its run, and do not let a tool settle a task for
 another run. Two things are no exception to that, since they touch nobody's claim: the owner's
@@ -819,16 +839,17 @@ without each of these.
 `moveSession` in `src/agents.ts` is reached from the control API only (`POST /agents/<id>/move`);
 there is no tool for it, and it is how the owner hands a conversation on, never a way for one agent
 to reach another's. It is `branchFile` and `tasks.copy` into the other agent, then `removeSession`
-of the original: no third road. So what goes along is what a branch takes (what was said, the
-folder the owner opened where `folderProblem` lets the other agent work there, the pin, the name) and the
-outside-content mark, never less. What does not go along is whatever was the first agent's or
-given to it there: what the owner allowed in the conversation, the yes to change that agent's own
-files (`keep:`), its frozen instruction files (`prefix:`: the other agent begins with its own), its
-group, and what was set up for the conversation alone, which `removeSession` removes. The other
-agent then reads what the first one's tools returned: that is the owner's decision, and every UI
-says so in the question before it moves anything. A conversation of an outside
-run (`~u`), one that works and one in a worktree stay where they are. `test/move.test.ts` fails
-without the mark and with a permission carried over.
+of the original: no third road. What goes along is what a branch takes (what was said, the
+folder the owner opened where `folderProblem` lets the other agent work there, the pin, the
+name, bookmarks, and model or thinking overrides). What does not go along is whatever belonged
+to the first agent or was granted to it there: conversation permissions and grants
+(`AgentManager.grants`/`.allowed`), its frozen instruction files (`prefix:`: the other agent
+begins with its own), its group, and what was set up for the conversation alone, which
+`removeSession` removes. The other agent then reads what the first one's tools returned: that
+is the owner's decision, and every UI says so in the question before it moves anything. A
+conversation of an outside run (`~u`), a stricter-mode delegated thread (`~`), one that is
+working, and one in a worktree stay where they are. `test/conversations.test.ts` fails if a
+`~u` thread moves or if conversation permissions carry over.
 
 ## Rule 17: pine removes by rule only where a file lies and how old it is say so, and a file in a workspace only when its agent released it
 
@@ -935,7 +956,7 @@ workspace. pine offers it no file system and no terminal and refuses every permi
 for. What it may call is the bridge of its session, which lists the tools pi declared for that
 conversation (`getCurrentTools` of the request) and runs none of them: a call ends the step,
 and pi runs it through `tool_call` in `coreExtension` like any model's. A tool call of its own
-that pine did not cause is said in the answer, and marks the conversation unless its kind only
-looks or edits (which the sandbox holds to its own home). Its sign-in stays in its home and pine
-never reads it. The bridge's door is on the loopback, answers only the word of a session, and
-refuses a request that names an `Origin`. `test/acp.test.ts` fails without each of these.
+that pine did not cause is reported in the answer, and any file access stays contained to the
+harness's sandboxed home. Its sign-in stays in its home and pine never reads it. The bridge's
+door is on the loopback, answers only the word of a session, and refuses a request that names
+an `Origin`. `test/acp.test.ts` fails without each of these.

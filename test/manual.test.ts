@@ -67,6 +67,13 @@ test("manual: search finds stable landmark chapters, supports reading, paginatio
 		["relay loopback tailscale", /^web($|#)/],
 		["windows wsl sandbox", /^(security|operations|stack)($|#)/],
 		["action classes gate order", /^security($|#)/],
+		["saved permissions allowlist denylist", /^security#saved-permissions/],
+		["always allow persist approval rule", /^(security|commands|api)($|#)/],
+		["hard red lines irreversible sudo force push", /^security($|#)/],
+		["cloud metadata imds loopback browser", /^security($|#)/],
+		["pine approve --persist", /^commands#/],
+		["pine permissions remove allow deny", /^(security|commands)($|#)/],
+		["GET /permissions POST /permissions", /^api($|#)/],
 		["install pi extension npm", /^extensions($|#)/],
 		["board swarm check verify", /^boards($|#)/],
 		["GET /questions answer cancel", /^api#questions/],
@@ -149,6 +156,9 @@ test("manual: chapters, chapter lookup, path traversal rejection, and lookUp", (
 	assert.ok(chapter(manual, row!.chapter)!.sections.some((x) => x.id === row!.section));
 	assert.ok(lookUp(manual, "open file viewer markdown").some((h) => h.chapter === "setup" || h.chapter === "desktop"), "plain-language file viewer lookup finds setup/desktop docs");
 	assert.ok(lookUp(manual, "hide provider openrouter").some((h) => h.chapter === "configuration" || h.chapter === "setup"), "plain-language provider hiding lookup finds docs");
+	const permHits = lookUp(manual, "pine permissions");
+	assert.ok(permHits.some((h) => h.chapter === "security"), "pine permissions finds security chapter");
+	assert.ok(permHits.some((h) => h.chapter === "commands" && h.row), "pine permissions finds commands row");
 });
 
 test("manual: control API serves chapters and search behind auth and rejects path traversal", async (t) => {

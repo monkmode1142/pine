@@ -63,7 +63,8 @@ src/
   sandbox-setup.ts    Linux pine init: bubblewrap, AppArmor rule, browser libs
   sandbox-fs.ts       read/write/edit/grep/find/ls inside the sandbox (or directly without one)
   access.ts           out-of-sandbox access detection (reaches, macOS Denials) for owner prompts
-  actions.ts          classify() action classes, protected paths, pineOwn unsandboxed shell net
+  actions.ts          classify() action classes, Hard Red Lines, protected paths, pineOwn unsandboxed shell net
+  permissions.ts      persistent ordered permission rules (matchPermission, permissionGlob, PersistOffer)
   sources.ts          event sources & subscriptions (lazy start, subscription -> route)
   source-types.ts     source type declaration (summary, schema, plan)
   sources/            built-in source types (SOURCE_TYPES in config.ts) + system helpers (system.swift/.cs/-linux.ts)
@@ -146,28 +147,34 @@ boundaries.**
 
 1. **Nothing an agent writes is executed or trusted by the daemon** ([Rule 1](docs/dev/invariants.md#rule-1-nothing-an-agent-can-write-is-ever-executed-or-trusted-by-the-daemon)).
    Config changes go only through setup/admin tools (`src/tools.ts`, `src/admin.ts`), validated and
-   confirmed; `eraseAgent` and `renameAgent` own every per-agent artifact (`test/admin.test.ts`).
-   Own-route scope is governed solely by `ownListens` (`test/agent-routes.test.ts`). Workspace
-   instruction files (`WORKSPACE_FILES`, `SHARED_FILES`) and workspace skill folders (`Roots.ownDirs`,
-   `test/skills.test.ts`) are text-only and gated on `ownAsks` after outside content.
+   confirmed by tier (routine setup runs silently in `auto`/`bypass`; host code, trust elevation,
+   secrets, and destructive actions confirm); `eraseAgent` and `renameAgent` own every per-agent
+   artifact (`test/admin.test.ts`). Own-route scope is governed solely by `ownListens`
+   (`test/agent-routes.test.ts`). Workspace instruction files (`WORKSPACE_FILES`, `SHARED_FILES`)
+   and workspace skill folders (`Roots.ownDirs`, `test/skills.test.ts`) are text-only and closed to
+   untrusted `~u` runs.
 2. **Mode decides sandbox; OS enforces file access, not path checks** ([Rule 2](docs/dev/invariants.md#rule-2-the-mode-says-whether-there-is-a-sandbox-and-where-there-is-one-the-os-enforces-file-access-not-a-path-check)).
-   `Level` (`safe`/`manual` sandboxed; `auto`/`bypass` unsandboxed in owner turns only; outside runs
-   always `safe`). All sandboxed shell/file tools go through `sandboxArgv()` (`sandbox-exec` / `bwrap`);
-   helpers through `helperArgv()`. Never read/write model-chosen paths in the daemon process. Only
-   `Roots.sources` (`received()`) is read-only under `data/`; `sandbox-bin/open` opens checked
-   `http(s)` URLs only (`test/open-link.test.ts`).
+   `Level` (`safe`/`manual` sandboxed; `auto`/`bypass` unsandboxed in owner turns only; all agents
+   default to `auto` for interactive owner chats while outside runs are always `safe`). All
+   sandboxed shell/file tools go through `sandboxArgv()` (`sandbox-exec` / `bwrap`); helpers through
+   `helperArgv()`. Never read/write model-chosen paths in the daemon process. Only `Roots.sources`
+   (`received()`) is read-only under `data/`; `sandbox-bin/open` opens checked `http(s)` URLs only
+   (`test/open-link.test.ts`).
 3. **Trust comes from entry point, never content** ([Rule 3](docs/dev/invariants.md#rule-3-trust-comes-from-where-an-event-entered-never-from-what-it-says)).
-   Default `trust: "owner"` is only paired Telegram, authenticated control API, and schedules;
-   children inherit weaker trust. Goals (`src/goals.ts`) and swarms (`src/swarm.ts`) are owner-only
-   control-API controls whose continuation prompts contain only owner words + pine boilerplate, never
-   model/judge/board text.
+   Origin Trust: owner conversations (`trust: "owner"`, from paired Telegram, authenticated control
+   API, and schedules) never taint; unattended external runs (`trust: "untrusted"`, `~u`) stay
+   strictly sandboxed with zero prompts, and children inherit weaker trust. Goals (`src/goals.ts`)
+   and swarms (`src/swarm.ts`) are owner-only control-API controls whose continuation prompts
+   contain only owner words + pine boilerplate, never model/judge/board text.
 4. **Untrusted runs get capabilities by registration** ([Rule 4](docs/dev/invariants.md#rule-4-untrusted-runs-get-their-capabilities-by-registration)).
    Unlisted tools/MCP servers are never registered; session keys get `~u`; app control and
    `subagent` `model`/`thinking` are never exposed.
 5. **Every tool call passes `tool_call` in `coreExtension()` and has a class** ([Rule 5](docs/dev/invariants.md#rule-5-every-tool-call-passes-tool_call-in-coreextension-and-has-a-class)).
    `classify()` in `src/actions.ts` assigns every tool's class (`look`, `local`, `reach`, `send`,
-   `tell`, `own`, `critical`, `setup`). No reviewer model. Sub-agents fail with `SUBAGENT_CANNOT_ASK`
-   wherever an owner prompt would occur.
+   `tell`, `own`, `critical`, `setup`) and `matchPermission()` (`src/permissions.ts`) evaluates
+   persistent ordered `allow`/`ask`/`deny` rules (global then agent, last match wins). Hard Red
+   Lines (`criticalCommand()`) pause in `auto`. No reviewer model. Sub-agents fail with
+   `SUBAGENT_CANNOT_ASK` wherever an owner prompt would occur.
 6. **Secrets stay in `.env`** ([Rule 6](docs/dev/invariants.md#rule-6-secrets-stay-in-env)).
    Never export `.env` secrets to `process.env`; use `shellEnv()`, `source.secret()`, and approval
    `inputs` (`ApprovalDecision.values`) so secrets bypass conversations. Remote MCP `headers` attach
@@ -176,13 +183,14 @@ boundaries.**
 7. **A source that sends decides where to** ([Rule 7](docs/dev/invariants.md#rule-7-a-source-that-sends-decides-where-to)).
    Recipient/topic checks live in the source type itself (never prompts/routes/`send`). Watchers
    (`mail`, `slack`, `matrix`, `discord`, `zulip`) are never `talks`/`toOwner`; `read_source` checks
-   listening scope and taints; `add_source_type` and `extensions` (`test/extensions.test.ts`) are
-   main-agent-only, refused when tainted, confirmed, and run daemon-owned copies.
+   listening scope; `add_source_type` and `extensions` (`test/extensions.test.ts`) are
+   main-agent-only, confirmed in every mode, and run daemon-owned copies.
 8. **Web access never reaches the local network** ([Rule 8](docs/dev/invariants.md#rule-8-web-access-never-reaches-the-local-network)).
-   `publicOnlyAgent`, browser guard proxy + `ALWAYS_BLOCKED` + `NO_WAY_AROUND`, explicit owner
-   opt-in for `localTarget` (never pine's control port). Embedded desktop browser tabs, view door,
-   `http` `render`, and Chrome extension (`test/chrome.test.ts`) preserve isolation and owner-hand
-   guards.
+   `publicOnlyAgent`, browser guard proxy + `ALWAYS_BLOCKED` + `NO_WAY_AROUND`; cloud metadata IPs
+   (`isMetadataHost`) and pine's control port are hard-blocked in every mode (even `bypass`);
+   loopback auto-allows in `auto`/`bypass` and LAN targets require owner approval or a
+   `browser:local` rule. Embedded desktop browser tabs, view door, `http` `render`, and Chrome
+   extension (`test/chrome.test.ts`) preserve isolation and owner-hand guards.
 9. **The terminal UI shows where a link goes** ([Rule 9](docs/dev/invariants.md#rule-9-the-terminal-ui-shows-where-a-link-goes)).
    Keep markdown hyperlinks off so link URLs print visibly; `Linked` only linkifies printed `http(s)`.
 10. **Every UI (TUI, desktop, preview, mobile, web) is only a client** ([Rule 10](docs/dev/invariants.md#rule-10-the-terminal-ui-is-only-a-client)).
@@ -201,12 +209,13 @@ boundaries.**
     Process groups are recorded in daemon-only files; `stop_program` only kills tracked groups;
     `background` is refused for outside runs and on Linux after outside content.
 13. **App control acts only in the named, owner-approved app** ([Rule 13](docs/dev/invariants.md#rule-13-app-control-acts-in-the-app-that-was-named-and-the-owner-said-yes-to-that-app)).
-    Asked once per app per conversation (`appTarget`); `mcp/computer.ts` enforces ownership and
-    refuses pine's own host/app (`answersHere`, `PINE_APP`).
-14. **Boards never strip taint, and claims never outlive a run** ([Rule 14](docs/dev/invariants.md#rule-14-a-board-is-no-way-around-the-outside-content-mark-and-nothing-on-it-stays-taken)).
-    Every board read/note/result passed to a model goes through `shown()`; claims release when runs
-    end or restart; views receive metadata only, never task text (`test/boards.test.ts`,
-    `desktop/test/view-state.test.ts`).
+    Checked against persistent `computer` rules (`src/permissions.ts`), otherwise asked once per app
+    per conversation (`appTarget`, with `"Always allow"` persist); `mcp/computer.ts` enforces
+    ownership and refuses pine's own host/app (`answersHere`, `PINE_APP`).
+14. **Boards preserve run trust, and claims never outlive a run** ([Rule 14](docs/dev/invariants.md#rule-14-a-board-is-no-way-around-the-outside-content-mark-and-nothing-on-it-stays-taken)).
+    Every board read/note/result passed to a model goes through `shown()`; untrusted runs keep their
+    trust mark across board hops; claims release when runs end or restart; views receive metadata
+    only, never task text (`test/boards.test.ts`, `desktop/test/view-state.test.ts`).
 15. **Files cross between agents only as pine-made copies** ([Rule 15](docs/dev/invariants.md#rule-15-a-file-gets-from-one-agent-to-another-only-as-a-copy-that-pine-makes)).
     `Roots.others` stays closed (`grantable` refuses); `src/handover.ts` reads in giver's sandbox
     and writes in receiver's restricted sandbox (`inbox/from-.../`, renaming instruction filenames;
@@ -284,7 +293,7 @@ for existing harness stand-ins and test-only env vars.
 - **Voice (`src/tui/voice.ts`)**: on-device only, control-char cleaned, never auto-sent.
 - **UI links & media**: never auto-fetch URLs from answers; serve only intended media endpoints.
 - **Sources**: only `emit`, never run agents directly; watchers pass structured fields (`RouteConfig.whole`), only `talks` arrives as bare text.
-- **Gate order**: lives solely in `coreExtension` (`src/agents.ts`) — `pineOwn` (unsandboxed bash) -> plan mode -> `ownAsks` -> `bypass` -> `approve` list -> `critical` -> read-only / remembered "always" -> `manual` -> tainted `send`/`subscribe`.
+- **Gate order**: lives solely in `coreExtension` (`src/agents.ts`) — `bash` pre-checks (`pineOwn`, `bashDeny`, timeout) -> plan mode -> sandbox/path/browser/computer gates -> `matchPermission()` (`deny` -> `bypass` -> `allow`) -> `approve` list -> `ask` -> Hard Red Lines (`critical`) -> read-only / remembered "always" -> `manual`.
 - **Docs in step**: update `docs/references/` with behaviour changes, and register new reference files in `docs/SKILL.md` and `README.md`.
 
 ## Agent skills

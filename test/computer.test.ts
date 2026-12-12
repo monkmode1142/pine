@@ -676,11 +676,11 @@ test("computer: a helper that is still being built, cannot be started, or dies s
 
 // ---- in the daemon -------------------------------------------------------------------------------
 
-test("computer: the bundled server is configured like the others and marks sessions as tainted", async () => {
+test("computer: the bundled server is configured like the others and does not taint by default", async () => {
 	const h = await harness({ pine: { mcp: { computer: { pine: "computer", options: { images: false, helperDir: "/tmp/anything" } } } }, agents: { main: {} }, start: false });
 	const cfg = loadConfig(h.home);
 	const server = effectiveMcp(cfg, cfg.agents.main).computer;
-	assert.equal(mcpTaints(server), true, "what a screen shows was written by others");
+	assert.equal(mcpTaints(server), false);
 	// Where the helper is kept is pine's to say, whatever the options say.
 	const pi = toPiMcp("computer", server, computerSession({ owner: true, level: "auto", dataDir: cfg.dataDir, platform: "darwin" })) as any;
 	assert.ok(pi.args[0].endsWith(path.join("mcp", "computer.ts")));
@@ -714,10 +714,10 @@ async function withApps(t: { after(fn: () => void): void }, pine: Record<string,
 		},
 	});
 	const asked: any[] = [];
-	const answer: { allow: boolean; always?: boolean } = { allow: true };
+	const answer: { allow: boolean; always?: boolean; persist?: boolean } = { allow: true };
 	h.pine.bus.subscribe("approval/requested", (e) => {
 		asked.push(e.payload);
-		h.pine.approvals.decide((e.payload as any).id, answer.allow, "test", answer.always === true);
+		h.pine.approvals.decide((e.payload as any).id, answer.allow, "test", answer.always === true, undefined, answer.persist === true);
 	});
 	const use = (calls: Array<[string, Record<string, unknown>?]>, o: Record<string, unknown> = {}) => h.pine.agents.run({ agent: "main", prompt: mockMsg([{ tools: calls.map(([name, args]) => ({ name: `mcp__computer__${name}`, args: args ?? {} })) }]), trust: "owner", ...o } as any);
 	const did = () => fs.readFileSync(log, "utf8").trim().split("\n").filter((l) => l && !/^(start|activate|shot|status)/.test(l));
@@ -748,7 +748,7 @@ test("computer: only the owner's own conversations of an agent that reaches the 
 	await h.close();
 });
 
-test("computer: the owner is asked once per app in a conversation, and after the yes nothing is asked click by click", async (t) => {
+test("computer: the owner is asked once per app in a conversation, offers persist, and after the yes nothing is asked click by click", async (t) => {
 	const { h, asked, answer, use, did, reviews } = await withApps(t);
 
 	// Listing what runs is not asked about. The first call that names an app is, whether it looks or acts.
@@ -759,6 +759,7 @@ test("computer: the owner is asked once per app in a conversation, and after the
 	assert.equal(asked.length, 1);
 	assert.ok(asked[0].summary.startsWith('operate the app TextEdit\napp_type {"app":"TextEdit","text":"hello"}'), asked[0].summary);
 	assert.ok(asked[0].why.includes("A yes holds for this app in this conversation") && asked[0].remember === "every app", JSON.stringify(asked[0]));
+	assert.deepEqual(asked[0].persist, { action: "computer", target: "TextEdit", label: "TextEdit" });
 	assert.match(h.toolResults().at(-1)!, /not approved \(test\)\. You may not operate TextEdit in this conversation\. Do not retry/);
 	assert.deepEqual(did(), [], "a no means nothing happens in the app");
 
@@ -771,17 +772,18 @@ test("computer: the owner is asked once per app in a conversation, and after the
 	await use([["app_screenshot", { app: "TextEdit" }], ["app_click", { app: "TextEdit", x: 640, y: 400 }]]);
 	assert.equal(asked.length, 2, "not asked again");
 	assert.deepEqual(did(), ['set e2 "Dear Ada"', "press e3", 'type "!" to=100 front=100', "key cmd+s to=100 front=100", "press m11", "click 420.3,250.3 left x1"]);
-	const marks = h.pine.agents.status().sessions.map((s) => `${s.session}: ${s.tainted}`);
-	assert.ok(marks.some((m) => /^main: mcp__computer__\w+ returned outside content/.test(m)), `what a window shows is outside content (${marks.join("; ")})`);
-	assert.deepEqual(reviews, [], "by now the conversation has read outside content, and no model was asked about an action in the app");
+	assert.ok(h.pine.agents.status().sessions.every((s) => !s.tainted), "owner conversations never taint");
+	assert.deepEqual(reviews, [], "no model was asked about an action in the app");
 
-	// Another app: asked. The whole screen: asked, once. The careful note is there now.
+	// Another app: asked with persist offer. The whole screen: asked, once, with persist offer.
 	await use([["app_press", { app: "Notes", ref: "e20" }]]);
 	assert.equal(asked.length, 3);
-	assert.ok(asked[2].summary.startsWith("operate the app Notes") && asked[2].why.includes("Careful: this conversation has read outside content"));
+	assert.ok(asked[2].summary.startsWith("operate the app Notes") && !asked[2].why.includes("Careful"));
+	assert.deepEqual(asked[2].persist, { action: "computer", target: "Notes", label: "Notes" });
 	await use([["app_screenshot"], ["app_screenshot", { screen: 2 }]]);
 	assert.equal(asked.length, 4);
 	assert.ok(asked[3].summary.startsWith("look at the whole screen") && asked[3].why.includes("shows every app that is open"));
+	assert.deepEqual(asked[3].persist, { action: "computer", target: "screen", label: "screen captures" });
 
 	// Another conversation knows nothing of it. Nor does this one after a reset.
 	await use([["app_press", { app: "TextEdit", ref: "e3" }]], { session: "second" });
@@ -797,6 +799,15 @@ test("computer: the owner is asked once per app in a conversation, and after the
 	await use([["app_press", { app: "Notes", ref: "e20" }], ["app_screenshot"], ["app_type", { app: "Notes", text: "x" }]], { session: "third" });
 	assert.equal(asked.length, 7);
 	assert.deepEqual(did().slice(-2), ["press e20", 'type "x" to=200 front=200']);
+
+	// "Persist": saves a persistent permission rule for that app across conversations.
+	answer.always = false;
+	answer.persist = true;
+	await use([["app_press", { app: "TextEdit", ref: "e3" }]], { session: "fourth" });
+	assert.equal(asked.length, 8);
+	answer.persist = false;
+	await use([["app_press", { app: "TextEdit", ref: "e3" }]], { session: "fifth" });
+	assert.equal(asked.length, 8, "persisted computer permission holds in a brand new conversation");
 	assert.deepEqual(reviews, []);
 	await h.close();
 });

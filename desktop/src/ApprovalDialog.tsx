@@ -30,7 +30,8 @@ function Why({ req }: { req: Approval }) {
 			Why pine is asking: {req.why}
 			{req.holds ? <div>“Allow” covers {req.holds}, so pine will not ask about it again there.</div> : null}
 			{req.remember ? <div>“Always here” stops asking about {req.remember} in this conversation.</div> : null}
-			{!req.remember && !req.holds && !req.inputs?.length ? <div>pine asks about this each time. It has no “always” option.</div> : null}
+			{req.persist ? <div>“Always allow” saves a persistent rule for {req.persist.label}.</div> : null}
+			{!req.remember && !req.holds && !req.persist && !req.inputs?.length ? <div>pine asks about this each time. It has no “always” option.</div> : null}
 		</>
 	);
 }
@@ -141,14 +142,14 @@ export function ApprovalDialog({ req, position, total }: { req: Approval; positi
 	// The first value asked for, where there is one; otherwise the dialog itself so opening does not light up a collapsible trigger.
 	const first = useRef<HTMLInputElement>(null);
 	const popup = useRef<HTMLDivElement>(null);
-	const allow = (always = false) => {
+	const allow = (always = false, persist = false) => {
 		if (fields.length) {
 			setTried(true);
 			const empty = fields.find((f) => !values[f.name]?.trim());
 			if (empty) return void document.getElementById(`ap-${empty.name}`)?.focus();
 			return void s.decide(req.id, true, false, Object.fromEntries(fields.map((f) => [f.name, values[f.name].trim()])));
 		}
-		void s.decide(req.id, true, always);
+		void s.decide(req.id, true, always, undefined, false, persist);
 	};
 	useEffect(() => {
 		if (fields.length) return;
@@ -157,6 +158,7 @@ export function ApprovalDialog({ req, position, total }: { req: Approval; positi
 			if (e.metaKey || e.ctrlKey || e.altKey) return;
 			if (e.key === "a" || e.key === "y") allow();
 			else if (e.key === "s" && req.remember) allow(true);
+			else if (e.key === "p" && req.persist) allow(false, true);
 			else if (e.key === "d" || e.key === "n") void s.decide(req.id, false);
 			else return;
 			e.preventDefault();
@@ -209,6 +211,7 @@ export function ApprovalDialog({ req, position, total }: { req: Approval; positi
 					<span className="min-w-0 flex-1" />
 					<Button variant="destructive" data-action="deny" onClick={() => void s.decide(req.id, false)}>Deny{fields.length ? "" : <Kbd>d</Kbd>}</Button>
 					{req.remember && !fields.length ? <Button variant="outline" data-action="always" onClick={() => allow(true)}>Always here <Kbd>s</Kbd></Button> : null}
+					{req.persist && !fields.length ? <Button variant="outline" data-action="persist" onClick={() => allow(false, true)}>Always allow <Kbd>p</Kbd></Button> : null}
 					<Button data-action="allow" onClick={() => allow()}>{fields.length ? "Save and allow" : req.holds ? "Allow" : "Allow once"}{fields.length ? "" : <Kbd>a</Kbd>}</Button>
 				</DialogFooter>
 			</DialogContent>
@@ -318,6 +321,7 @@ function Row({ req, showAgent }: { req: Approval; showAgent: boolean }) {
 					<CardFooter className="justify-end gap-2">
 						<Button size="sm" variant="destructive" data-action="deny" onClick={() => void s.decide(req.id, false)}>Deny</Button>
 						{req.remember ? <Button size="sm" variant="outline" data-action="always" onClick={() => void s.decide(req.id, true, true)}>Always here</Button> : null}
+						{req.persist ? <Button size="sm" variant="outline" data-action="persist" onClick={() => void s.decide(req.id, true, false, undefined, false, true)}>Always allow</Button> : null}
 						<Button size="sm" data-action="allow" onClick={() => void s.decide(req.id, true)}>{req.holds ? "Allow" : "Allow once"}</Button>
 					</CardFooter>
 				</CollapsibleContent>

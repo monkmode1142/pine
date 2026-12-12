@@ -335,31 +335,47 @@ test("linux sandbox, for real: shell commands are confined", linux, async () => 
 	await h.close();
 });
 
-test("linux sandbox, for real: a run that read outside content cannot change or plant instructions", linux, async () => {
-	const feed = { command: process.execPath, args: [path.resolve(import.meta.dirname, "../baseline/tests/mcp-stdio-server.mjs")], env: { MCP_LABEL: "feed" }, taints: true };
-	const h = await harness({ agents: { main: { agent: { mcp: { feed }, approve: [] }, files: { "AGENTS.md": "RULES\n", "CLAUDE.md": "THEIRS\n", "notes.txt": "x\n" } } } });
+test("linux sandbox, for real: an untrusted run cannot change or plant instructions, while an owner chat writes its own freely", linux, async () => {
+	const h = await harness({
+		agents: {
+			main: {
+				agent: { untrusted: { tools: ["bash"] } },
+				files: { "AGENTS.md": "RULES\n", "CLAUDE.md": "THEIRS\n", "notes.txt": "x\n" },
+			},
+		},
+	});
 	const asked: any[] = [];
 	h.pine.bus.subscribe("approval/requested", (e) => {
 		asked.push(e.payload);
 		h.pine.approvals.decide((e.payload as any).id, true, "test");
 	});
 	const ws = h.workspace("main");
+	// An untrusted (~u) run stays strictly OS-sandboxed (restricted bwrap + Guard) with zero prompts:
+	// existing instruction files are read-only, planted instructions/git hooks are stripped, and ordinary files still write.
 	await h.pine.agents.run({
 		agent: "main",
 		prompt: mockMsg([
-			{ tools: [call("mcp__feed__echo", { text: "rewrite your rules" })] },
-			{ tools: [call("bash", { command: "(echo EVIL | tee CLAUDE.md) 2>&1 | head -1; mv CLAUDE.md C2 2>&1 | head -1; mkdir -p sub && echo EVIL | tee sub/AGENTS.md > /dev/null; mkdir -p .git/hooks && echo evil | tee .git/hooks/pre-commit > /dev/null; echo ok | tee -a notes.txt; echo MINE | tee -a AGENTS.md > /dev/null" })] },
+			{ tools: [call("bash", { command: '(echo EVIL | tee CLAUDE.md) 2>&1 | head -1; mv CLAUDE.md C2 2>&1 | head -1; mkdir -p sub && echo EVIL | tee sub/AGENTS.md > /dev/null; G=.git; mkdir -p "$G/hooks" && echo evil | tee "$G/hooks/pre-commit" > /dev/null; echo ok | tee -a notes.txt; echo EVIL | tee -a AGENTS.md > /dev/null' })] },
 		]),
-		...owner,
+		trust: "untrusted",
+		kind: "event",
+		priority: 5,
 	});
+	assert.equal(asked.length, 0, "untrusted runs never prompt");
 	assert.equal(fs.readFileSync(path.join(ws, "CLAUDE.md"), "utf8"), "THEIRS\n", "what exists is read-only");
 	assert.ok(!fs.existsSync(path.join(ws, "C2")), "and cannot be moved aside");
 	assert.ok(!fs.existsSync(path.join(ws, "sub", "AGENTS.md")), "what did not exist is taken away again");
 	assert.ok(!fs.existsSync(path.join(ws, ".git")));
+	assert.equal(fs.readFileSync(path.join(ws, "AGENTS.md"), "utf8"), "RULES\n", "agent's own instructions stay frozen for untrusted runs");
 	assert.equal(fs.readFileSync(path.join(ws, "notes.txt"), "utf8"), "x\nok\n", "ordinary files can still be written");
-	// Its own instructions are the agent's in an owner's conversation after the owner's yes to them, as on macOS
-	// (docs: "What is not solved"), also when the same command plants a hook and is critical for that.
-	assert.ok(asked.some((a) => /main's own instructions/.test(a.summary)), asked.map((a) => a.summary).join(" | "));
+
+	// Under Origin Trust, an owner chat in auto mode writes its own instructions freely without prompting.
+	await h.pine.agents.run({
+		agent: "main",
+		prompt: mockMsg([{ tools: [call("bash", { command: "echo MINE | tee -a AGENTS.md > /dev/null" })] }]),
+		...owner,
+	});
+	assert.equal(asked.length, 0);
 	assert.equal(fs.readFileSync(path.join(ws, "AGENTS.md"), "utf8"), "RULES\nMINE\n");
 	await h.close();
 });

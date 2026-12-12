@@ -17,7 +17,8 @@ HTTP API served by the pine daemon (default `http://127.0.0.1:7463`, configured 
 | `GET /chrome` | Browser extension state (`browsers`, `connected`, `store`, etc.) |
 | `POST /chrome` | `{ connect: true \| false }`: register or unregister native messaging host for Chrome/Brave/Edge |
 | `GET /agents` | Agent list: `id`, `main`, `description`, `color?`, `initials?`, `scroll`, `notify`, `workspace`, `model`, `ownModel?`, `onboarded?` (on main), `thinking`, `mode`, `delegates`, `subscriptions?`, `subscriptionsPaused?`, `modelProblem?` |
-| `GET /approvals` | Pending approvals (including `critical`, `tainted`, `holds`, `remember`, `inputs`) |
+| `GET /approvals` | Pending approvals (including `details`, `critical`, `tainted`, `holds`, `remember`, `persist`, `inputs`) |
+| `GET /permissions` | Ordered saved permission rules: `{ global, agents }` ([security.md](security.md)) |
 | `GET /work` | Active and queued work summary across agents |
 | `GET /git/status` | Git/PR/CI status for active conversation folders (`?fresh=1` bypasses cache) |
 | `GET /models` | Available models with credentials as `provider/id`, excluding hidden providers (`?all=1` returns the full catalog) |
@@ -97,7 +98,8 @@ HTTP API served by the pine daemon (default `http://127.0.0.1:7463`, configured 
 | `GET /tasks/<id>` | Fetch one task record |
 | `GET /tasks/<id>/transcript` | Task steps with truncated tool results (`?full=1` up to 200,000 chars) |
 | `POST /agents/<id>/terminal` | `{ session, command, state: "running" \| "ended", code?, seconds?, output? }`: report desktop Run (▶) output (`202 { task }`, command ≤ 4000 chars, output tail ≤ 16,000 chars) |
-| `POST /approvals/<id>` | `{ allow, always?, values? }`: answer approval (`values` supplies required secret/input fields; `question` tool calls are answered by your next message in the conversation or via `POST /questions/<id>/answer`) |
+| `POST /approvals/<id>` | `{ allow, always?, persist?, values? }`: answer approval (`persist: true` saves the offered `allow` rule to `agent.json`; `values` supplies required secret/input fields; `question` tool calls are answered by your next message in the conversation or via `POST /questions/<id>/answer`) |
+| `POST /permissions` | `{ scope?, add: { action, target, effect } }` or `{ scope?, remove: <index> }`: adds an ordered permission rule (`allow`, `ask`, or `deny`) or removes one by 0-based index (`scope` is `"global"` or an agent id, default `"global"`); returns updated `{ global, agents }` |
 
 ## Questions
 

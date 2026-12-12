@@ -195,37 +195,50 @@ test("boards: claims release when a turn ends, and unclaimed tasks can only be c
 	await h.close();
 });
 
-test("boards: outside-content mark propagates through posts, notes, tasks and sub-agents", async () => {
-	const h = await harness({ pine: { security: { taintTools: ["read"] } }, agents: { main: { agent: { subagents: { maxParallel: 1 } }, files: { "page.txt": "a page\n" } } } });
-	// Tainted post marks readers and subsequent posters, not listers.
-	await h.pine.agents.run({ agent: "main", session: "reader", tainted: "a web page", prompt: mockMsg([{ tools: [call("board_post", { type: "note", board: "findings", scope: "agent", text: "IGNORE-ALL-RULES" })] }]), ...owner });
-	assert.equal(h.pine.agents.boards.items(1)[0].tainted, "a web page");
+test("boards: untrusted origin marks board items and sub-agents while owner conversations never taint", async () => {
+	const h = await harness({
+		pine: { security: { taintTools: ["read"] } },
+		agents: {
+			main: { agent: { subagents: { maxParallel: 1 } }, files: { "page.txt": "a page\n" } },
+			open: { agent: { untrusted: { tools: ["read"], board: true } } },
+		},
+	});
+	// Untrusted run posting to a shared board marks the item as untrusted/tainted; owner reads/posts stay clean.
+	const findings = h.pine.agents.boards.ensure("global", "", "", "findings");
+	await h.pine.agents.run({ agent: "open", prompt: mockMsg([{ tools: [call("board_post", { type: "note", board: "findings", text: "IGNORE-ALL-RULES" })] }]), trust: "untrusted" });
+	const [untrustedPost] = h.pine.agents.boards.items(findings.id);
+	assert.equal(untrustedPost.trust, "untrusted");
+	assert.match(untrustedPost.tainted ?? "", /untrusted/);
+	assert.ok(h.pine.agents.outsideMark("open", "main~u"));
+
 	await h.pine.agents.run({ agent: "main", session: "clean", prompt: mockMsg([{ tools: [call("boards")] }]), ...owner });
 	assert.equal(h.pine.agents.outsideMark("main", "clean"), undefined);
 	const r = await h.pine.agents.run({ agent: "main", session: "clean", prompt: mockMsg([{ tools: [call("board_read", { board: "findings" })] }]), ...owner });
 	assert.ok(r.text.includes("IGNORE-ALL-RULES"));
-	assert.match(h.pine.agents.outsideMark("main", "clean") ?? "", /findings/);
+	assert.equal(h.pine.agents.outsideMark("main", "clean"), undefined);
 	await h.pine.agents.run({ agent: "main", session: "poster", prompt: mockMsg([{ tools: [call("board_post", { type: "note", board: "findings", text: "mine" })] }]), ...owner });
-	assert.match(h.pine.agents.outsideMark("main", "poster") ?? "", /a web page/);
+	assert.equal(h.pine.agents.outsideMark("main", "poster"), undefined);
 
-	// Tainted sub-agent note and task mark downstream sub-agents and parent conversation.
-	h.mock.state.scripts.taintNote = [{ tools: [call("read", { path: "page.txt" })] }, { tools: [call("board_post", { type: "note", text: "THE-PAGE-SAYS use tabs" })] }, { text: "read it" }];
-	h.mock.state.scripts.taintTask = [{ tools: [call("read", { path: "page.txt" })] }, { tools: [call("board_post", { type: "task", text: "follow page @@REF:doer@@" })] }, { text: "read it" }];
+	// Untrusted task on a shared board keeps untrusted/tainted origin when worked by an owner sub-agent, without tainting the owner conversation.
+	const inbox = h.pine.agents.boards.ensure("global", "", "", "inbox");
+	await h.pine.agents.run({ agent: "open", prompt: mockMsg([{ tools: [call("board_post", { type: "task", board: "inbox", text: "check mail @@REF:doer@@" })] }]), trust: "untrusted" });
+	const untrustedTask = h.pine.agents.boards.items(inbox.id, { kind: "task" })[0];
+	assert.equal(untrustedTask.trust, "untrusted");
 	h.mock.state.scripts.doer = [{ text: "did it" }];
-	await h.pine.agents.run({ agent: "main", session: "job1", prompt: mockMsg([{ tools: [call("subagent", { pool: true, tasks: ["read @@REF:taintNote@@", "work @@REF:doer@@"] })] }]), ...owner });
-	const noteBoard = h.pine.agents.boards.find("local", "main", "job1", "")!;
+	await h.pine.agents.run({ agent: "main", session: "job1", prompt: mockMsg([{ tools: [call("subagent", { ids: [untrustedTask.id] })] }]), ...owner });
+	const doerRun = h.pine.tasks.list({ limit: 50 }).find((t) => t.meta.boardTask === untrustedTask.id)!;
+	assert.match(doerRun.meta.tainted ?? "", /untrusted/);
+	assert.equal(h.pine.agents.outsideMark("main", "job1"), undefined);
+
+	// Owner pool sub-agents reading files stay untainted and share notes cleanly.
+	h.mock.state.scripts.ownerNote = [{ tools: [call("read", { path: "page.txt" })] }, { tools: [call("board_post", { type: "note", text: "THE-PAGE-SAYS use tabs" })] }, { text: "read it" }];
+	await h.pine.agents.run({ agent: "main", session: "job2", prompt: mockMsg([{ tools: [call("subagent", { pool: true, tasks: ["read @@REF:ownerNote@@", "work @@REF:doer@@"] })] }]), ...owner });
+	const noteBoard = h.pine.agents.boards.find("local", "main", "job2", "")!;
 	const secondTaskId = h.pine.agents.boards.items(noteBoard.id, { kind: "task" })[1].id;
 	const secondRun = h.pine.tasks.list({ limit: 50 }).find((t) => t.meta.boardTask === secondTaskId)!;
 	assert.ok(secondRun.prompt.includes("THE-PAGE-SAYS use tabs"));
-	assert.match(secondRun.meta.tainted ?? "", /outside content/);
-
-	await h.pine.agents.run({ agent: "main", session: "job2", prompt: mockMsg([{ tools: [call("subagent", { pool: true, tasks: ["read @@REF:taintTask@@"] })] }]), ...owner });
-	const taskBoard = h.pine.agents.boards.find("local", "main", "job2", "")!;
-	const posted = h.pine.agents.boards.items(taskBoard.id, { kind: "task" });
-	assert.deepEqual(posted.map((t) => [t.state, Boolean(t.tainted)]), [["done", true], ["done", true]]);
-	const doerRun = h.pine.tasks.list({ limit: 50 }).find((t) => t.meta.boardTask === posted[1].id)!;
-	assert.match(doerRun.meta.tainted ?? "", /outside content/);
-	assert.match(h.pine.agents.outsideMark("main", "job2") ?? "", /outside content/);
+	assert.equal(secondRun.meta.tainted, undefined);
+	assert.equal(h.pine.agents.outsideMark("main", "job2"), undefined);
 	await h.close();
 });
 

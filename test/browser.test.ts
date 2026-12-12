@@ -163,7 +163,7 @@ test("browser: only a host that is local by its own name can be asked about", ()
 	assert.equal(localTarget(undefined), undefined);
 });
 
-test("browser: opening a local address asks the owner, and the yes holds for that conversation only", async (t) => {
+test("browser: opening a local address asks in safe, auto-allows loopback in auto, and blocks metadata and control port", async (t) => {
 	const target = http.createServer((_req, res) => res.end("DEV"));
 	await new Promise<void>((r) => target.listen(0, "127.0.0.1", r));
 	t.after(() => target.close());
@@ -181,11 +181,12 @@ test("browser: opening a local address asks the owner, and the yes holds for tha
 	const file = (session = "main") => path.join(h.pine.cfg.dataDir, "browser-local", `${encodeURIComponent(`main:${session}`)}.json`);
 	const url = `http://127.0.0.1:${port}/`;
 
-	// A no: the call does not happen and nothing is opened.
+	// In safe mode, a no: the call does not happen and nothing is opened.
 	await open(url);
 	assert.equal(asked.length, 1);
 	assert.ok(asked[0].summary.includes(url) && asked[0].summary.includes(`127.0.0.1:${port}`) && asked[0].why.includes("for this conversation"), JSON.stringify(asked[0]));
 	assert.equal(asked[0].remember, undefined);
+	assert.deepEqual(asked[0].persist, { action: "browser:local", target: `127.0.0.1:${port}`, label: `127.0.0.1:${port}` });
 	assert.match(h.toolResults().at(-1)!, /not approved \(test\)\. The browser cannot open/);
 	assert.ok(!fs.existsSync(file()));
 
@@ -199,26 +200,43 @@ test("browser: opening a local address asks the owner, and the yes holds for tha
 	await open(`${url}other/page`);
 	assert.equal(asked.length, 2, "the same host and port");
 
-	// Another port, another conversation: asked again. A public address: never.
+	// Another port, another conversation: asked again (with persist offer, no owner-chat taint warning). A public address: never.
 	await open(`http://127.0.0.1:${port + 1}/`);
 	assert.equal(asked.length, 3);
-	assert.ok(asked[2].why.includes("Careful: this conversation has read outside content"), "by now the browser has been used here");
+	assert.ok(!asked[2].why.includes("Careful"));
+	assert.deepEqual(asked[2].persist, { action: "browser:local", target: `127.0.0.1:${port + 1}`, label: `127.0.0.1:${port + 1}` });
 	await open(url, { session: "second" });
 	assert.equal(asked.length, 4);
 	assert.deepEqual(JSON.parse(fs.readFileSync(file("second"), "utf8")), [`127.0.0.1:${port}`]);
 	await open("https://example.com/", { session: "third" });
 	assert.equal(asked.length, 4);
 
-	// pine's own control port is not put to the owner at all.
+	// Cloud metadata addresses and pine's own control port are hard-blocked without asking the owner.
+	await open("http://169.254.169.254/latest/meta-data/");
+	assert.match(h.toolResults().at(-1)!, /metadata/);
+	await open("http://metadata.google.internal/computeMetadata/v1/");
+	assert.match(h.toolResults().at(-1)!, /metadata/);
 	const control = h.pine.cfg.http!.port;
 	assert.ok(control > 0);
 	await open(`http://localhost:${control}/api/status`);
 	assert.match(h.toolResults().at(-1)!, /pine's own control port/);
 	assert.equal(asked.length, 4);
 
+	// In auto mode, loopback auto-allows without asking, while LAN IPs still ask (with persist) and metadata/control port stay blocked.
+	h.pine.agents.setMode("main", "auto");
+	await open(url, { session: "auto-loop" });
+	assert.equal(asked.length, 4, "loopback auto-allows in auto mode");
+	assert.deepEqual(JSON.parse(fs.readFileSync(file("auto-loop"), "utf8")), [`127.0.0.1:${port}`]);
+	await open("http://192.168.1.247:8080/", { session: "auto-loop" });
+	assert.equal(asked.length, 5, "LAN IP still prompts in auto mode");
+	assert.deepEqual(asked[4].persist, { action: "browser:local", target: "192.168.1.247:8080", label: "192.168.1.247:8080" });
+	await open("http://169.254.169.254/latest/meta-data/", { session: "auto-loop" });
+	assert.match(h.toolResults().at(-1)!, /metadata/);
+	assert.equal(asked.length, 5);
+
 	// A run that outside content started cannot ask, and its browser has no list to read.
 	await open(url, { trust: "untrusted", session: "outside" });
-	assert.equal(asked.length, 4);
+	assert.equal(asked.length, 5);
 	assert.ok(!/not found|not approved/.test(h.toolResults().at(-1)!), "it has the browser, and the guard is what refuses");
 	assert.ok(!fs.existsSync(file("outside")) && !fs.existsSync(file("outside~u")));
 
@@ -503,12 +521,12 @@ test("browser: no window for a run started from outside; a machine without a scr
 	assert.equal(b.log().filter((l) => l === "browser_take_screenshot").length, 2);
 });
 
-test("browser: the bundled server is configured like the others and marks sessions as tainted", async (t) => {
+test("browser: the bundled server is configured like the others and does not taint by default", async (t) => {
 	const h = await harness({ pine: { mcp: { browser: { pine: "browser", options: { headed: true } } } }, agents: { main: {} }, start: false });
 	t.after(() => h.close());
 	const cfg = loadConfig(h.home);
 	const server = effectiveMcp(cfg, cfg.agents.main).browser;
-	assert.equal(mcpTaints(server), true);
+	assert.equal(mcpTaints(server), false);
 	const pi = toPiMcp("browser", server) as any;
 	assert.ok(pi.args[0].endsWith(path.join("mcp", "browser.ts")));
 	assert.deepEqual(JSON.parse(pi.env.PINE_MCP_OPTIONS), { headed: true });
@@ -1184,7 +1202,7 @@ test("live: an agent opens a page in the bundled browser", { skip: process.env.P
 	assert.equal(asked.length, 2);
 	// What it opened is kept for the owner, newest first; the address that was not approved is not among them.
 	assert.deepEqual((await h.pine.agents.browserState("main", "main")).visited, [devUrl, "https://example.com/"]);
-	assert.ok(/mcp__browser__browser_navigate returned outside content/.test(h.pine.agents.status().sessions[0].tainted ?? ""));
+	assert.equal(h.pine.agents.status().sessions[0].tainted, undefined);
 	await h.close();
 });
 

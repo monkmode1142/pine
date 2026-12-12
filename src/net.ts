@@ -151,12 +151,39 @@ export function reachOptions(host: string, local = false): { lookup?: (hostname:
 /** "host:port" the way a web address writes it. */
 export const hostPort = (host: string, port: number) => `${net.isIPv6(host) ? `[${host}]` : host}:${port}`;
 
+/** Whether a host refers to this computer's loopback interface (localhost, 127.x, ::1). */
+export function isLoopbackHost(host: string): boolean {
+	const h = normalizeHost(host);
+	if (h === "localhost" || h.endsWith(".localhost")) return true;
+	if (net.isIPv4(h)) return h.startsWith("127.");
+	const g = parseIPv6(h);
+	if (!g) return false;
+	const zeros4 = g[0] === 0 && g[1] === 0 && g[2] === 0 && g[3] === 0;
+	if (zeros4 && g[4] === 0 && g[5] === 0 && g[6] === 0 && g[7] === 1) return true;
+	if (zeros4 && g[4] === 0 && g[5] === 0xffff) return (g[6] >> 8) === 127;
+	return false;
+}
+
+/** Whether a host is a link-local / cloud metadata endpoint (never reachable by a browser). */
+export function isMetadataHost(host: string): boolean {
+	const h = normalizeHost(host);
+	if (h === "metadata.google.internal" || h === "metadata.goog" || h === "metadata" || h === "instance-data") return true;
+	if (net.isIPv4(h)) return h.startsWith("169.254.");
+	const g = parseIPv6(h);
+	if (!g) return false;
+	if ((g[0] & 0xffc0) === 0xfe80) return true;
+	if (g[0] === 0xfd00 && g[1] === 0x0ec2 && g[2] === 0 && g[3] === 0 && g[4] === 0 && g[5] === 0 && g[6] === 0 && g[7] === 0x0254) return true;
+	const zeros4 = g[0] === 0 && g[1] === 0 && g[2] === 0 && g[3] === 0;
+	if (zeros4 && g[4] === 0 && g[5] === 0xffff && (g[6] >> 8) === 169 && (g[6] & 0xff) === 254) return true;
+	return false;
+}
+
 /**
  * A web address whose host says by itself that it is this computer or the local network:
  * "localhost", a ".local" name, an IP address in a private range. A name that only turns out to
  * be local when it is looked up is not one: what such a name points at can change after a yes.
  */
-export function localTarget(raw: unknown): { host: string; port: number; key: string } | undefined {
+export function localTarget(raw: unknown): { host: string; port: number; key: string; loopback: boolean; metadata: boolean } | undefined {
 	const text = String(raw ?? "").trim();
 	let url: URL;
 	try {
@@ -167,9 +194,10 @@ export function localTarget(raw: unknown): { host: string; port: number; key: st
 	}
 	if (url.protocol !== "http:" && url.protocol !== "https:") return undefined;
 	const host = normalizeHost(url.hostname);
-	if (!isLocalName(host) && !(net.isIP(host) && isPrivateAddress(host))) return undefined;
+	const metadata = isMetadataHost(host);
+	if (!metadata && !isLocalName(host) && !(net.isIP(host) && isPrivateAddress(host))) return undefined;
 	const port = Number(url.port || (url.protocol === "https:" ? 443 : 80));
-	return { host, port, key: hostPort(host, port) };
+	return { host, port, key: hostPort(host, port), loopback: isLoopbackHost(host), metadata };
 }
 
 export interface Fetched {

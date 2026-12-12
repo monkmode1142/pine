@@ -340,9 +340,9 @@ test("cleanup: where the owner is asked, the main agent looks at a workspace by 
 	assert.deepEqual([(await entry("report.pdf"))?.used, (await entry("jingle.mp3"))?.used], [1, 0], "used in a conversation that is kept");
 	assert.deepEqual([(await entry("said/"))?.files, (await entry("said/"))?.bytes, (await entry("said/"))?.noted, (await entry("said/"))?.used], [2, 3, [], 0], "said is a word there, not the folder");
 	assert.equal((await entry("said/two.mp3", "said"))?.bytes, 2);
-	// The main agent looks through its tool: the names are the agent's, and what it read may have chosen them.
+	// The main agent looks through its tool without asking anybody, and owner chats stay untainted.
 	await main(call("workspace_files", { agent: "voice" }));
-	assert.ok(h.pine.agents.conversations("main").find((c) => c.session === "tidy")!.outside);
+	assert.equal(h.pine.agents.conversations("main").find((c) => c.session === "tidy")!.outside, undefined);
 	assert.equal(asked.length, 0, "looking asks nobody");
 
 	// A name that is not there (a list written from memory), the agent's own file, its skills, a way out: refused before anybody is asked.
@@ -351,12 +351,12 @@ test("cleanup: where the owner is asked, the main agent looks at a workspace by 
 	assert.deepEqual(fs.readdirSync(path.join(ws, "said")).sort(), ["one.mp3", "two.mp3"]);
 	assert.ok(fs.existsSync(path.join(ws, "MEMORY.md")) && fs.existsSync(path.join(ws, "skills", "x", "SKILL.md")));
 
-	// The owner says no: nothing moves. The question names what goes and the reason given, and says outside content was read.
+	// The owner says no: nothing moves. The question names what goes and the reason given.
 	yes = false;
 	await main(call("clean_workspace", { agent: "voice", remove: ["said"], why: "old recordings voice says it does not need" }));
 	assert.equal(asked.length, 1);
 	assert.ok(asked[0].summary.includes("said/") && asked[0].why.includes("old recordings voice says it does not need"));
-	assert.equal(asked[0].tainted, true);
+	assert.equal(asked[0].tainted, false);
 	assert.ok(fs.existsSync(path.join(ws, "said", "one.mp3")));
 
 	// Yes: into pine's trash (~/.pine/trash/voice/...), where they lay.
@@ -481,10 +481,9 @@ test("cleanup: a file goes only when each conversation that used it said it can 
 	const voice = (session: string, tools: any[], mark = "") => h.pine.agents.run({ agent: "voice", session, prompt: mockMsg([{ tools }], mark), ...owner });
 	await h.pine.agents.tidy();
 	for (const name of ["intro.mp3", "take.mp3", "loose.mp3", "only.mp3"]) aged(path.join(ws, name), 30);
-	// Two conversations use files; a third has read outside content.
+	// Two owner conversations use files (owner conversations never taint).
 	await voice("show", [call("read", { path: "intro.mp3" })], "in-the-show ");
 	await voice("draft", [call("read", { path: "take.mp3" }), call("read", { path: "only.mp3" })], "in-the-draft ");
-	h.pine.agents.kv.set("taint:voice:draft", "a web page");
 	const plan = async (names: string[]) => {
 		const p = await h.pine.agents.planClean("voice", names, { idleDays: 0 });
 		return { go: p.targets.map((x) => x.path).sort(), stay: p.left.map((x) => x.path).sort() };
@@ -507,9 +506,8 @@ test("cleanup: a file goes only when each conversation that used it said it can 
 	assert.deepEqual(await waits(), {});
 	const keeps = (await h.pine.agents.workspaceFiles("voice")).entries.filter((e) => e.keeps).map((e) => e.path);
 	assert.deepEqual(keeps, ["intro.mp3"]);
-	// take.mp3: released by the agent and by the conversation that used it. only.mp3: released by that conversation
-	// alone, which had read outside content (and so had its copy): that does not go without the owner.
-	assert.deepEqual(await plan(["take.mp3", "loose.mp3", "only.mp3"]), { go: ["loose.mp3", "take.mp3"], stay: ["only.mp3"] });
+	// Both take.mp3 and only.mp3 were released by the clean owner conversation copy.
+	assert.deepEqual(await plan(["take.mp3", "loose.mp3", "only.mp3"]), { go: ["loose.mp3", "only.mp3", "take.mp3"], stay: [] });
 	await assert.rejects(h.pine.agents.planClean("voice", ["intro.mp3"], { idleDays: 0 }), Error);
 
 	// A conversation that uses a file again after it said it can go holds it again.

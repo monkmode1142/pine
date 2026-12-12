@@ -60,7 +60,7 @@ test("a page as a user interface: the manual's server passes on what its page re
 	// In the conversation the page was made in, as an event and not as the owner's words, with what was pressed.
 	assert.ok(JSON.stringify(woken).includes("GAME-ON"), "the same conversation");
 	assert.ok(said.includes("Your note for this subscription: Your owner plays O. Make your move as X.") && said.includes("this did not come from your owner") && /\\"cell\\": 4/.test(said), said.slice(-500));
-	assert.match(h.pine.agents.status().sessions.find((s: any) => s.session === "game")?.tainted ?? "", /an event from the source "board"/);
+	assert.equal(h.pine.agents.status().sessions.find((s: any) => s.session === "game")?.tainted, undefined);
 
 	// The next click comes at once, as in a game: with the manual's `throttle: "0s"` it wakes the agent too.
 	const second = h.mock.state.requests.length;

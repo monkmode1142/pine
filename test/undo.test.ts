@@ -279,27 +279,28 @@ test("undo: only the owner's own messages are taken back, and what was allowed w
 	const look = [{ tools: [call("read", { path: path.join(dir, "notes.txt") })] }];
 
 	await say("CLEAN first", [{ text: "ok" }]);
-	// This message reads outside content and is given a folder: both came with it.
+	// This message is given folder access (and calls an MCP tool; owner chats stay untainted).
 	await say("READS outside", [{ tools: [call("mcp__feed__echo", { text: "from outside" }), call("request_access", { path: dir, reason: "the notes" })] }, ...look]);
 	assert.ok(h.toolResults().at(-1)!.includes("NOTES-1"), h.toolResults().join("\n"));
-	assert.ok(tainted(), "the conversation is marked");
+	assert.equal(tainted(), undefined, "owner conversations do not taint");
 	// What outside content started runs in a conversation of its own and is not the owner's to undo.
 	await say("FROM outside", [{ text: "noted" }], "untrusted");
 
 	const r = await h.pine.agents.undo("main", "s");
 	assert.ok(r.prompt.startsWith("READS outside"), "the run that outside content started is not what undo takes back");
 	assert.equal(h.pine.tasks.list({ agent: "main", session: "s~u" }).length, 1, "and it stays");
-	assert.equal(tainted(), undefined, "the mark came with the message and went with it");
+	assert.equal(tainted(), undefined);
 	await say("LOOK again", look);
 	assert.match(h.toolResults().at(-1)!, /outside the paths this agent may read/, "the access given while the message was worked on is taken back with it");
 	assert.equal(h.pine.agents.status().sessions.find((x) => x.session === "s")?.tainted, undefined);
-	assert.equal(tainted(), undefined);
 
-	// A mark that was there before the message stays when the message is taken back.
-	await say("READS more", [{ tools: [call("mcp__feed__echo", { text: "again" })] }]);
+	// Access granted in an earlier message stays when a later message is taken back.
+	await say("GRANTED", [{ tools: [call("request_access", { path: dir, reason: "the notes" })] }, ...look]);
+	assert.ok(h.toolResults().at(-1)!.includes("NOTES-1"));
 	await say("LATER", [{ text: "ok" }]);
 	await h.pine.agents.undo("main", "s");
-	assert.ok(tainted(), "still marked: what marked it is still part of the conversation");
+	await say("STILL allowed", look);
+	assert.ok(h.toolResults().at(-1)!.includes("NOTES-1"), "earlier grant survives undoing a later message");
 
 	// No tool for it: an agent cannot take anything back, and the API wants the owner's token.
 	const req = h.mock.state.requests.at(-1);
@@ -323,7 +324,7 @@ test("undo: going back to an earlier message takes it back with every later one,
 	await say("SECOND reads outside", [{ tools: [call("mcp__feed__echo", { text: "from outside" }), bash("echo b > b.txt")] }]);
 	await say("THIRD writes c", [{ tools: [bash("echo c > c.txt; echo NOTES-2 > notes.txt")] }]);
 	const outside = await say("FROM outside", [{ text: "noted" }], "untrusted");
-	assert.ok(tainted(), "the conversation is marked");
+	assert.equal(tainted(), undefined, "owner conversations stay untainted");
 	assert.deepEqual(said(h, "s"), ["ZERO stays", "FIRST writes a", "SECOND reads outside", "THIRD writes c"]);
 
 	// Only a message of the owner's in that conversation, given as a number.
@@ -340,17 +341,18 @@ test("undo: going back to an earlier message takes it back with every later one,
 	assert.deepEqual([back.task, back.taken, back.redo, back.more], [first.id, 3, 3, true]);
 	assert.deepEqual([read(dir, "a.txt"), read(dir, "b.txt"), read(dir, "c.txt"), read(dir, "notes.txt")], [undefined, undefined, undefined, "NOTES-1\n"]);
 	assert.deepEqual(said(h, "s"), ["ZERO stays"]);
-	assert.equal(tainted(), undefined, "the mark is what it was before the first of them");
+	assert.equal(tainted(), undefined);
 	assert.equal(h.pine.tasks.list({ agent: "main", session: "s~u" }).length, 1, "what outside content started is not the owner's to take back");
 	assert.match((await (await api({ session: "s", to: first.id })).json()).error, /taken back already/);
 
-	// Redo: the one gone back to first, then the later ones, each with its files and its mark.
+	// Redo: the one gone back to first, then the later ones, each with its files.
 	assert.ok((await h.pine.agents.redo("main", "s")).prompt.startsWith("FIRST"));
 	assert.equal(read(dir, "a.txt"), "a\n");
 	assert.equal(read(dir, "b.txt"), undefined);
 	assert.equal(tainted(), undefined);
 	assert.ok((await h.pine.agents.redo("main", "s")).prompt.startsWith("SECOND"));
-	assert.ok(tainted(), "the message that read outside content brings its mark back");
+	assert.equal(read(dir, "b.txt"), "b\n");
+	assert.equal(tainted(), undefined);
 	const last = await h.pine.agents.redo("main", "s");
 	assert.ok(last.prompt.startsWith("THIRD"));
 	assert.equal(last.redo, 0);
@@ -529,12 +531,12 @@ test("undo and redo revert and restore persisted always-here approvals even acro
 	};
 	wire();
 	const say = (text: string, steps: any[]) => h.pine.agents.run({ agent: "main", session: "s", trust: "owner", prompt: `${text} ${mockMsg(steps)}` });
-	const reset = call("bash", { command: "git reset --hard HEAD~1" });
+	const admin = call("bash", { command: "sudo --version" });
 	const force = call("bash", { command: "git push --force origin main" });
 
-	// Turn 1 grants always for reset; Turn 2 grants always for force push.
+	// Turn 1 grants always for admin commands; Turn 2 grants always for force push.
 	answer.always = true;
-	await say("ONE", [{ tools: [reset] }]);
+	await say("ONE", [{ tools: [admin] }]);
 	await say("TWO", [{ tools: [force] }]);
 	assert.equal(asked.length, 2);
 
@@ -546,16 +548,16 @@ test("undo and redo revert and restore persisted always-here approvals even acro
 	await h.restart();
 	wire();
 	await h.pine.agents.redo("main", "s");
-	await say("AFTER REDO", [{ tools: [reset, force] }]);
+	await say("AFTER REDO", [{ tools: [admin, force] }]);
 	assert.equal(asked.length, 2, "redo restores Turn 2's persisted always grant across restart");
 
-	// Undo AFTER REDO and Turn 2 after another restart: reset stays allowed while force push asks again.
+	// Undo AFTER REDO and Turn 2 after another restart: admin stays allowed while force push asks again.
 	await h.restart();
 	wire();
 	await h.pine.agents.undo("main", "s");
 	await h.pine.agents.undo("main", "s");
-	await say("AFTER UNDO", [{ tools: [reset, force] }]);
-	assert.equal(asked.length, 3, "reset stays allowed while force push asks again after undoing Turn 2");
+	await say("AFTER UNDO", [{ tools: [admin, force] }]);
+	assert.equal(asked.length, 3, "admin stays allowed while force push asks again after undoing Turn 2");
 	assert.match(asked[2].why, /force push/);
 	await h.close();
 });

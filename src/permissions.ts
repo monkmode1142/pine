@@ -1,0 +1,104 @@
+// Persistent ordered permission rules ("allow" | "ask" | "deny"), evaluated top-to-bottom where
+// the last matching rule wins. Global rules (pine.json) run first, then per-agent rules (agent.json).
+
+export const PERMISSION_EFFECTS = ["allow", "ask", "deny"] as const;
+export type PermissionEffect = (typeof PERMISSION_EFFECTS)[number];
+
+export interface PermissionRule {
+	/** Tool or action category, e.g. "bash", "browser:local", "computer", "send", "mcp:github", "write", "*". */
+	action: string;
+	/** Glob matched against the action's target (command, host:port, app name, source, path, tool, or "*"). */
+	target: string;
+	/** Decision when this rule is the last matching rule. */
+	effect: PermissionEffect;
+}
+
+/** A reusable rule offered on an approval prompt so the owner can save it permanently with one click. */
+export interface PersistOffer {
+	action: string;
+	target: string;
+	/** Short human-readable label shown on the button, e.g. "Safari", "192.168.1.10:8080", "git push --force*". */
+	label: string;
+}
+
+const CASE_INSENSITIVE_ACTIONS = new Set(["computer", "browser:local", "send"]);
+
+/** Wildcard matcher (* = zero or more chars including newlines, ? = one char). */
+export function permissionGlob(pattern: string, value: string, ignoreCase = false): boolean {
+	if (pattern === "*") return true;
+	const escaped = pattern.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*/g, "[\\s\\S]*").replace(/\?/g, ".");
+	return new RegExp(`^${escaped}$`, ignoreCase ? "i" : "").test(value);
+}
+
+/** Whether a single rule matches an (action, target) pair. */
+export function ruleMatches(rule: PermissionRule, action: string, target: string): boolean {
+	if (!permissionGlob(rule.action, action, true)) return false;
+	const icase = CASE_INSENSITIVE_ACTIONS.has(action.toLowerCase());
+	if (permissionGlob(rule.target, target, icase)) return true;
+	// Shell convenience: "git push *" matches both "git push" and "git push origin main".
+	if (action === "bash" && rule.target.endsWith(" *")) {
+		const bare = rule.target.slice(0, -2);
+		if (bare && permissionGlob(bare, target, false)) return true;
+	}
+	return false;
+}
+
+/** Evaluate ordered permission rules; the last matching rule wins, or undefined if none match. */
+export function matchPermission(rules: readonly PermissionRule[], action: string, target: string): PermissionEffect | undefined {
+	let effect: PermissionEffect | undefined;
+	for (const rule of rules) {
+		if (ruleMatches(rule, action, target)) effect = rule.effect;
+	}
+	return effect;
+}
+
+/** Validate a single raw permission rule, pushing clear problems on error. */
+export function parsePermissionRule(raw: unknown, where: string, problems: string[]): PermissionRule | undefined {
+	if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+		problems.push(`${where}: must be an object with action, target, and effect`);
+		return undefined;
+	}
+	const r = raw as Record<string, unknown>;
+	const action = typeof r.action === "string" ? r.action.trim() : "";
+	const target = typeof r.target === "string" ? r.target.trim() : "";
+	const effect = typeof r.effect === "string" ? r.effect.trim() : "";
+	if (!action) problems.push(`${where}: action must be a non-empty string`);
+	if (!target) problems.push(`${where}: target must be a non-empty string`);
+	if (!PERMISSION_EFFECTS.includes(effect as PermissionEffect)) {
+		problems.push(`${where}: effect must be one of ${PERMISSION_EFFECTS.join(", ")} (got "${effect}")`);
+	}
+	if (!action || !target || !PERMISSION_EFFECTS.includes(effect as PermissionEffect)) return undefined;
+	return { action, target, effect: effect as PermissionEffect };
+}
+
+/** Validate a permissions array from pine.json or agent.json. */
+export function loadPermissions(raw: unknown, where: string, problems: string[]): PermissionRule[] {
+	if (raw === undefined) return [];
+	if (!Array.isArray(raw)) {
+		problems.push(`${where}: must be an array of { action, target, effect } rules`);
+		return [];
+	}
+	const out: PermissionRule[] = [];
+	for (let i = 0; i < raw.length; i++) {
+		const parsed = parsePermissionRule(raw[i], `${where}[${i}]`, problems);
+		if (parsed) out.push(parsed);
+	}
+	return out;
+}
+
+/** Build a clean reusable target pattern for a shell command offered for persistent approval. */
+export function suggestBashTarget(command: string): string {
+	const text = command.trim().replace(/\s+/g, " ");
+	if (!text) return "*";
+	const words = text.split(" ");
+	if (words[0] === "sudo" && words[1]) return `sudo ${words[1]} *`;
+	if (words[0] === "git" && words[1]) {
+		if (words[1] === "push" && words.some((w) => w === "--force" || w === "-f")) return "git push --force*";
+		return `git ${words[1]} *`;
+	}
+	if (words.length <= 2) return text;
+	return `${words[0]} ${words[1]} *`;
+}
+
+export const samePermissionRule = (a: PermissionRule, b: PermissionRule): boolean =>
+	a.action === b.action && a.target === b.target && a.effect === b.effect;

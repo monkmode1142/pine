@@ -11,12 +11,12 @@ const users = (req: any) => req.body.messages.filter((m: any) => m.role === "use
 const call = (name: string, args: any = {}) => ({ name, args });
 const declared = (req: any) => JSON.stringify((req.body.tools ?? []).map((t: any) => t.function ?? t).find((t: any) => t.name === "subagent"));
 
-test("sub-agents started without waiting answer later as one message in the same conversation, with the conversation's mark", async () => {
+test("sub-agents started without waiting answer later as one message in the same conversation", async () => {
 	const h = await harness({ agents: { main: {} } });
 	let released = false;
 	h.mock.state.scripts.a = [{ until: () => released, text: "A-ANSWER" }];
 	h.mock.state.scripts.b = [{ until: () => released, text: "B-ANSWER" }];
-	const r = await h.pine.agents.run({ agent: "main", session: "s", prompt: mockMsg([{ tools: [call("subagent", { tasks: ["@@REF:a@@", "@@REF:b@@"], wait: false })] }, { text: "WENT-ON" }]), tainted: "a web page", ...owner } as any);
+	const r = await h.pine.agents.run({ agent: "main", session: "s", prompt: mockMsg([{ tools: [call("subagent", { tasks: ["@@REF:a@@", "@@REF:b@@"], wait: false })] }, { text: "WENT-ON" }]), ...owner } as any);
 	assert.equal(r.text, "WENT-ON", "the turn ends while the sub-agents work");
 	assert.match(h.toolResult(/^Started/) ?? "", /^Started 2 sub-agents \(tasks #\d+, #\d+\)\. Their answers will arrive together/);
 
@@ -29,7 +29,7 @@ test("sub-agents started without waiting answer later as one message in the same
 	const notes = h.pine.tasks.list({ agent: "main", session: "s" }).filter((t) => t.kind === "notify");
 	assert.equal(notes.length, 1, "one message for both");
 	assert.match(notes[0].prompt, /## Sub-task 1: done\nA-ANSWER\n\n## Sub-task 2: done\nB-ANSWER/);
-	assert.equal(notes[0].meta.tainted, "a web page", "what the sub-agents bring back carries the mark they worked under");
+	assert.equal(notes[0].meta.tainted, undefined, "owner conversations do not taint");
 	assert.equal(notes[0].meta.label, "2 sub-agents answered");
 	assert.ok(!String(notes[0].meta.body).includes("[answer of the sub-agents"), "a UI shows the answers, not pine's words to the agent");
 	const last = users(h.mock.state.requests.at(-1));

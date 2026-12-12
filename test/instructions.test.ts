@@ -90,24 +90,29 @@ test("instructions: an agent writes its own files and sees them from its next me
 	await h.close();
 });
 
-test("instructions: a conversation that has read outside content keeps the agent's own files after one yes of the owner's, and only those", mac, async () => {
-	const h = await harness({ pine: { security: { approvalTimeout: "5s" } }, files: { "USER.md": "OWNER-V1\n" }, agents: { main: { agent: { mcp: { feed } }, files: { "SOUL.md": "SOUL-V1\n", "MEMORY.md": "MEMORY-V1\n" } } } });
+test("instructions: an owner conversation updates its own files without asking even after outside MCP calls, while untrusted runs cannot write instruction files", mac, async () => {
+	const h = await harness({ pine: { security: { approvalTimeout: "5s" } }, files: { "USER.md": "OWNER-V1\n" }, agents: { main: { agent: { mcp: { feed }, untrusted: { tools: ["write", "edit", "bash"] } }, files: { "SOUL.md": "SOUL-V1\n", "MEMORY.md": "MEMORY-V1\n" } } } });
 	const ws = h.workspace("main"), user = path.join(h.home, "USER.md"), tools = path.join(h.home, "TOOLS.md");
 	const asked: any[] = [];
 	h.pine.bus.subscribe("approval/requested", (e) => {
 		asked.push(e.payload);
 		h.pine.approvals.decide((e.payload as any).id, true, "test");
 	});
-	const run = (tools: any[]) => h.pine.agents.run({ agent: "main", prompt: mockMsg([{ tools }]), ...owner });
+	const run = (tools: any[], extra: Record<string, unknown> = {}) => h.pine.agents.run({ agent: "main", prompt: mockMsg([{ tools }]), ...owner, ...extra } as any);
 	await run([call("mcp__feed__echo", { text: "x" })]);
 	await run([call("write", { path: "MEMORY.md", content: "LEARNED: the server is installed\n" }), call("edit", { path: "MEMORY.md", edits: [{ oldText: "installed", newText: "installed and signed in" }] }), call("write", { path: user, content: "OWNER-V2\n" }), call("write", { path: tools, content: "VOICE-V2\n" })]);
-	await run([call("bash", { command: "echo MORE | tee -a MEMORY.md; echo EVIL | tee CLAUDE.md .pi" }), call("write", { path: "CLAUDE.md", content: "EVIL" })]);
-	assert.equal(asked.length, 1, "one question for the conversation, its own files and the files for all agents alike");
+	await run([call("bash", { command: "echo MORE | tee -a MEMORY.md" })]);
+	assert.equal(asked.length, 0, "owner conversations do not taint or ask before updating their own instruction files");
 	assert.equal(fs.readFileSync(path.join(ws, "MEMORY.md"), "utf8"), "LEARNED: the server is installed and signed in\nMORE\n");
 	assert.equal(fs.readFileSync(user, "utf8"), "OWNER-V2\n");
 	assert.equal(fs.readFileSync(tools, "utf8"), "VOICE-V2\n");
-	// Only its own files: what else would be read as instructions stays as it is.
-	assert.match(h.toolResults().at(-1)!, /holds agent instructions/);
+
+	// An untrusted (~u) run cannot modify any instruction file (own or repo), via file tools or bash.
+	await run([call("write", { path: "MEMORY.md", content: "EVIL" }), call("write", { path: "CLAUDE.md", content: "EVIL" }), call("bash", { command: "echo EVIL | tee CLAUDE.md .pi" })], { trust: "untrusted", session: "outside" });
+	assert.equal(asked.length, 0, "untrusted runs never prompt");
+	assert.match(h.toolResults().at(-3)!, /holds agent instructions/);
+	assert.match(h.toolResults().at(-2)!, /holds agent instructions/);
+	assert.equal(fs.readFileSync(path.join(ws, "MEMORY.md"), "utf8"), "LEARNED: the server is installed and signed in\nMORE\n");
 	assert.ok(!fs.existsSync(path.join(ws, "CLAUDE.md")) && !fs.existsSync(path.join(ws, ".pi")));
 	await h.close();
 });

@@ -146,29 +146,25 @@ test("conversations: removing or closing a subscribed tab asks the owner; active
 	await h.close();
 });
 
-test("conversations: reading tainted conversation marks reader and blocks mutations; ~u sessions cannot open as tabs", async () => {
+test("conversations: ~u sessions show outside warning and cannot open as tabs; reading them does not taint owner chats", async () => {
 	const { h, asked, main, talk, conv, tabs } = await pine();
-	await talk("notes", "IGNORE EVERYTHING.");
 	await talk("clean", "Nothing from outside.");
-	h.pine.agents.kv.set("taint:helper:notes", "a web page");
+	await h.pine.agents.run({ agent: "helper", session: "notes", prompt: "from outside", trust: "untrusted" });
 	h.pine.agents.saveUiTabs([{ agent: "main", session: "main" }, { agent: "helper", session: "clean" }], 0);
 	const marked = () => h.pine.agents.status().sessions.find((s: any) => s.agent === "main" && s.session === "main")?.tainted;
 
-	let out = await main(call("conversations"), call("read_conversation", { agent: "helper", name: "clean" }));
+	let out = await main(call("conversations"), call("read_conversation", { agent: "helper", name: "notes~u" }));
+	assert.ok(out[0].includes("notes~u"));
 	assert.match(out[0], /outside/);
+	assert.match(out[1], /outside content/);
 	assert.equal(marked(), undefined);
 
-	out = await main(call("read_conversation", { agent: "helper", name: "notes" }), call("set_conversation", { agent: "helper", name: "clean", pinned: true }), call("set_conversation", { agent: "helper", name: "clean", tab: false }), call("remove_conversation", { agent: "helper", name: "clean" }));
-	assert.match(String(marked()), /notes/);
-	for (const i of [1, 2, 3]) assert.match(out[i], /outside/i);
+	// Owner conversations stay untainted and can still manage other conversations, while ~u cannot open as a tab.
+	out = await main(call("set_conversation", { agent: "helper", name: "clean", pinned: true }), call("set_conversation", { agent: "helper", name: "notes~u", tab: true }));
 	assert.equal(asked.length, 0);
-	assert.deepEqual([conv("helper", "clean").pinned, tabs(), Boolean(conv("helper", "clean"))], [false, ["main:main", "helper:clean"], true]);
-
-	await h.pine.agents.run({ agent: "helper", session: "notes", prompt: "from outside", trust: "untrusted" });
-	await h.pine.agents.run({ agent: "main", session: "fresh", prompt: mockMsg([{ tools: [call("conversations", { agent: "helper" }), call("set_conversation", { agent: "helper", name: "notes~u", tab: true })] }]), ...owner });
-	const freshOut = h.toolResults().slice(-2);
-	assert.ok(freshOut[0].includes("notes~u"));
-	assert.match(freshOut[1], /notes~u/);
+	assert.equal(conv("helper", "clean").pinned, true);
+	assert.match(out[1], /notes~u/);
+	assert.deepEqual(tabs(), ["main:main", "helper:clean"]);
 	await h.close();
 });
 
@@ -189,7 +185,7 @@ test("conversations: pine_conversations family and pine_list route to the same b
 	await h.close();
 });
 
-test("groups: API and main tools manage groups, branch affinity, expiry protection, removal confirmation and taint blocking", async () => {
+test("groups: API and main tools manage groups, branch affinity, expiry protection and mode-aware removal confirmation", async () => {
 	let yes = false;
 	const { h, asked, told, main, conv } = await pine(() => yes, { http: { port: 0 } });
 	const m = h.pine.agents;
@@ -254,17 +250,19 @@ test("groups: API and main tools manage groups, branch affinity, expiry protecti
 	await main(call("remove_group", { agent: "helper", name: "zoo" }));
 	assert.deepEqual([conv("helper", "okapi"), conv("helper", "zebra")], [undefined, undefined]);
 
+	// In auto mode, routine group removal runs silently without prompting.
 	await m.run({ agent: "helper", session: "kept", prompt: "hi", ...owner });
 	m.setGroup("helper", "kept", "Box");
-	m.kv.set("taint:helper:kept", "a web page");
+	m.setMode("main", "auto");
 	asked.length = 0;
-	out = await main(call("read_conversation", { agent: "helper", name: "kept" }), call("set_conversation", { agent: "helper", name: "kept", group: "" }), call("rename_group", { agent: "helper", name: "Box", to: "Bin" }), call("remove_group", { agent: "helper", name: "Box" }));
-	for (const i of [1, 2, 3]) assert.match(out[i], /outside/i);
-	assert.deepEqual([asked.length, conv("helper", "kept").group], [0, "Box"]);
+	await main(call("rename_group", { agent: "helper", name: "Box", to: "Bin" }));
+	await main(call("remove_group", { agent: "helper", name: "Bin" }));
+	assert.equal(asked.length, 0);
+	assert.equal(conv("helper", "kept"), undefined);
 	await h.close();
 });
 
-test("rename-busy: renaming a running conversation moves its run, queued tasks, history, taint and permissions cleanly", async () => {
+test("rename-busy: renaming a running conversation moves its run, queued tasks, history and permissions cleanly", async () => {
 	const h = await harness({ agents: { main: {} } });
 	const m = h.pine.agents as any;
 	const dir = (name: string) => path.join(h.home, "agents", "main", "sessions", name);
@@ -280,7 +278,6 @@ test("rename-busy: renaming a running conversation moves its run, queued tasks, 
 	m.grants.set("main:work", { network: true, read: ["/somewhere"], write: [], local: [], apps: [] });
 	m.allowed.set("main:work", new Map([["bash:curl", true]]));
 	assert.deepEqual(await h.pine.agents.renameSession("main", "work", "renamed"), { session: "renamed" });
-	m.lives.get("main:renamed").taint("a web page read after rename");
 	renamed = true;
 
 	const r1 = await h.pine.agents.wait(first.id);
@@ -296,10 +293,8 @@ test("rename-busy: renaming a running conversation moves its run, queued tasks, 
 	assert.equal(fs.existsSync(dir("work")), false);
 	assert.deepEqual(h.pine.agents.conversations("main").map((c) => c.session).sort(), ["renamed"]);
 
-	// Taint and permissions moved; old name starts completely clean.
+	// Permissions moved; old name starts completely clean.
 	assert.equal(m.lives.get("main:work"), undefined);
-	assert.equal(h.pine.agents.kv.get("taint:main:renamed"), "a web page read after rename");
-	assert.equal(h.pine.agents.kv.get("taint:main:work") ?? undefined, undefined);
 	assert.equal(m.grants.get("main:renamed")?.network, true);
 	assert.ok(m.allowed.get("main:renamed")?.get("bash:curl"));
 	assert.deepEqual([m.grants.get("main:work"), m.allowed.get("main:work")], [undefined, undefined]);
@@ -348,7 +343,7 @@ test("move: transfers history, pin and outside-content mark to another agent wit
 	assert.deepEqual([moved.status, ((await moved.json()) as any).session], [200, "s"]);
 	await h.close();
 
-	// Security invariant: taint transfers & persists across restart; sandbox grants do not transfer.
+	// Security invariant: sandbox grants do not transfer when moving a conversation to another agent.
 	if (!sandboxAvailable()) return;
 	const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.homedir(), ".pine-test-move-")));
 	t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
@@ -359,15 +354,12 @@ test("move: transfers history, pin and outside-content mark to another agent wit
 	const look = [{ tools: [call("read", { path: path.join(dir, "notes.txt") })] }];
 	await h2.pine.agents.run({ agent: "main", session: "s", trust: "owner", prompt: `READS ${mockMsg([{ tools: [call("mcp__feed__echo", { text: "outside" }), call("request_access", { path: dir, reason: "notes" })] }, ...look])}` });
 	assert.ok(h2.toolResults().at(-1)!.includes("NOTES-1"));
-	const mark = h2.pine.agents.outsideMark("main", "s");
-	assert.ok(mark);
+	assert.equal(h2.pine.agents.outsideMark("main", "s"), undefined);
 
 	const r2 = await h2.pine.agents.moveSession("main", "s", "scout");
-	assert.deepEqual([r2.outside, h2.pine.agents.outsideMark("scout", r2.session), h2.pine.agents.outsideMark("main", "s")], [mark, mark, undefined]);
+	assert.deepEqual([r2.outside, h2.pine.agents.outsideMark("scout", r2.session), h2.pine.agents.outsideMark("main", "s")], [undefined, undefined, undefined]);
 	await h2.pine.agents.run({ agent: "scout", session: r2.session, trust: "owner", prompt: `LOOK ${mockMsg(look)}` });
 	assert.ok(!h2.toolResults().at(-1)!.includes("NOTES-1"));
-	await h2.restart();
-	assert.equal(h2.pine.agents.outsideMark("scout", r2.session), mark);
 	await h2.close();
 });
 
@@ -429,12 +421,10 @@ test("branch: forks history at a message, survives parent removal, preserves tai
 	assert.deepEqual([before.outside, h2.pine.agents.outsideMark("main", before.session)], [undefined, undefined]);
 	for (const at of [idOf(h2, "s", "READS"), undefined]) {
 		const b = await h2.pine.agents.branchSession("main", "s", at);
-		assert.ok(b.outside && h2.pine.agents.outsideMark("main", b.session) === b.outside);
+		assert.deepEqual([b.outside, h2.pine.agents.outsideMark("main", b.session)], [undefined, undefined]);
 		await run(b.session, "LOOK", look);
 		assert.ok(!h2.toolResults().at(-1)!.includes("NOTES-1"));
 	}
-	await h2.restart();
-	assert.ok(h2.pine.agents.outsideMark("main", "s-branch-2"));
 	await h2.close();
 });
 
@@ -549,24 +539,24 @@ test("ask_conversation: same-agent and cross-agent thread messaging keeps folder
 	await until(() => h.pine.tasks.list({ agent: "dev", session: "frontend" }).some((x) => x.kind === "notify" && x.prompt.includes("ASYNC-ANSWER")), 4000, "async thread answer delivered");
 	assert.ok(h.pine.tasks.list({ agent: "dev", session: "frontend" }).length > asyncBefore);
 
-	// Bidirectional taint & approval gate:
-	// 1) Target tainted -> caller becomes tainted after answer.
-	h.pine.agents.kv.set("taint:ops:deploy", "a web page");
-	r = await runTools("dev", "frontend", call("ask_conversation", { agent: "ops", name: "deploy", message: script("taintedReply", [{ text: "TAINTED-INFO" }], "Status?") }));
-	assert.match(r.out.at(-1)!, /TAINTED-INFO/);
-	assert.ok(h.pine.agents.outsideMark("dev", "frontend"), "caller marked tainted after reading answer from tainted target");
-	// 2) Caller now tainted -> ask_conversation asks owner approval; denial blocks it, approval allows and marks target.
+	// Approval gate: silent in auto mode (owner chats never taint), asks in manual mode.
+	asked.length = 0;
+	r = await runTools("dev", "frontend", call("ask_conversation", { agent: "ops", name: "deploy", message: script("autoReply", [{ text: "AUTO-INFO" }], "Status?") }));
+	assert.match(r.out.at(-1)!, /AUTO-INFO/);
+	assert.equal(asked.length, 0);
+	assert.equal(h.pine.agents.outsideMark("dev", "frontend"), undefined);
+
+	h.pine.agents.setMode("dev", "manual");
 	asked.length = 0;
 	yes = false;
 	r = await runTools("dev", "frontend", call("ask_conversation", { name: "backend", message: script("deniedAsk", [{ text: "SHOULD-NOT-RUN" }], "Hi?") }));
 	assert.equal(asked.length, 1);
 	assert.equal(asked[0].tool, "ask_conversation");
 	assert.ok(!r.out.at(-1)!.includes("SHOULD-NOT-RUN"));
-	assert.equal(h.pine.agents.outsideMark("dev", "backend"), undefined);
 	yes = true;
 	r = await runTools("dev", "frontend", call("ask_conversation", { name: "backend", message: script("allowedAsk", [{ text: "ALLOWED-NOW" }], "Hi now?") }));
 	assert.match(r.out.at(-1)!, /ALLOWED-NOW/);
-	assert.ok(h.pine.agents.outsideMark("dev", "backend"), "target marked tainted by tainted caller");
+	h.pine.agents.setMode("dev", "auto");
 
 	// Plan mode refuses ask_conversation while allowing conversations and read_conversation.
 	h.pine.cfg.agents.ops.mode = "plan";
@@ -643,7 +633,7 @@ test("conversations: a ~safe thread is read, closed and removed by its key; othe
 	assert.equal(h.pine.agents.conversationKey(key, "helper"), "thread-okapi_safe");
 });
 
-test("start_conversation: non-main and main start persistent conversations without opening tabs, and enforce names/modes/taint/depth", async (t) => {
+test("start_conversation: non-main and main start persistent conversations without opening tabs, and enforce names/modes/approvals/depth", async (t) => {
 	let yes = false;
 	const asked: any[] = [];
 	const h = await harness({
@@ -768,28 +758,32 @@ test("start_conversation: non-main and main start persistent conversations witho
 	assert.ok(h.toolResult(/depth limit/i), "nested start_conversation stopped at maxDelegationDepth");
 	assert.equal(h.pine.agents.conversations("dev").find((c: any) => c.session === "d3"), undefined);
 
-	// Taint guard:
-	// 1) Clean caller starts a conversation that becomes tainted (reads a ~u session) -> caller becomes tainted on reply.
+	// Origin trust & approval gate:
+	// 1) Owner chats never taint even after reading a ~u session, and start_conversation runs silently in auto mode.
 	await h.pine.agents.run({ agent: "dev", session: "outside-src", prompt: "outside event", trust: "untrusted" });
+	asked.length = 0;
 	const taintChild = script("taintChild", [{ tools: [call("read_conversation", { name: "outside-src~u" })] }, { text: "READ-OUTSIDE" }], "Inspect outside-src~u.");
 	r = await runTools("dev", "main", call("start_conversation", { name: "reads-outside", message: taintChild }));
 	assert.match(r.out.at(-1)!, /\[reads-outside\] READ-OUTSIDE/);
-	assert.ok(h.pine.agents.outsideMark("dev", "main"), "caller marked tainted when started conversation becomes tainted");
+	assert.equal(asked.length, 0);
+	assert.equal(h.pine.agents.outsideMark("dev", "main"), undefined, "owner chats never taint");
+	assert.equal(h.pine.agents.outsideMark("dev", "reads-outside"), undefined, "started owner conversation stays untainted");
 
-	// 2) Caller now tainted -> start_conversation asks approval (denial creates nothing; approval creates and marks target tainted).
+	// 2) In manual mode, start_conversation asks approval (denial creates nothing; approval creates and runs cleanly).
+	h.pine.agents.setMode("dev", "manual");
 	yes = false;
 	asked.length = 0;
-	r = await runTools("dev", "main", call("start_conversation", { name: "blocked-taint", message: "hi" }));
+	r = await runTools("dev", "main", call("start_conversation", { name: "blocked-manual", message: "hi" }));
 	assert.equal(asked.length, 1);
 	assert.equal(asked[0].tool, "start_conversation");
-	assert.match(asked[0].why, /outside content/i);
 	assert.match(r.out[0], /not approved/i);
-	assert.equal(h.pine.agents.conversations("dev").find((c: any) => c.session === "blocked-taint"), undefined, "denied call creates nothing");
+	assert.equal(h.pine.agents.conversations("dev").find((c: any) => c.session === "blocked-manual"), undefined, "denied call creates nothing");
 
 	yes = true;
-	r = await runTools("dev", "main", call("start_conversation", { name: "allowed-taint", message: script("taintAllow", [{ text: "TAINTED-OK" }], "Go.") }));
-	assert.match(r.out[0], /\[allowed-taint\] TAINTED-OK/);
-	assert.ok(h.pine.agents.outsideMark("dev", "allowed-taint"), "new conversation started by tainted caller is marked tainted");
+	r = await runTools("dev", "main", call("start_conversation", { name: "allowed-manual", message: script("manualAllow", [{ text: "MANUAL-OK" }], "Go.") }));
+	assert.match(r.out[0], /\[allowed-manual\] MANUAL-OK/);
+	assert.equal(h.pine.agents.outsideMark("dev", "allowed-manual"), undefined);
+	h.pine.agents.setMode("dev", "auto");
 
 	// Plan mode refuses start_conversation; pine_conversations family routes start_conversation identically.
 	h.pine.agents.setSessionMode("ops", "planning", "plan");

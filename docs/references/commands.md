@@ -90,7 +90,8 @@ Talks to the control API (default `http://127.0.0.1:7463`, [api.md](api.md)).
 | `pine subscribe <agent> <source>`, `pine subscribe --global <source>` | Wakes an agent (or all eligible agents with `--global`) on source events. Flags: `--session <name> \| --fresh`, `--note <text>`, `--throttle <dur> \| --debounce <dur>`, `--when <json>`, `--separate` ([sources.md](sources.md)). |
 | `pine unsubscribe <agent> <source> [--session <name>]`, `pine unsubscribe --global <source>` | Stops a subscription. |
 | `pine approvals` | Open approval requests with id, agent, summary, reason, and expiry. |
-| `pine approve <id> [--always]`, `pine deny <id>` | Answers an approval (`--always` remembers for that tool in that conversation). |
+| `pine approve <id> [--always] [--persist]`, `pine deny <id>` | Answers an approval (`--always` remembers for that tool in that conversation; `--persist` saves an `allow` rule to `agent.json` when offered). |
+| `pine permissions [allow\|ask\|deny <action> <target> \| remove <index>] [--agent <id>]` | Lists saved global and per-agent permission rules, adds an ordered rule (`allow`, `ask`, or `deny`), or removes a rule by 0-based index (`--agent` targets one agent's `agent.json`; default is global `pine.json`). |
 | `pine reset <agent> [session]` | Resets a conversation and clears its taint. |
 | `pine mode <agent> [auto\|safe\|manual\|bypass\|plan]` | Shows or sets an agent's mode (`bypass` and `plan` last until restart; others persist). |
 | `pine storage [tidy \| review \| clear <agent> caches\|temp\|scratch\|trash\|designs \| fold <folder> \| discard <folder>]` | Disk usage and cleanup rules; sweeps expired data (`tidy`), runs workspace review (`review`), empties one folder (`clear`; `temp` aliases `scratch`), or settles an orphan worktree (`fold`/`discard`, [cleanup.md](cleanup.md)). |
@@ -99,7 +100,7 @@ Talks to the control API (default `http://127.0.0.1:7463`, [api.md](api.md)).
 
 | Category | Commands | Behaviour |
 |---|---|---|
-| Requires daemon | `status`, `agents`, `send`, `emit`, `events`, `tasks`, `task`, `cancel`, `state`, `sources`, `subscribe`, `unsubscribe`, `approvals`, `approve`, `deny`, `reset`, `storage`, `mode` | Calls the control API (`127.0.0.1:7463` by default); fails if no daemon answers. |
+| Requires daemon | `status`, `agents`, `send`, `emit`, `events`, `tasks`, `task`, `cancel`, `state`, `sources`, `subscribe`, `unsubscribe`, `approvals`, `approve`, `deny`, `permissions`, `reset`, `storage`, `mode` | Calls the control API (`127.0.0.1:7463` by default); fails if no daemon answers. |
 | Uses daemon if running, else files | `agent add\|update\|rename\|remove`, `mcp add\|remove`, `mcp login`, `model add\|remove`, `login`, `logout`, `acp add\|login\|models\|remove\|list`, `check` | Applies live or queries live state (worktrees for `check`, usage limits for `acp list`) when this home's daemon answers; else works on files. Only `agent update --model <provider/model>` requires a daemon (`--model default` works offline). |
 | Files only | `agent list`, `mcp list`, `mcp logout`, `model list`, `acp available`, `skills`, `extensions`, `schedules`, `chrome` | Reads or edits files directly; never calls the daemon. |
 | Starts or attaches | `pine`, `pine tui`, `pine start`, `pine service` | Starts a daemon or attaches to an existing one for this home. |

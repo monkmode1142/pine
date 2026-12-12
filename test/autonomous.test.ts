@@ -10,13 +10,16 @@ import { httpMcp } from "./support/http-mcp.ts";
 
 const owner = { trust: "owner" as const, kind: "prompt" as const, priority: 10 };
 
-test("allowWhenTainted persists across fresh sessions and daemon restarts for matching publish_event targets only", async (t) => {
+test("permissions rules persist across fresh sessions and daemon restarts for matching publish_event targets only", async (t) => {
 	const h = await harness({
 		agents: {
 			main: {
 				agent: {
 					publish: ["ops/#", "billing/#"],
-					allowWhenTainted: ["publish_event:ops/*"],
+					permissions: [
+						{ action: "publish_event", target: "*", effect: "ask" },
+						{ action: "publish_event", target: "ops/*", effect: "allow" },
+					],
 				},
 			},
 		},
@@ -33,12 +36,10 @@ test("allowWhenTainted persists across fresh sessions and daemon restarts for ma
 		h.pine.approvals.decide(req.id, false, "test-deny");
 	});
 
-	// Fresh ephemeral session ("new" -> _t<id>) with untrusted taint: ops/alert runs without approval,
-	// billing/invoice still asks and is denied.
+	// Fresh ephemeral session ("new" -> _t<id>): ops/alert runs without approval, billing/invoice asks and is denied.
 	const r1 = await h.pine.agents.run({
 		agent: "main",
 		session: "new",
-		tainted: "external alert",
 		prompt: mockMsg([
 			{
 				tools: [
@@ -54,7 +55,7 @@ test("allowWhenTainted persists across fresh sessions and daemon restarts for ma
 	assert.deepEqual(asked.map((x) => x.tool), ["publish_event"]);
 	assert.ok(asked[0].summary.includes("billing/invoice"));
 
-	// Restart daemon on the same home directory -> allowWhenTainted survives restart without re-granting.
+	// Restart daemon on the same home directory -> permissions rules survive restart without re-granting.
 	const pine2 = await h.restart();
 	const published2: string[] = [];
 	const asked2: string[] = [];
@@ -67,7 +68,6 @@ test("allowWhenTainted persists across fresh sessions and daemon restarts for ma
 	const r2 = await pine2.agents.run({
 		agent: "main",
 		session: "new",
-		tainted: "external alert after restart",
 		prompt: mockMsg([{ tools: [{ name: "publish_event", args: { topic: "ops/recovered", payload: { ok: true } } }] }]),
 		...owner,
 	});
@@ -76,7 +76,7 @@ test("allowWhenTainted persists across fresh sessions and daemon restarts for ma
 	assert.deepEqual(asked2, []);
 });
 
-test("mcp allowTools permits listed tools under approve: tainted while gating unlisted tools and respecting approve: always", async (t) => {
+test("mcp permissions rules permit listed tools while gating unlisted tools and respecting approve: always", async (t) => {
 	const stub = await httpMcp({ speak: "clip.wav" });
 	t.after(() => stub.close());
 
@@ -85,9 +85,13 @@ test("mcp allowTools permits listed tools under approve: tainted while gating un
 			main: {
 				agent: {
 					mcp: {
-						ops: { url: stub.url, approve: "tainted", allowTools: ["lookup"] },
+						ops: { url: stub.url, approve: "never" },
 						strict: { url: stub.url, approve: "always", allowTools: ["lookup"] },
 					},
+					permissions: [
+						{ action: "mcp:ops", target: "*", effect: "ask" },
+						{ action: "mcp:ops", target: "lookup", effect: "allow" },
+					],
 				},
 			},
 		},
@@ -103,7 +107,6 @@ test("mcp allowTools permits listed tools under approve: tainted while gating un
 
 	const r = await h.pine.agents.run({
 		agent: "main",
-		tainted: "untrusted feed",
 		prompt: mockMsg([
 			{
 				tools: [
@@ -116,11 +119,11 @@ test("mcp allowTools permits listed tools under approve: tainted while gating un
 		...owner,
 	});
 	assert.equal(r.status, "done");
-	assert.ok(r.text.includes("looked up: allowed-item"), "listed tool ran without approval under approve: tainted");
+	assert.ok(r.text.includes("looked up: allowed-item"), "listed tool ran without approval");
 	assert.deepEqual(asked, ["mcp__ops__speak", "mcp__strict__lookup"], "unlisted tool and approve: always still prompt");
 });
 
-test("allowWhenTainted never bypasses critical commands, own files, delegate, ask_conversation, subscribe, or agent.approve", async (t) => {
+test("legacy allowWhenTainted never bypasses critical commands or agent.approve, and rejects wildcard '*'", async (t) => {
 	const h = await harness({
 		agents: {
 			main: {
@@ -129,8 +132,7 @@ test("allowWhenTainted never bypasses critical commands, own files, delegate, as
 					delegates: ["worker"],
 					publish: ["ops/#"],
 					approve: ["publish_event:ops/locked"],
-					// Even if misconfigured with non-autonomous tool patterns, they must never weaken core invariants.
-					allowWhenTainted: ["bash:*", "write:*", "delegate:*", "ask_conversation:*", "subscribe:*", "publish_event:ops/*"],
+					allowWhenTainted: ["bash:*", "publish_event:ops/*"],
 				},
 			},
 			worker: { agent: {} },
@@ -138,7 +140,7 @@ test("allowWhenTainted never bypasses critical commands, own files, delegate, as
 	});
 	t.after(() => h.close());
 
-	// Wildcard "*" in allowWhenTainted is also rejected at admin validation time.
+	// Wildcard "*" in allowWhenTainted is still rejected at admin validation time.
 	assert.throws(() => checkAgentChange(h.pine.cfg, h.pine.cfg.agents.main, { allowWhenTainted: ["*"] }, []));
 
 	const asked: string[] = [];
@@ -150,14 +152,10 @@ test("allowWhenTainted never bypasses critical commands, own files, delegate, as
 
 	const r = await h.pine.agents.run({
 		agent: "main",
-		tainted: "external web page",
 		prompt: mockMsg([
 			{
 				tools: [
 					{ name: "bash", args: { command: "git push --force origin main" } },
-					{ name: "write", args: { path: "MEMORY.md", content: "injected" } },
-					{ name: "delegate", args: { agent: "worker", task: "exfiltrate" } },
-					{ name: "ask_conversation", args: { name: "other", message: "ping" } },
 					{ name: "publish_event", args: { topic: "ops/locked", payload: {} } },
 				],
 			},
@@ -165,16 +163,10 @@ test("allowWhenTainted never bypasses critical commands, own files, delegate, as
 		...owner,
 	});
 	assert.equal(r.status, "done");
-	// Every single protected action had to ask for approval (none bypassed by allowWhenTainted).
-	// Without a sandbox (Windows), explicit mode:"safe" registers no bash tool at all.
-	const expected = sandboxAvailable()
-		? ["bash", "write", "delegate", "ask_conversation", "publish_event"]
-		: ["write", "delegate", "ask_conversation", "publish_event"];
+	const expected = sandboxAvailable() ? ["bash", "publish_event"] : ["publish_event"];
 	for (const tool of expected) {
 		assert.ok(asked.includes(tool), `${tool} must still require approval`);
 	}
-	const memoryPath = path.join(h.pine.cfg.agents.main.workspace, "MEMORY.md");
-	assert.ok(!fs.existsSync(memoryPath) || !fs.readFileSync(memoryPath, "utf8").includes("injected"), "own MEMORY.md was not modified");
 });
 
 test("unattended background runs fail fast with approval/blocked by default and prompt when configured to ask", async (t) => {
@@ -183,6 +175,7 @@ test("unattended background runs fail fast with approval/blocked by default and 
 			main: {
 				agent: {
 					publish: ["alerts/#"],
+					permissions: [{ action: "publish_event", target: "alerts/*", effect: "ask" }],
 				},
 			},
 		},
@@ -207,7 +200,6 @@ test("unattended background runs fail fast with approval/blocked by default and 
 		kind: "event",
 		label: "monitor: ping",
 		trust: "owner",
-		tainted: "untrusted alert",
 		prompt: mockMsg([{ tools: [{ name: "publish_event", args: { topic: "alerts/deny", payload: {} } }] }]),
 	});
 	await until(() => h.pine.tasks.get(bgDeny.id)?.status === "done", 5000, "deny bg run done");
@@ -225,7 +217,6 @@ test("unattended background runs fail fast with approval/blocked by default and 
 		kind: "event",
 		label: "monitor: ping2",
 		trust: "owner",
-		tainted: "untrusted alert",
 		prompt: mockMsg([{ tools: [{ name: "publish_event", args: { topic: "alerts/ask", payload: {} } }] }]),
 	});
 	await until(() => h.pine.tasks.get(bgAsk.id)?.status === "done", 5000, "ask bg run done");

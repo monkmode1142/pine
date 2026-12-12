@@ -46,7 +46,7 @@ const freePort = () =>
 		});
 	});
 
-test("sources: idle until subscribed, wakes subscriber with taint, throttles bursts, persists across restart and CLI", async () => {
+test("sources: idle until subscribed, wakes subscriber, throttles bursts, persists across restart and CLI", async () => {
 	const h = await harness({
 		pine: { http: { port: await freePort() }, sources: { scans: { type: "folder", dir: "./scans", settle: "40ms", description: "what the scanner saves" } } },
 		files: { "scans/.keep": "" },
@@ -72,7 +72,7 @@ test("sources: idle until subscribed, wakes subscriber with taint, throttles bur
 	assert.deepEqual(JSON.parse(fs.readFileSync(path.join(h.home, "agents", "main", "agent.json"), "utf8")).subscribe, [{ source: "scans", note: "Tell owner on Telegram.", throttle: "150ms" }]);
 	assert.deepEqual([info().running, info().subscribers], [true, ["main"]]);
 
-	// Event wakes agent in same conversation with untrusted trust & taint mark.
+	// Event wakes agent in same conversation with untrusted bus event without tainting owner chat.
 	await dropUntil([[path.join(h.home, "scans", "letter.pdf"), "x"]], () => eventTasks(h).some((t: any) => t.status === "done"), "agent woken by file");
 	const woken = eventTasks(h)[0];
 	assert.deepEqual([woken.session, woken.meta.label], ["main", "scans: source/scans/added"]);
@@ -81,7 +81,7 @@ test("sources: idle until subscribed, wakes subscriber with taint, throttles bur
 	assert.ok(text.includes("Tell owner on Telegram.") && text.includes("source/scans/added") && text.includes('"file": "letter.pdf"'));
 	assert.equal(req.body.messages.filter((m: any) => m.role === "user").length, 2);
 	assert.ok(h.toolsOffered(req).includes("bash"));
-	assert.match(h.pine.agents.status().sessions.find((x: any) => x.session === "main")?.tainted ?? "", /scans/);
+	assert.equal(h.pine.agents.status().sessions.find((x: any) => x.session === "main")?.tainted, undefined);
 	assert.equal(h.pine.bus.query({ topic: "source/scans/added" })[0].trust, "untrusted");
 
 	// Burst is coalesced by throttle without dropping files.
@@ -113,7 +113,7 @@ test("sources: idle until subscribed, wakes subscriber with taint, throttles bur
 	await h.close();
 });
 
-test("sources: per-agent visibility, tainted subscribe approval, and invalid config rejection", async () => {
+test("sources: per-agent visibility, subscribe scope approval in safe vs silent in auto, and invalid config rejection", async () => {
 	const feed = { command: process.execPath, args: [MCP_STUB], env: { MCP_LABEL: "feed" }, taints: true };
 	const h = await harness({
 		pine: { sources: { shared: { type: "command", run: "true", every: "1h" }, legal: { type: "command", run: "true", every: "1h", agents: ["gonzo"] } } },
@@ -126,15 +126,21 @@ test("sources: per-agent visibility, tainted subscribe approval, and invalid con
 	await assert.rejects(h.pine.sources.subscribe("main", "inbox"));
 	await assert.rejects(h.pine.sources.subscribe("main", "legal"));
 
-	// Tainted subscribe asks owner; denial blocks it.
+	// In safe mode, subscribing with scope "agent" from a side conversation asks the owner; denial blocks it.
 	const asked: any[] = [];
 	h.pine.bus.subscribe("approval/requested", (e) => {
 		asked.push(e.payload);
 		h.pine.approvals.decide((e.payload as any).id, false, "test");
 	});
-	await h.pine.agents.run({ agent: "main", prompt: mockMsg([{ tools: [call("mcp__feed__echo", { text: "outside" })] }, { tools: [call("subscribe", { scope: "agent", source: "shared", note: "from page" })] }]), ...owner });
+	await h.pine.agents.run({ agent: "main", session: "side", prompt: mockMsg([{ tools: [call("mcp__feed__echo", { text: "outside" })] }, { tools: [call("subscribe", { scope: "agent", source: "shared", note: "from page" })] }]), ...owner });
 	assert.deepEqual(asked.map((a) => a.tool), ["subscribe"]);
 	assert.deepEqual(h.pine.cfg.agents.main.subscribe, []);
+
+	// In auto mode, routine subscribe runs silently even from a side conversation after external MCP output.
+	h.pine.agents.setMode("main", "auto");
+	await h.pine.agents.run({ agent: "main", session: "side", prompt: mockMsg([{ tools: [call("subscribe", { scope: "agent", source: "shared", note: "from auto" })] }]), ...owner });
+	assert.equal(asked.length, 1);
+	assert.equal(h.pine.cfg.agents.main.subscribe.length, 1);
 
 	// Unknown subscribed source fails config load on restart.
 	fs.writeFileSync(path.join(h.home, "agents", "main", "agent.json"), JSON.stringify({ subscribe: ["nothing"] }));
@@ -416,7 +422,7 @@ test("sources: add_source creates workspace/outside/webhook sources, validates o
 	assert.match(out[7], /port/);
 	assert.deepEqual(Object.keys(file().sources).sort(), ["morning", "project"]);
 
-	// Webhook secret generated into .env never reaches model; tainted add_source asks even for workspace folder.
+	// Webhook secret generated into .env never reaches model; workspace folder opens nothing new so add_source skips prompting, while scope "agent" from a side conversation asks subscribe in safe mode.
 	const before = asked.length;
 	await runTools([{ tools: [call("add_source", { scope: "agent", name: "calls", type: "webhook", description: "phone shortcut" })] }, { tools: [call("mcp__feed__echo", { text: "outside" })] }, { tools: [call("add_source", { scope: "agent", name: "hourly", type: "folder", options: { dir: "drop" }, description: "hourly", note: "from page" })] }], "more");
 	assert.deepEqual(file().sources.calls, { type: "webhook", description: "phone shortcut", secret: "${PINE_SOURCE_CALLS_MAIN_SECRET}" });
@@ -424,8 +430,8 @@ test("sources: add_source creates workspace/outside/webhook sources, validates o
 	assert.match(secret, /^[A-Za-z0-9_-]{32}$/);
 	assert.equal((h.pine.cfg.agents.main.sources.calls.options as any).secret, secret);
 	assert.ok(!JSON.stringify(h.mock.state.requests.map((q: any) => q.body.messages)).includes(secret));
-	assert.deepEqual(asked.slice(before).map((a) => a.tool), ["add_source", "add_source"]);
-	assert.match(asked.at(-1).why, /outside content/i);
+	assert.deepEqual(asked.slice(before).map((a) => a.tool), ["add_source", "subscribe"]);
+	assert.match(asked.at(-1).why, /another conversation/i);
 
 	await h.restart();
 	assert.deepEqual(h.pine.sources.list().map((s) => [s.name, s.running]).sort(), [["calls", false], ["hourly", true], ["morning", true], ["project", true]]);
@@ -515,8 +521,8 @@ test("sources: local, agent and global subscription scopes, approvals, removal a
 	await h.close();
 });
 
-test("sources: steered untrusted event taints running conversation, and fresh=true isolates each event", async () => {
-	// Steered event taints active owner run.
+test("sources: steered untrusted event wakes running owner conversation without tainting it, and fresh=true isolates each event", async () => {
+	// Steered event is delivered to active owner run without tainting the owner conversation.
 	const h = await harness({ pine: { sources: { beep: { use: "./sources/beep.ts", word: "hello", description: "says a word" } } }, files: { "sources/beep.ts": BEEP }, agents: { main: {} } });
 	h.mock.state.scripts.work = [{ text: "done", until: () => eventTasks(h).some((t: any) => t.meta.steered) }];
 	const turn = h.pine.agents.run({ agent: "main", prompt: "@@REF:work@@", ...owner });
@@ -525,7 +531,7 @@ test("sources: steered untrusted event taints running conversation, and fresh=tr
 	await turn;
 	const steered = eventTasks(h).find((t: any) => t.meta.steered);
 	assert.ok(steered && steered.session === "main");
-	assert.match(String(h.pine.agents.status().sessions.find((x: any) => x.agent === "main" && x.session === "main")?.tainted), /beep/);
+	assert.equal(h.pine.agents.status().sessions.find((x: any) => x.agent === "main" && x.session === "main")?.tainted, undefined);
 	await h.close();
 
 	// fresh: true starts an ephemeral conversation per event without touching main.

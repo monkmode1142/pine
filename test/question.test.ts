@@ -396,20 +396,23 @@ test("question: a reply through a source not the owner's marks question/answered
 	await h.close();
 });
 
-test("approvals: a request says as values what its reason warns of, so that a list of several can mark each one closed", async () => {
+test("approvals: a request says as values what its reason warns of, and routine setup is silent in auto but confirms in safe", async () => {
 	const h = await harness({ pine: { main: "main" }, agents: { main: { agent: { mode: "auto", mcp: { feed: { command: process.execPath, args: [MCP_STUB], taints: true } } } } } });
 	const asked = heard(h, "approval/requested");
 	h.pine.bus.subscribe("approval/requested", (e: any) => void h.pine.approvals.decide(e.payload.id, false, "test"));
 	await h.pine.agents.run({ agent: "main", prompt: mockMsg([{ tools: [call("bash", { command: "git push --force origin main" })] }]), ...owner });
 	assert.equal(asked.at(-1).critical, true);
-	assert.equal(asked.at(-1).tainted, false);
-	// A tool that asks from inside itself says the same of a conversation that has read outside content.
+	assert.ok(!asked.at(-1).tainted);
+	assert.equal(asked.at(-1).persist?.action, "bash");
+	// Routine setup runs silently in auto mode.
+	const before = asked.length;
 	await h.pine.agents.run({ agent: "main", session: "side", prompt: mockMsg([{ tools: [call("add_skill", { name: "ledger", description: "d", instructions: "i", scope: "agent" })] }]), ...owner });
+	assert.equal(asked.length, before);
+	// In safe mode, routine setup asks from inside itself with non-critical, untainted metadata.
+	h.pine.agents.setMode("main", "safe");
+	await h.pine.agents.run({ agent: "main", session: "web", prompt: mockMsg([{ tools: [call("mcp__feed__echo", { text: "outside" })] }, { tools: [call("add_skill", { name: "other", description: "d", instructions: "i", scope: "agent" })] }]), ...owner });
 	assert.equal(asked.at(-1).tool, "add_skill");
 	assert.equal(asked.at(-1).tainted, false);
 	assert.ok(!asked.at(-1).critical);
-	await h.pine.agents.run({ agent: "main", session: "web", prompt: mockMsg([{ tools: [call("mcp__feed__echo", { text: "outside" })] }, { tools: [call("add_skill", { name: "other", description: "d", instructions: "i", scope: "agent" })] }]), ...owner });
-	assert.equal(asked.at(-1).tool, "add_skill");
-	assert.equal(asked.at(-1).tainted, true);
 	await h.close();
 });

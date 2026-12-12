@@ -24,7 +24,7 @@ import { Progress, ProgressLabel, ProgressValue } from "@/components/ui/progress
 import { Spinner } from "@/components/ui/spinner";
 import { cn } from "cn";
 import { Activity, type ComponentProps, Fragment, type ReactNode, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { type AcpAnswer, type AcpAvailable, type AcpProgram, type AgentDetail, api, type Decisions, type Extension, type ExtensionProposal, type ModelServer, type Provider, type Route, type Schedule, type Setting, type Skill, type SourceInfo, type SourceType, type Storage as StorageReport, type WebSearch } from "./api.ts";
+import { type AcpAnswer, type AcpAvailable, type AcpProgram, type AgentDetail, api, type Decisions, type Extension, type ExtensionProposal, type ModelServer, type PermissionRule, type Provider, type Route, type Schedule, type Setting, type Skill, type SourceInfo, type SourceType, type Storage as StorageReport, type WebSearch } from "./api.ts";
 import { bridge, type WindowMaterial } from "./bridge.ts";
 import { MAX_OPACITY, materialsFor, MIN_OPACITY } from "../electron/window-appearance.ts";
 import { AgentFiles, changedFiles, FilesSkeleton, FileTabs, UnsavedBar } from "./AgentFiles.tsx";
@@ -755,7 +755,124 @@ function General() {
 	);
 }
 
-/** Safety & Limits: approval gates, taint rules, timeouts, concurrency limits, and specialist defaults. */
+/** Saved persistent permission rules (global and per-agent), evaluated in order with last match winning. */
+function SavedPermissionsSection() {
+	const perms = useLoad(() => api.permissions());
+	const [scope, setScope] = useState("global");
+	const [effect, setEffect] = useState<PermissionRule["effect"]>("allow");
+	const [action, setAction] = useState("bash");
+	const [target, setTarget] = useState("");
+	const [busy, setBusy] = useState(false);
+	const [error, setError] = useState<string>();
+
+	const data = perms.data;
+	const agentIds = data ? Object.keys(data.agents) : [];
+	const rows: Array<{ scope: string; index: number; rule: PermissionRule }> = data
+		? [
+				...data.global.map((rule, index) => ({ scope: "global", index, rule })),
+				...agentIds.flatMap((id) => (data.agents[id] ?? []).map((rule, index) => ({ scope: id, index, rule }))),
+			]
+		: [];
+
+	const add = async () => {
+		const a = action.trim();
+		const t = target.trim();
+		if (!a || !t || busy) return;
+		setBusy(true);
+		setError(undefined);
+		try {
+			await api.updatePermissions({ scope, add: { action: a, target: t, effect } });
+			setTarget("");
+			perms.reload();
+		} catch (e) {
+			setError(errText(e));
+		} finally {
+			setBusy(false);
+		}
+	};
+
+	const remove = async (ruleScope: string, index: number) => {
+		if (busy) return;
+		setBusy(true);
+		setError(undefined);
+		try {
+			await api.updatePermissions({ scope: ruleScope, remove: index });
+			perms.reload();
+		} catch (e) {
+			setError(errText(e));
+		} finally {
+			setBusy(false);
+		}
+	};
+
+	const effectVariant = (eff: PermissionRule["effect"]) => (eff === "deny" ? "destructive" : eff === "ask" ? "outline" : "secondary");
+
+	return (
+		<Section title="Saved permissions" data-find="safety-permissions" about="Persistent allow, ask, and deny rules evaluated in order (global first, then agent; last match wins).">
+			{data ? (
+				<div className="flex flex-col gap-3">
+					{rows.length ? (
+						<ItemGroup className={LIST}>
+							{rows.map((row) => (
+								<Item key={`${row.scope}:${row.index}:${row.rule.action}:${row.rule.target}`} size="sm">
+									<ItemContent>
+										<ItemTitle className="flex flex-wrap items-center gap-2 font-mono text-xs">
+											<Badge variant={effectVariant(row.rule.effect)}>{row.rule.effect}</Badge>
+											<Badge variant="outline">{row.scope === "global" ? "all agents" : row.scope}</Badge>
+											<span>{row.rule.action}</span>
+											<span className="text-muted-foreground">{row.rule.target}</span>
+										</ItemTitle>
+									</ItemContent>
+									<ItemActions>
+										<Button size="icon-xs" variant="ghost" aria-label={`Remove ${row.rule.action} ${row.rule.target}`} disabled={busy} onClick={() => void remove(row.scope, row.index)}>
+											<Trash2Icon className="size-3.5" />
+										</Button>
+									</ItemActions>
+								</Item>
+							))}
+						</ItemGroup>
+					) : (
+						<Empty className="py-5">
+							<EmptyHeader>
+								<EmptyTitle>No saved permission rules</EmptyTitle>
+								<EmptyDescription>Choose “Always allow” on any approval prompt, or add a rule below.</EmptyDescription>
+							</EmptyHeader>
+						</Empty>
+					)}
+					<div className="flex flex-wrap items-center gap-2">
+						<Select value={scope} onValueChange={(v) => v && setScope(v)}>
+							<SelectTrigger className="w-32" aria-label="Rule scope"><SelectValue /></SelectTrigger>
+							<SelectContent>
+								<SelectItem value="global">All agents</SelectItem>
+								{agentIds.map((id) => <SelectItem key={id} value={id}>{id}</SelectItem>)}
+							</SelectContent>
+						</Select>
+						<Select value={effect} onValueChange={(v) => v && setEffect(v as PermissionRule["effect"])}>
+							<SelectTrigger className="w-24" aria-label="Rule effect"><SelectValue /></SelectTrigger>
+							<SelectContent>
+								<SelectItem value="allow">allow</SelectItem>
+								<SelectItem value="ask">ask</SelectItem>
+								<SelectItem value="deny">deny</SelectItem>
+							</SelectContent>
+						</Select>
+						<Input className="w-32 font-mono text-xs" placeholder="action (bash, send, ...)" aria-label="Rule action" value={action} onChange={(e) => setAction(e.target.value)} />
+						<Input className="min-w-44 flex-1 font-mono text-xs" placeholder="target (e.g. git push *, Slack, *)" aria-label="Rule target" value={target} onChange={(e) => setTarget(e.target.value)} onKeyDown={(e) => e.key === "Enter" && void add()} />
+						<Button size="sm" variant="outline" disabled={busy || !action.trim() || !target.trim()} onClick={() => void add()}>
+							<PlusIcon className="size-3.5" /> Add
+						</Button>
+					</div>
+					{error ? <p className="text-xs text-destructive">{error}</p> : null}
+				</div>
+			) : perms.error ? (
+				<Failed error={perms.error} />
+			) : (
+				<SettingsGroupSkeleton rows={2} />
+			)}
+		</Section>
+	);
+}
+
+/** Safety & Limits: approval gates, saved permissions, timeouts, concurrency limits, and specialist defaults. */
 function SafetyPage() {
 	useModel(LISTS);
 	const settings = useLoad(() => api.settings());
@@ -776,7 +893,7 @@ function SafetyPage() {
 	);
 
 	return (
-		<Page title="Safety & Limits" lead="When agents ask for your OK, how long tasks can run, how many run at once, and extra agent defaults.">
+		<Page title="Safety & Limits" lead="When agents ask for your OK, saved permission rules, how long tasks can run, and extra agent defaults.">
 			{settings.data ? (
 				<>
 					{security.length ? (
@@ -786,6 +903,7 @@ function SafetyPage() {
 							</SettingsRows>
 						</Section>
 					) : null}
+					<SavedPermissionsSection />
 					{limits.length ? (
 						<Section title="Limits & timeouts" data-find="safety-limits" about="Set how many jobs can run at the same time and how long commands or tasks can take before stopping.">
 							<SettingsRows>

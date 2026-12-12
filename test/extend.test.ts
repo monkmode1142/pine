@@ -138,7 +138,7 @@ test("bundled commands server: a command still running when its session closes e
 	}
 });
 
-test("bundled web server: refuses private addresses, and using it taints the session", async () => {
+test("bundled web server: refuses private addresses, and does not taint owner sessions", async () => {
 	for (const ip of ["127.0.0.1", "10.1.2.3", "192.168.1.10", "172.16.0.1", "169.254.169.254", "100.64.0.1", "0.0.0.0", "::1", "fd00::1", "fe80::1", "::ffff:10.0.0.1"]) assert.ok(isPrivateAddress(ip), ip);
 	for (const ip of ["8.8.8.8", "93.184.216.34", "2606:4700::1111"]) assert.ok(!isPrivateAddress(ip), ip);
 	// 192.0.x.x: two blocks are set aside and stay closed; the rest is public (iana.org, a large hosting network).
@@ -156,7 +156,6 @@ test("bundled web server: refuses private addresses, and using it taints the ses
 	for (const [i, r] of results.entries()) assert.ok(/private|only http and https|credentials|not fetched/.test(r), `${urls[i]} -> ${r}`);
 	assert.equal(h.mock.state.requests.filter((q: any) => q.url === "/v1/models").length, 0, "nothing reached the local server");
 	const session = h.pine.agents.status().sessions.find((s) => s.agent === "main")!;
-	assert.ok(/mcp__web__fetch returned outside content/.test(session.tainted ?? ""), String(session.tainted));
-	await sleep(10);
+	assert.equal(session.tainted, undefined);
 	await h.close();
 });

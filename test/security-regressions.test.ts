@@ -30,12 +30,15 @@ test("readOnlyCommand rejects quoted/flag/arg bypasses and criticalCommand catch
 	]) {
 		assert.equal(readOnlyCommand(cmd), false, cmd);
 	}
-	assert.equal(readOnlyCommand("git status && git diff --stat"), true);
+	assert.equal(readOnlyCommand("git status 2>/dev/null && git diff --stat 2>&1"), true);
 	assert.equal(readOnlyCommand("uniq -c input.txt"), true);
 
 	assert.ok(criticalCommand("git -C repo push --force origin main"));
-	assert.ok(criticalCommand("git --git-dir=.git reset --hard"));
-	assert.ok(criticalCommand("git -c core.hooksPath=/tmp clean -fd"));
+	assert.ok(criticalCommand("git --git-dir=.git push -f origin main"));
+	assert.ok(criticalCommand("git -c core.hooksPath=/tmp push origin +main"));
+	assert.equal(criticalCommand("git push --force-with-lease origin main"), undefined);
+	assert.equal(criticalCommand("git --git-dir=.git reset --hard"), undefined);
+	assert.equal(criticalCommand("git -c core.hooksPath=/tmp clean -fd"), undefined);
 });
 
 test("reaches extracts command substitutions inside double quotes", () => {

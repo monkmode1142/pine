@@ -237,7 +237,7 @@ export class Client {
 	setModel = (agent: string, model: string | null, session?: string) => this.post<{ model?: string; override?: string }>(`/agents/${agent}/model`, session ? { session, model } : { model });
 	approvals = () => this.get<any[]>("/approvals");
 	skills = () => this.get<SkillEntry[]>("/skills");
-	decide = (id: string, allow: boolean, always = false, values?: Record<string, string>) => this.post<{ decided: boolean }>(`/approvals/${id}`, { allow, always, values });
+	decide = (id: string, allow: boolean, always = false, values?: Record<string, string>, persist = false) => this.post<{ decided: boolean }>(`/approvals/${id}`, { allow, always, values, ...(persist ? { persist: true } : {}) });
 	emit = (topic: string, payload: unknown) => this.post<{ id: number }>("/events", { topic, payload });
 	state = (pattern = "#") => this.get<Array<{ key: string; value: unknown }>>(`/state?key=${encodeURIComponent(pattern)}`);
 

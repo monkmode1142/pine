@@ -146,7 +146,8 @@ export const PLACES: Static[] = [
 	{ id: "event-log", section: "events", title: "Event log", about: "Live history of events from your sources, schedules, and agents.", words: "history what happened" },
 
 	// Safety & Limits
-	{ id: "safety-security", section: "safety", title: "Security & approvals", about: "When pine asks for your permission before an agent acts.", words: "approval timeout taint outside content bypass sandbox ask access", find: at("safety-security") },
+	{ id: "safety-security", section: "safety", title: "Security & approvals", about: "When pine asks for your permission before an agent acts.", words: "approval timeout sandbox ask access", find: at("safety-security") },
+	{ id: "safety-permissions", section: "safety", title: "Saved permissions", about: "Persistent allow, ask, and deny rules for tools, commands, apps, and local browser hosts.", words: "permissions rules allow ask deny persist always bash computer send", find: at("safety-permissions") },
 	{ id: "safety-limits", section: "safety", title: "Limits & timeouts", about: "How many tasks and helpers can run at once, download limits, and time limits.", words: "concurrent parallel subagents pool download timeout bash task", find: at("safety-limits") },
 
 	// Storage

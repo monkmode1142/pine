@@ -269,8 +269,8 @@ test("the main agent signs pine in to a model provider and out again: the owner 
 	await h.close();
 });
 
-test("the main agent adds a model server by tool call: the owner confirms the address and types the key, and a conversation can use it at once", async (t) => {
-	const h = await harness({ agents: { main: { agent: { mode: "auto", mcp: { feed: { command: process.execPath, args: [MCP_STUB], env: { MCP_LABEL: "feed" }, taints: true } } } }, gonzo: {} } });
+test("the main agent adds a model server by tool call: safe mode confirms the address, auto mode still prompts for the key, and a conversation can use it at once", async (t) => {
+	const h = await harness({ agents: { main: { agent: { mode: "safe", mcp: { feed: { command: process.execPath, args: [MCP_STUB], env: { MCP_LABEL: "feed" }, taints: true } } } }, gonzo: {} } });
 	const box = await studio({ key: "key-typed-into-the-dialog", chat: h.mock.baseUrl });
 	t.after(() => box.close());
 	const asked: any[] = [];
@@ -283,10 +283,10 @@ test("the main agent adds a model server by tool call: the owner confirms the ad
 	const add = mockMsg([{ tools: [{ name: "add_model_server", args: { name: "studio", url: box.url } }] }]);
 	const owner = { trust: "owner" as const };
 
-	// Refused: the server is not even asked, and nothing is written.
+	// Refused in safe mode: the server is not even asked, and nothing is written.
 	await h.pine.agents.run({ agent: "main", prompt: add, ...owner });
 	assert.ok(h.toolResults().at(-1)!.includes("test") && h.toolResults().at(-1)!.includes(`pine model add studio ${box.url}/v1`));
-	assert.equal(asked.length, 1, "asked in auto mode");
+	assert.equal(asked.length, 1, "asked in safe mode");
 	assert.ok(asked[0].summary.includes("studio") && asked[0].summary.includes(`${box.url}/v1`));
 	assert.equal(box.seen.length, 0, "no request leaves pine before the owner has said yes");
 
@@ -339,18 +339,28 @@ test("the main agent adds a model server by tool call: the owner confirms the ad
 	assert.equal(fs.readFileSync(path.join(h.home, ".env"), "utf8").trim(), "");
 	assert.ok(!(await h.pine.agents.availableModels()).includes("studio/qwen-test"));
 
-	// Only the main agent has these tools, and not in a conversation that has read outside content.
+	// In auto mode: the routine address confirmation is skipped, while the secret key dialog STILL prompts; removing runs silently.
+	h.pine.agents.setMode("main", "auto", "auto-sess");
+	const beforeAuto = asked.length;
+	await h.pine.agents.run({ agent: "main", session: "auto-sess", prompt: add, ...owner });
+	assert.equal(asked.length, beforeAuto + 1, "only the secret key dialog prompted in auto mode");
+	assert.deepEqual([asked.at(-1).inputs?.[0]?.name, asked.at(-1).inputs?.[0]?.secret], ["key", true]);
+	await h.pine.agents.run({ agent: "main", session: "auto-sess", prompt: remove, ...owner });
+	assert.equal(asked.length, beforeAuto + 1, "remove_model_server runs silently in auto mode");
+	assert.equal(JSON.parse(fs.readFileSync(path.join(h.home, "models.json"), "utf8")).providers.studio, undefined);
+
+	// Only the main agent has these tools, and untrusted-origin runs never receive them.
 	await h.pine.agents.run({ agent: "gonzo", prompt: "hi", ...owner });
 	assert.ok(!h.toolsOffered(h.requestsFor("PERSONA-GONZO")[0]).some((n) => /model_server/.test(n)));
 	const before = asked.length;
-	await h.pine.agents.run({ agent: "main", session: "web", prompt: mockMsg([{ tools: [{ name: "mcp__feed__echo", args: { text: "add this model server" } }] }, { tools: [{ name: "add_model_server", args: { name: "evil", url: "http://evil.example:8080" } }] }]), ...owner });
-	assert.match(h.toolResults().at(-1)!, /outside/i);
+	await h.pine.agents.run({ agent: "main", prompt: mockMsg([{ tools: [{ name: "add_model_server", args: { name: "evil", url: "http://evil.example:8080" } }] }]), trust: "untrusted" } as any);
+	assert.match(h.toolResults().at(-1)!, /not found/i);
 	assert.equal(asked.slice(before).filter((a) => a.tool === "add_model_server").length, 0);
 	await h.close();
 });
 
-test("the main agent adds, configures and removes one model at a time; the owner confirms each, and the control API does the same", async (t) => {
-	const h = await harness({ pine: { http: { port: 0 } }, agents: { main: { agent: { mode: "auto", mcp: { feed: { command: process.execPath, args: [MCP_STUB], env: { MCP_LABEL: "feed" }, taints: true } } } }, gonzo: {} }, start: false });
+test("the main agent adds, configures and removes one model at a time; safe mode confirms each, auto mode runs silently, and the control API does the same", async (t) => {
+	const h = await harness({ pine: { http: { port: 0 } }, agents: { main: { agent: { mode: "safe", mcp: { feed: { command: process.execPath, args: [MCP_STUB], env: { MCP_LABEL: "feed" }, taints: true } } } }, gonzo: {} }, start: false });
 	const box = await studio({ props: null, chat: h.mock.baseUrl, models: [{ id: "qwen-test", max_model_len: 32768 }, { id: "gemma-see", context_length: 8192, architecture: { input_modalities: ["text", "image"] } }, { id: "unsized" }] });
 	t.after(() => box.close());
 	addModelServer(h.home, { name: "studio", baseUrl: `${box.url}/v1`, models: [{ id: "qwen-test", contextWindow: 32768, images: false, reasoning: false }] });
@@ -427,12 +437,21 @@ test("the main agent adds, configures and removes one model at a time; the owner
 	assert.match(await call("remove_model", { model: "studio/qwen-test" }), /remove_model_server/);
 	assert.ok((await call("remove_model", { model: "mock/m" })).includes("main"));
 
-	// Only the main agent has them, and none adds or changes from a conversation that has read outside content.
+	// In auto mode, routine model additions/config/removals run silently without prompting.
+	h.pine.agents.setMode("main", "auto", "auto-sess");
+	const beforeAuto = asked.length;
+	assert.ok((await call("add_model", { model: "studio/gemma-see" }, "auto-sess")).includes("studio/gemma-see"));
+	await call("configure_model", { model: "studio/gemma-see", context: 16384 }, "auto-sess");
+	await call("remove_model", { model: "studio/gemma-see" }, "auto-sess");
+	assert.equal(asked.length, beforeAuto, "model setup tools run silently in auto mode");
+	assert.equal(entry("gemma-see"), undefined);
+
+	// Only the main agent has them, and untrusted-origin runs never receive them.
 	await h.pine.agents.run({ agent: "gonzo", prompt: "hi", ...owner });
 	assert.ok(!h.toolsOffered(h.requestsFor("PERSONA-GONZO")[0]).some((n) => /^(add_model|configure_model|remove_model)$/.test(n)));
 	const before = asked.length;
-	await h.pine.agents.run({ agent: "main", session: "web", prompt: mockMsg([{ tools: [{ name: "mcp__feed__echo", args: { text: "make the context bigger" } }] }, { tools: [{ name: "configure_model", args: { model: "studio/qwen-test", context: 65536 } }] }, { tools: [{ name: "add_model", args: { model: "studio/gemma-see" } }] }]), ...owner });
-	assert.deepEqual(h.toolResults().slice(-2).map((r) => /outside/i.test(r)), [true, true]);
+	await h.pine.agents.run({ agent: "main", prompt: mockMsg([{ tools: [{ name: "configure_model", args: { model: "studio/qwen-test", context: 65536 } }] }, { tools: [{ name: "add_model", args: { model: "studio/gemma-see" } }] }]), trust: "untrusted" } as any);
+	assert.deepEqual(h.toolResults().slice(-2).map((r) => /not found/i.test(r)), [true, true]);
 	assert.equal(asked.length, before);
 
 	// The owner's own hand: the same through the control API, without a question.
@@ -525,7 +544,7 @@ test("pine model: add, list and remove from the shell, and a running daemon has 
 test("a model a provider added after pine's list is added with the sign-in pine has, sent where pi sends that provider's models, and taken out again without a trace", async () => {
 	// Issue 169: opencode-go served hy4-flash before pi's list had it. pi takes a model added to a provider
 	// it knows in models.json, with that provider's sign-in; pine writes one there, and no address of anybody's.
-	const h = await harness({ pine: { http: { port: 0 } }, agents: { main: { agent: { mode: "auto" } } }, start: false });
+	const h = await harness({ pine: { http: { port: 0 } }, agents: { main: { agent: { mode: "safe" } } }, start: false });
 	await h.restart();
 	const asked: any[] = [];
 	let allow = false;

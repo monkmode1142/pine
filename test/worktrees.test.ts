@@ -1141,9 +1141,9 @@ test("worktrees: delegate with wait: false settles its worktree and says so in t
 	await until(() => told(/CLEAN-ANSWER/) && told(/DIRTY-ANSWER[\s\S]*async-dirty/), 6000, "both answers, the changed worktree named in its own");
 	assert.equal(fs.existsSync(path.join(dir, ".pine", "worktrees", "async-clean")), false);
 	assert.equal(fs.readFileSync(path.join(dir, ".pine", "worktrees", "async-dirty", "async.txt"), "utf8"), "EDIT\n");
-	// Its asker is told only once the worktree is settled, maybe after a restart: the outside-content mark is kept on the task.
+	// Under Origin Trust, owner conversations and owner-initiated delegates never taint.
 	const handed = h.pine.tasks.list({ agent: "helper", limit: 20 }).filter((x) => x.meta.notify);
-	assert.ok(handed.find((x) => /DIRTY-ANSWER/.test(x.result ?? ""))?.meta.tainted, "the mark is stored");
+	assert.equal(handed.find((x) => /DIRTY-ANSWER/.test(x.result ?? ""))?.meta.tainted, undefined, "owner delegates never store taint marks");
 	assert.equal(handed.find((x) => /CLEAN-ANSWER/.test(x.result ?? ""))?.meta.tainted, undefined, "no mark, no key");
 });
 

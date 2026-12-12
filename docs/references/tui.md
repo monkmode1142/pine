@@ -155,8 +155,8 @@ Change mode via bottom-bar click, `shift+tab`, or `/mode` ([security.md](securit
 
 | Mode | Behaviour |
 |---|---|
-| `auto` | Unsandboxed (your account + network); asks before critical actions and tainted outbound sends. Main agent's default |
-| `safe` (green) | Sandboxed to agent folders, no network; asks for more. Non-main agents' default |
+| `auto` | Unsandboxed (your account + network); asks before Hard Red Lines, high-risk confirms, LAN browser hosts, and app control. Default for all agents |
+| `safe` (green) | Sandboxed to agent folders, no network; asks for more |
 | `plan` (magenta) | Read-only; asks questions and answers with a plan |
 | `manual` (cyan) | Sandboxed; asks before every command, edit, or send until "Always here" |
 | `bypass` (red) | Unsandboxed, no approval dialogs |
@@ -175,6 +175,7 @@ Waiting approvals show the agent, tool, summary, and reason ([security.md](secur
 |---|---|
 | `a` or `y` | Allow once (or for the whole conversation where the button says so, e.g. a folder, network, or app) |
 | `s` | Always here (this tool/MCP server/critical class in this conversation; omitted when configured to ask every time) |
+| `p` | Always allow (saves a persistent `allow` rule to `agent.json` when offered) |
 | `d` or `n` | Deny |
 | `←` / `→` / `↑` / `↓` / `tab` / `shift+tab`, `enter` | Move between buttons and select |
 | `esc` | Later (`enter` on empty input reopens) |

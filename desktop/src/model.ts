@@ -4029,8 +4029,8 @@ export class Store extends Model {
 		return t.model ? t.modelProblem : this.agent(t.agent)?.modelProblem;
 	}
 
-	bypassPaused(t: Tab): boolean {
-		return this.modeOf(t) === "bypass" && this.isTainted(t) && !this.bypassWhenTainted && this.sessionModes.get(`${t.agent}:${t.session}`) !== "bypass";
+	bypassPaused(_t: Tab): boolean {
+		return false;
 	}
 
 	private seen(tab: Tab): void {
@@ -7613,31 +7613,9 @@ export class Store extends Model {
 			this.touch();
 			return;
 		}
-		let anyway = false;
-		await this.refreshTaints();
-		if (nextMode === "bypass" && this.isTainted(t) && !this.bypassWhenTainted) {
-			// Bypass normally stops applying once a conversation has read outside content. Make that a choice, not a surprise.
-			const choice = await this.pick({
-				title: "This conversation has read outside content",
-				items: [
-					{ value: "new", label: "Bypass in a new, clean conversation", about: "recommended" },
-					{ value: "anyway", label: "Bypass here anyway", about: "what it read could steer an agent that has access to your whole account", tone: "bad" },
-					{ value: "cancel", label: "Cancel" },
-				],
-			});
-			if (!choice || choice === "cancel") return;
-			if (choice === "anyway") anyway = true;
-			else {
-				const next = sessionName();
-				if (!(await this.attempt(() => api.setMode(t.agent, nextMode, next)))) return;
-				await this.openTab(t.agent, next);
-				this.active?.note(`This conversation is in bypass mode. The agent no longer asks for approval, and the shell and file tools can reach your whole account and the network.`, "warn");
-				return void this.active?.touch();
-			}
-		}
 		const gen = this.propState("mode", t.agent, t.session);
 		const write = ++gen.write;
-		const res = await this.attempt(() => api.setMode(t.agent, nextMode, t.session, anyway));
+		const res = await this.attempt(() => api.setMode(t.agent, nextMode, t.session, false));
 		if (!res) return;
 		if (gen.write === write) {
 			gen.follow++;
@@ -7909,8 +7887,8 @@ export class Store extends Model {
 	// ---- approvals and questions -------------------------------------------------------------------
 
 	/** True when the daemon took the decision; `quiet` says nothing when it did not (the caller does). */
-	async decide(id: string, allow: boolean, always = false, values?: Record<string, string>, quiet = false): Promise<boolean> {
-		const r = await this.attempt(() => api.decide(id, allow, always, values));
+	async decide(id: string, allow: boolean, always = false, values?: Record<string, string>, quiet = false, persist = false): Promise<boolean> {
+		const r = await this.attempt(() => api.decide(id, allow, always, values, persist));
 		if (r && !r.decided && !quiet) this.flash("That request was already answered.");
 		return Boolean(r?.decided);
 	}

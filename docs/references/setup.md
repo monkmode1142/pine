@@ -115,8 +115,6 @@ Main agent only; changes roll back if pine's config loader rejects them.
 | `cleanup.logMb` | Max pine log size in MB |
 | `security.askAccess` | Boolean; prompt automatically when a sandboxed agent hits a blocked path or network |
 | `security.approvalTimeout` | Approval timeout (e.g. `5m`) before auto-denying *(restart)* |
-| `security.taint` | Outside-content tracking: `session`, `run`, or `off` *(warns)* |
-| `security.bypassWhenTainted` | Boolean; keep `bypass` active after outside content *(warns)* |
 | `ui.theme` | Pine app theme name from `themes/` |
 | `ui.view` | Pine app side-panel view name from `views/`, or `off` |
 | `ui.toolCalls` | Live tool-call display: `compact`, `standard`, or `extended` |

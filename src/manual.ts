@@ -168,12 +168,16 @@ const SYNONYMS: string[][] = [
 	["mode", "auto", "safe", "manual", "bypass", "autonomy"],
 	// Other tools' words for bypass mode.
 	["bypass", "yolo", "unrestricted"],
-	// What an owner calls a critical action, asked about in every mode.
-	["critical", "dangerous", "destructive", "risky", "harmful"],
+	// What an owner calls a critical action (Hard Red Line), asked about in auto/safe/manual.
+	["critical", "dangerous", "destructive", "risky", "harmful", "redline", "redlines", "irreversible"],
+	// Persistent ordered permission rules ("Always allow", allowlists/denylists).
+	["permissions", "allowlist", "denylist", "blocklist", "whitelist", "blacklist", "persist", "persistent", "permanent", "permanently", "saved"],
+	// Cloud metadata endpoints hard-blocked in the browser.
+	["metadata", "imds", "ssrf", "linklocal"],
 	// The main agent administers pine: people call it "the admin".
 	["administer", "admin", "administrator", "manage", "management"],
 	// A local address the browser may reach once allowed.
-	["localhost", "devserver", "lan", "intranet"],
+	["localhost", "loopback", "devserver", "lan", "intranet"],
 	// What an owner says when the subscription's throttle swallowed an event.
 	["throttle", "dropped", "lost", "missed", "skipped", "ignored"],
 	["bookmark", "bookmarks", "favorite", "favourite", "star"],
@@ -230,6 +234,9 @@ const PHRASES: Array<[RegExp, string]> = [
 	[/\bget(?:ting)?\s+started\b/gi, "onboarding getting started"],
 	// "set up", "set pine up", "setting up". Not "set something up": the setup tools answer that.
 	[/\bset(?:ting)?\s+(pine\s+)?up\b/gi, "setup $1"],
+	[/\bred\s+lines?\b/gi, "redline critical"],
+	[/\balways\s+allow\b/gi, "permissions persist always allow"],
+	[/\bsaved\s+permissions?\b/gi, "permissions saved persist"],
 ];
 
 const SYNONYM_MAP = new Map<string, Set<string>>();

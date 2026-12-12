@@ -66,7 +66,9 @@ Talking to a running daemon
   pine cancel <id>                stop a task
   pine state [key-pattern]        shared state
   pine approvals                  open approval requests
-  pine approve <id> [--always] | pine deny <id>     --always: do not ask again in that conversation
+  pine approve <id> [--always] [--persist] | pine deny <id>
+                                  --always: for that conversation; --persist: save as a rule
+  pine permissions [allow|ask|deny <action> <target> | remove <index>] [--agent <id>]
   pine reset <agent> [session]    forget a conversation (also clears the taint)
   pine storage                    how much pine's home holds and where, with what pine removes by itself
   pine storage tidy               remove now what the cleanup settings say goes
@@ -444,7 +446,7 @@ async function installBrowser(): Promise<number> {
 	return spawnSync(process.execPath, [cli, "install", "chromium"], { stdio: "inherit" }).status ?? 1;
 }
 
-const COMMANDS = new Set(["acp", "agent", "agents", "approvals", "approve", "browser-install", "cancel", "check", "chrome", "deny", "dev-model", "emit", "events", "extensions", "help", "init", "kill", "killall", "list", "login", "logout", "manual", "mcp", "mode", "model", "reset", "schedules", "send", "service", "skills", "source", "sources", "start", "state", "status", "storage", "subscribe", "task", "tasks", "tui", "unsubscribe", "update", "version"]);
+const COMMANDS = new Set(["acp", "agent", "agents", "approvals", "approve", "browser-install", "cancel", "check", "chrome", "deny", "dev-model", "emit", "events", "extensions", "help", "init", "kill", "killall", "list", "login", "logout", "manual", "mcp", "mode", "model", "permissions", "reset", "schedules", "send", "service", "skills", "source", "sources", "start", "state", "status", "storage", "subscribe", "task", "tasks", "tui", "unsubscribe", "update", "version"]);
 
 /** Whether a first argument means a folder to open: something written as a path, or the name of a folder here that is not a command. */
 function folderArgument(word: string | undefined, cwd = process.cwd()): string | undefined {
@@ -903,9 +905,7 @@ async function main(): Promise<void> {
 			// What that means for this agent, so that nobody has to read code to know.
 			const open = unsandboxed(levelOf(a));
 			const reach = open ? "your whole account and the network" : `the agent's own folder${a.sandbox.network ? " and the network" : ""}`;
-			const after = cfg.security.taint === "off" ? "nothing changes" : "it keeps that; you are asked before it sends something out";
 			out(`  reaches    ${reach}`);
-			out(`  after outside content: ${a.mode === "bypass" && cfg.security.bypassWhenTainted ? "nothing changes (bypass)" : after}`);
 			out(`  sandbox    ${open ? `off in ${levelOf(a)} mode; on for runs that events from outside start` : `on, network ${a.sandbox.network ? "allowed" : "blocked"}`}; untrusted events: ${a.untrusted === false ? "refused" : a.untrusted.tools.join(", ") || "no tools"}`);
 		}
 		const keys = modelKeys(cfg.home).problems;
@@ -1034,7 +1034,39 @@ async function main(): Promise<void> {
 		}
 		case "approve":
 		case "deny":
-			return out(await api.post(`/approvals/${rest[0]}`, { allow: cmd === "approve", always: flags.always === true }));
+			return out(await api.post(`/approvals/${rest[0]}`, { allow: cmd === "approve", always: flags.always === true, persist: flags.persist === true }));
+		case "permissions": {
+			const sub = rest[0];
+			const scope = typeof flags.agent === "string" && flags.agent.trim() ? flags.agent.trim() : "global";
+			if (!sub) {
+				const list = (await api.get("/permissions")) as { global: Array<{ action: string; target: string; effect: string }>; agents: Record<string, Array<{ action: string; target: string; effect: string }>> };
+				const show = (title: string, rules: Array<{ action: string; target: string; effect: string }>) => {
+					out(`${title}:`);
+					if (!rules.length) return out("  (none)");
+					rules.forEach((r, i) => out(`  ${i}: ${r.effect.padEnd(5)} ${r.action}  ${r.target}`));
+				};
+				if (scope !== "global") show(`Agent ${scope}`, list.agents[scope] ?? []);
+				else {
+					show("Global", list.global);
+					for (const [id, rules] of Object.entries(list.agents)) if (rules.length) show(`Agent ${id}`, rules);
+				}
+				return;
+			}
+			if (sub === "allow" || sub === "ask" || sub === "deny") {
+				const action = rest[1];
+				const target = rest.slice(2).join(" ");
+				if (!action || !target) throw new Error("usage: pine permissions allow|ask|deny <action> <target> [--agent <id>]");
+				const next = await api.post("/permissions", { scope, add: { action, target, effect: sub } });
+				return out(next);
+			}
+			if (sub === "remove" || sub === "rm") {
+				const idx = Number(rest[1]);
+				if (!Number.isInteger(idx) || idx < 0) throw new Error("usage: pine permissions remove <index> [--agent <id>]");
+				const next = await api.post("/permissions", { scope, remove: idx });
+				return out(next);
+			}
+			throw new Error("usage: pine permissions [allow|ask|deny <action> <target> | remove <index>] [--agent <id>]");
+		}
 		case "mode": {
 			if (!rest[0]) throw new Error("usage: pine mode <agent> [auto|safe|manual|bypass|plan]");
 			if (rest[1]) return out(await api.post(`/agents/${rest[0]}/mode`, { mode: rest[1] }));

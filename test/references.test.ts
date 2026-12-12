@@ -199,7 +199,7 @@ test("references: grants scoped read_conversation across unreachable agents with
 	assert.equal(h.pine.agents.hasReferenceGrant("alpha:c3", "beta", "target2"), false);
 });
 
-test("references: taint carries over when reading a tainted referenced conversation", async (t) => {
+test("references: reading a referenced conversation returns its messages without tainting the owner conversation", async (t) => {
 	const h = await harness({
 		pine: { main: "main" },
 		agents: {
@@ -210,7 +210,6 @@ test("references: taint carries over when reading a tainted referenced conversat
 	});
 	t.after(() => h.close());
 
-	// Seed beta:dirty and mark it tainted (outside content).
 	await h.pine.agents.run({ agent: "beta", session: "dirty", prompt: mockMsg([{ text: "FROM-OUTSIDE-WORLD" }]), ...owner });
 	h.pine.agents.kv.set("taint:beta:dirty", "a web page");
 	assert.equal(h.pine.agents.status().sessions.find((s: any) => s.agent === "alpha" && s.session === "clean")?.tainted, undefined);
@@ -224,7 +223,7 @@ test("references: taint carries over when reading a tainted referenced conversat
 		...owner,
 	});
 	assert.ok(h.toolResult(/FROM-OUTSIDE-WORLD/));
-	assert.ok(h.pine.agents.status().sessions.find((s: any) => s.agent === "alpha" && s.session === "clean")?.tainted, "taint propagated from referenced conversation");
+	assert.equal(h.pine.agents.status().sessions.find((s: any) => s.agent === "alpha" && s.session === "clean")?.tainted, undefined, "owner conversations never taint under Origin Trust");
 });
 
 test("references: rejects ~u, self-reference, unknown targets, >10 refs, invalid payloads, and non-owner calls", async (t) => {

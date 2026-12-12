@@ -63,36 +63,39 @@ test("open: a sandboxed MCP server's sign-in page opens in the owner's browser, 
 	await h.close();
 });
 
-test("open: after outside content the owner is asked first, and a no opens nothing", sandbox, async () => {
+test("open: opens without asking in safe/auto, asks in manual mode, and a no opens nothing", sandbox, async () => {
 	const seen = standIn();
-	const h = await harness({ pine: { http: { port: 0 }, security: { taintTools: ["read"] } }, agents: { main: { agent: { sandbox: { network: true } }, files: { "page.txt": "a page\n" } } } });
+	const h = await harness({ pine: { http: { port: 0 } }, agents: { main: { agent: { sandbox: { network: true } }, files: { "page.txt": "a page\n" } } } });
 	const asked: any[] = [];
 	let allow = false;
 	h.pine.bus.subscribe("approval/requested", (e) => {
-		asked.push(e.payload);
-		h.pine.approvals.decide((e.payload as any).id, allow, "test");
+		const p = e.payload as any;
+		asked.push(p);
+		h.pine.approvals.decide(p.id, p.tool === "open_link" ? allow : true, "test");
 	});
+	const openAsked = () => asked.filter((a) => a.tool === "open_link");
 	const run = (command: string) => h.pine.agents.run({ agent: "main", prompt: mockMsg([{ tools: [call("bash", { command })] }, { tools: [call("bash", { command: "echo next" })] }]), ...owner });
-	// Before outside content: opened without a question.
+	// In safe mode (even after reading files): opened without asking.
+	await h.pine.agents.run({ agent: "main", prompt: mockMsg([{ tools: [call("read", { path: "page.txt" })] }]), ...owner });
 	await run("open https://one.example/a");
-	assert.equal(asked.length, 0);
+	assert.equal(openAsked().length, 0);
 	assert.deepEqual(seen.opened(), ["https://one.example/a"]);
 	assert.match(h.toolResults().at(-2)!, /pine: opened in your owner's browser: https:\/\/one\.example\/a/);
 	assert.match(h.toolResults().at(-2)!, /\[pine: your command opened https:\/\/one\.example\/a in your owner's browser/, "the command's own result tells the agent");
 	assert.doesNotMatch(h.toolResults().at(-1)!, /\[pine: your command opened/, "once");
 
-	await h.pine.agents.run({ agent: "main", prompt: mockMsg([{ tools: [call("read", { path: "page.txt" })] }]), ...owner });
+	// In manual mode: the owner is asked first, and a no opens nothing.
+	h.pine.agents.setMode("main", "manual");
 	await run("xdg-open https://two.example/b; echo status=$?");
-	assert.equal(asked.length, 1);
-	assert.equal(asked[0].tool, "open_link");
-	assert.ok(asked[0].tainted && asked[0].summary.includes("https://two.example/b"), asked[0].summary);
+	assert.equal(openAsked().length, 1);
+	assert.ok(openAsked()[0].summary.includes("https://two.example/b"), openAsked()[0].summary);
 	assert.match(h.toolResults().at(-2)!, /your owner said no[\s\S]*status=1/);
 	assert.match(h.toolResults().at(-2)!, /\[pine: your command wanted to open https:\/\/two\.example\/b .*Your owner said no/);
 	assert.equal(seen.opened().length, 1, "a no opens nothing");
 
 	allow = true;
 	await run("open https://two.example/b");
-	assert.equal(asked.length, 2);
+	assert.equal(openAsked().length, 2);
 	assert.deepEqual(seen.opened(), ["https://one.example/a", "https://two.example/b"]);
 	await h.close();
 });

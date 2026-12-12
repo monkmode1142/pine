@@ -12,6 +12,7 @@ import type { Notices } from "./notices.ts";
 import type { AgentManager } from "./agents.ts";
 import { mainAgentId, type PineConfig, purposeOf, RESERVED_TOPICS } from "./config.ts";
 import { type Approvals, timingSafeEqual } from "./security.ts";
+import { parsePermissionRule } from "./permissions.ts";
 import type { Bus, QuestionState, State, TaskStore } from "./store.ts";
 import { addServer, listServers, removeServer, updateServer } from "./mcp-config.ts";
 import { branchBase, changes, diffOf, DownloadError, git, isSha, type DownloadPlan, listDir, MAX_EDIT, prepareDownload, prepareHomeDownload, readText, findFiles, grepFiles, homeFile, homePlaces, homeTree } from "./workspace-view.ts";
@@ -458,6 +459,7 @@ export class HttpServer {
 				if (url.pathname === "/events/stream") return this.stream(req, res, q);
 				if (url.pathname === "/state") return send(200, this.state.list(q.get("key") ?? "#"));
 				if (url.pathname === "/approvals") return send(200, this.approvals.pending());
+				if (url.pathname === "/permissions") return send(200, this.manager.permissionsList());
 				if (url.pathname === "/questions") {
 					const state = q.get("status") ?? "open";
 					if (!["open", "answered", "cancelled", "all"].includes(state)) throw new HttpError(400, 'status is "open" (the default), "answered", "cancelled" or "all"');
@@ -1048,7 +1050,26 @@ export class HttpServer {
 				const values = body.values && typeof body.values === "object" && !Array.isArray(body.values) ? (body.values as Record<string, string>) : undefined;
 				const missing = body.allow === true ? this.approvals.missing(parts[1], values) : [];
 				if (missing.length) throw new HttpError(400, `this request needs you to enter ${missing.join(", ")}: answer it in the terminal UI, where it is typed without being shown`);
-				return send(200, { decided: this.approvals.decide(parts[1], body.allow === true, "api", body.always === true, values) });
+				return send(200, { decided: this.approvals.decide(parts[1], body.allow === true, "api", body.always === true, values, body.persist === true) });
+			}
+			if (url.pathname === "/permissions") {
+				const scope = typeof body.scope === "string" && body.scope.trim() ? body.scope.trim() : "global";
+				if (scope !== "global" && !this.cfg.agents[scope]) throw new HttpError(400, `unknown agent "${scope}"`);
+				if (body.add !== undefined) {
+					const problems: string[] = [];
+					const rule = parsePermissionRule(body.add, "permissions", problems);
+					if (!rule) throw new HttpError(400, problems[0] ?? 'invalid permission rule: give { "action", "target", "effect": "allow" | "ask" | "deny" }');
+					this.manager.addPermissionRule(scope, rule);
+					return send(200, this.manager.permissionsList());
+				}
+				if (body.remove !== undefined) {
+					const index = Number(body.remove);
+					if (!Number.isInteger(index) || index < 0) throw new HttpError(400, "remove must be a non-negative rule index");
+					const removed = this.manager.removePermissionRule(scope, index);
+					if (!removed) throw new HttpError(404, "no permission rule at that index");
+					return send(200, this.manager.permissionsList());
+				}
+				throw new HttpError(400, 'give "add" (a rule) or "remove" (an index)');
 			}
 			if (url.pathname === "/state") {
 				if (typeof body.key !== "string") throw new HttpError(400, "key required");

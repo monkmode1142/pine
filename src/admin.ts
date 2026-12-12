@@ -1257,22 +1257,6 @@ export const SETTINGS: Record<string, Setting> = {
 	"cleanup.logMb": { title: "Log file size limit", about: "Maximum size of Pine's log file, in megabytes. When the log gets bigger than this, Pine deletes the older half to make room.", kind: { from: 1, to: 10_000 }, now: (c) => String(c.cleanup.logMb), live: true },
 	"security.askAccess": { title: "Ask when an agent needs more", about: "When on, if a sandboxed agent hits a blocked file, folder, or the internet, Pine automatically pops up a permission prompt so you can allow it for this conversation. When off, Pine blocks the action silently without popping up a prompt, so the agent has to ask you directly instead.", kind: "boolean", now: (c) => String(c.security.askAccess), live: true },
 	"security.approvalTimeout": { title: "How long an approval waits", about: "How long an approval prompt waits for your answer (for example, 5m) before automatically saying no. Normal questions an agent asks you in chat don't time out; you answer those with a reply whenever you're ready.", kind: "duration", now: (c) => ms(c.security.approvalTimeoutMs), live: false },
-	"security.taint": {
-		title: "Outside content",
-		about: "After a conversation reads outside content (like a web page, an email, or someone else's message), Pine turns on extra safety checks, such as asking before the agent sends data out. Choose how long those checks last.\nsession: until you reset the conversation.\nrun: only until the current task finishes.\noff: never (turns off outside-content protection).",
-		kind: { one: ["session", "run", "off"] },
-		now: (c) => c.security.taint,
-		live: true,
-		wider: (v) => (v === "off" ? "with off, Pine stops tracking outside content, so safety checks that guard against untrusted pages and messages won't trigger" : v === "run" ? "with run, outside-content checks clear on the next message even though the outside text is still sitting in the conversation history" : undefined),
-	},
-	"security.bypassWhenTainted": {
-		title: "Bypass after outside content",
-		about: "When off, an agent in bypass mode drops back to auto mode after reading outside content, so risky actions and outgoing sends ask for your approval again. When on, bypass mode stays active and the agent never asks.",
-		kind: "boolean",
-		now: (c) => String(c.security.bypassWhenTainted),
-		live: true,
-		wider: (v) => (v === true ? "an agent in bypass mode will keep acting without asking for approval, even after reading untrusted web pages or messages" : undefined),
-	},
 	"security.unattendedApproval": {
 		title: "Unattended background approvals",
 		about: "What happens when a background event run hits an action that needs your approval.\ndeny: fail fast and log an approval/blocked event so the conversation never stalls waiting for a prompt.\nask: open a normal approval prompt and wait up to security.approvalTimeout.",

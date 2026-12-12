@@ -335,29 +335,18 @@ test("folder: relative paths like ../sibling resolve from the opened folder, not
 	assert.equal(fs.readFileSync(path.join(website, "AGENTS.md"), "utf8"), "PROJECT-AGENTS-V2\n");
 	assert.equal(asked.length, 0, JSON.stringify(asked));
 
-	// After outside content, editing the opened folder's AGENTS.md asks (critical + tainted) instead of hard-refusing.
-	answer.allow = false;
+	// In auto mode, owner chats never taint and AGENTS.md edits proceed silently even after MCP calls.
 	await h.pine.agents.run({
 		agent: "main",
 		session: "web",
 		prompt: mockMsg([
 			{ tools: [call("mcp__feed__echo", { text: "outside" })] },
-			{ tools: [call("write", { path: "AGENTS.md", content: "TAINTED\n" })] },
+			{ tools: [call("write", { path: "AGENTS.md", content: "UPDATED\n" })] },
 		]),
 		...owner,
 	});
-	assert.equal(asked.length, 1);
-	assert.deepEqual([asked[0].critical, asked[0].tainted], [true, true]);
-	assert.match(h.toolResults().at(-1)!, /not approved \(test\)/);
-	assert.equal(fs.readFileSync(path.join(website, "AGENTS.md"), "utf8"), "PROJECT-AGENTS-V2\n");
-	answer.allow = true;
-	await h.pine.agents.run({
-		agent: "main",
-		session: "web",
-		prompt: mockMsg([{ tools: [call("write", { path: "AGENTS.md", content: "APPROVED\n" })] }]),
-		...owner,
-	});
-	assert.equal(fs.readFileSync(path.join(website, "AGENTS.md"), "utf8"), "APPROVED\n");
+	assert.equal(asked.length, 0);
+	assert.equal(fs.readFileSync(path.join(website, "AGENTS.md"), "utf8"), "UPDATED\n");
 
 	// Safe mode with askAccess: ../pine asks for the sibling folder (not refused as pine's home) and grants it.
 	asked.length = 0;

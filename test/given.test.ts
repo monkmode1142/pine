@@ -121,16 +121,11 @@ test("given: an MCP server, a skill, an event source and a schedule are each lis
 	assert.match(r.results.at(-1)!, /ping/);
 	assert.match((await run([call("schedules")])).results.at(-1)!, empty[3], "the one removed is gone, and the one that fired removed itself");
 
-	// Everything is as it was. A server is always put to the owner; the rest was the conversation's
-	// own business until the file from the folder arrived: that is outside content, and from
-	// then on what changes the setup is the owner's to confirm.
+	// Everything is as it was. In safe mode adding an MCP server is put to the owner; the rest is the
+	// conversation's own business, and owner conversations never taint when a watched file arrives.
 	assert.deepEqual(file(), pristine);
 	assert.deepEqual(asked.map((a) => `${a.tool}: ${String(a.summary).split("\n")[0]}`), [
 		'add_mcp_server: add MCP server "notes" for this conversation of main only',
-		'remove_source: remove the event source "papers" of agent main',
-		'add_schedule: add the schedule "ping" for this conversation of main only',
-		'add_schedule: add the schedule "soon" for this conversation of main only',
-		'remove_schedule: remove the schedule "ping" of agent main',
 	]);
 	await h.close();
 });
