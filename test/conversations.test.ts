@@ -33,6 +33,23 @@ async function pine(allow: (req: any) => boolean = () => true, extra: Record<str
 	return { h, asked, told, main: as("main"), as, talk, conv, tabs };
 }
 
+test("conversations: list resolves each open tab once and exact keys do not reload session history", async (t) => {
+	const { h, talk, main } = await pine();
+	t.after(() => h.close());
+	await talk("first", "One.");
+	await talk("second", "Two.");
+	const manager = h.pine.agents;
+	manager.saveUiTabs([{ agent: "helper", session: "first" }, { agent: "helper", session: "empty" }], 0);
+	const history = t.mock.method(h.pine.tasks, "sessions");
+	assert.equal(manager.conversationKey("first", "helper"), "first");
+	assert.equal(history.mock.callCount(), 0);
+	const resolve = t.mock.method(manager, "existingKey");
+	const [text] = await main(call("conversations", { agent: "helper" }));
+	assert.match(text, /empty: open in a tab · nothing said in it yet/);
+	assert.doesNotMatch(text, /first: open in a tab · nothing said in it yet/);
+	assert.equal(resolve.mock.calls.filter(({ arguments: args }) => args[1] === "helper").length, 2);
+});
+
 test("conversations: main lists, reads without tool output, pins, renames and manages tabs; non-main has none of these tools", async () => {
 	const { h, asked, told, main, as, talk, conv, tabs } = await pine();
 	await talk("notes", "The paper is about llamas.");
